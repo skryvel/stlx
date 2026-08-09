@@ -1,0 +1,342 @@
+//! The inspector window.
+//!
+//! A pure function of a `Snapshot` — it renders, and in `inspect` mode it
+//! answers one question: continue, or not. It holds no state the engine cares
+//! about and never touches the filesystem.
+
+use crate::snapshot::{EnvVar, Snapshot};
+use eframe::egui;
+
+/// What the window is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// A game is waiting behind this window.
+    Inspect,
+    /// Nothing is waiting; this is a stored snapshot.
+    Review,
+}
+
+/// What the user decided. In `Review` mode the game was never waiting, so
+/// `Continue` is the only sensible outcome of closing the window.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Outcome {
+    Continue,
+}
+
+pub fn show(snap: Snapshot, mode: Mode) -> Result<Outcome, eframe::Error> {
+    let title = match snap.game_name.as_deref() {
+        Some(name) => format!("{name} — stlx"),
+        None => format!("appid {} — stlx", snap.appid),
+    };
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([900.0, 700.0])
+            .with_min_inner_size([520.0, 320.0])
+            .with_title(&title),
+        ..Default::default()
+    };
+
+    let app = Inspector { snap, mode, filter: String::new() };
+    eframe::run_native(&title, options, Box::new(move |_cc| Ok(Box::new(app))))?;
+
+    Ok(Outcome::Continue)
+}
+
+struct Inspector {
+    snap: Snapshot,
+    mode: Mode,
+    filter: String,
+}
+
+impl eframe::App for Inspector {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.mode == Mode::Inspect {
+            egui::Panel::bottom("actions").show(ui, |ui| {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("The game is waiting.");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("  Continue  ").clicked() {
+                            ui.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+            });
+        }
+
+        egui::CentralPanel::default().show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| self.body(ui));
+        });
+    }
+}
+
+impl Inspector {
+    fn body(&mut self, ui: &mut egui::Ui) {
+        self.header(ui);
+        ui.separator();
+
+        self.runtime(ui);
+        self.chain(ui);
+        self.prefix(ui);
+        self.vulkan(ui);
+        self.logs(ui);
+        self.commands(ui);
+        self.environment(ui);
+        self.unresolved(ui);
+    }
+
+    fn header(&self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.heading(self.snap.game_name.as_deref().unwrap_or("(unknown game)"));
+            ui.weak(format!("[{}]", self.snap.appid));
+            if self.snap.is_shortcut {
+                ui.weak("non-Steam shortcut");
+            }
+        });
+        if self.snap.argv_lossy {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "command contained non-UTF-8 bytes; shown lossily",
+            );
+        }
+    }
+
+    fn runtime(&self, ui: &mut egui::Ui) {
+        section(ui, "Runtime", |ui| {
+            let rt = &self.snap.runtime;
+            field(ui, "container", rt.container.as_deref().unwrap_or("none"));
+            if let Some(shim) = &rt.container_shim {
+                field(ui, "shim", shim);
+            }
+            match rt.windows_layer.as_deref() {
+                Some(layer) => field(ui, "windows layer", layer),
+                None => {
+                    // Do not let an absence read as a fact: a wrapper in the
+                    // chain means this is unknown, not "native".
+                    let wrapped = self.snap.chain.iter().any(|l| l.role == "wrapper");
+                    field(
+                        ui,
+                        "windows layer",
+                        if wrapped {
+                            "unknown — a wrapper chooses it later"
+                        } else {
+                            "none (native binary)"
+                        },
+                    );
+                }
+            }
+            if rt.flatpak {
+                field(ui, "flatpak", "yes");
+            }
+        });
+    }
+
+    fn chain(&self, ui: &mut egui::Ui) {
+        section(ui, "Chain", |ui| {
+            for link in &self.snap.chain {
+                ui.horizontal(|ui| {
+                    ui.add_sized([150.0, 18.0], egui::Label::new(egui::RichText::new(&link.role).strong()));
+                    ui.monospace(&link.path);
+                });
+                if let Some(v) = &link.version {
+                    indented(ui, |ui| {
+                        ui.weak("version");
+                        ui.monospace(v);
+                    });
+                }
+                if !link.args.is_empty() {
+                    indented(ui, |ui| {
+                        ui.weak("args");
+                        ui.monospace(link.args.join(" "));
+                    });
+                }
+            }
+        });
+    }
+
+    fn prefix(&self, ui: &mut egui::Ui) {
+        section(ui, "Prefix", |ui| match &self.snap.prefix {
+            Some(p) if p.exists => {
+                field_mono(ui, "pfx", &p.pfx_path);
+                if let Some(v) = &p.wine_version {
+                    field(ui, "wine version", v);
+                }
+            }
+            Some(p) => {
+                field_mono(ui, "compatdata", &p.compat_data_path);
+                ui.weak("no pfx inside — this launch has no wine prefix");
+            }
+            None => {
+                ui.weak("none");
+            }
+        });
+    }
+
+    fn vulkan(&self, ui: &mut egui::Ui) {
+        section(ui, "Vulkan", |ui| {
+            match (&self.snap.vulkan.selected, &self.snap.vulkan.selected_via) {
+                (Some(sel), via) => {
+                    field_mono(ui, "selected", sel);
+                    if let Some(v) = via {
+                        field(ui, "via", v);
+                    }
+                }
+                (None, _) => field(ui, "selected", "nothing (system default)"),
+            }
+            for icd in &self.snap.vulkan.available_icds {
+                indented(ui, |ui| {
+                    ui.monospace(icd);
+                });
+            }
+        });
+    }
+
+    fn logs(&self, ui: &mut egui::Ui) {
+        section(ui, "Logs", |ui| {
+            for log in &self.snap.logs {
+                ui.horizontal(|ui| {
+                    let (text, colour) = if log.enabled {
+                        ("on", ui.visuals().text_color())
+                    } else {
+                        ("off", ui.visuals().weak_text_color())
+                    };
+                    ui.add_sized([32.0, 18.0], egui::Label::new(egui::RichText::new(text).color(colour)));
+                    ui.add_sized([70.0, 18.0], egui::Label::new(&log.what));
+                    ui.monospace(&log.path);
+                });
+            }
+        });
+    }
+
+    fn commands(&self, ui: &mut egui::Ui) {
+        section(ui, "Commands", |ui| {
+            copyable(ui, "original", &self.snap.commands.original.join(" "));
+
+            if let Some(sp) = &self.snap.commands.straight_proton {
+                let label = if self.snap.commands.approximate {
+                    "outside steam (unverified)"
+                } else {
+                    "outside steam"
+                };
+                copyable(ui, label, sp);
+            }
+            if let Some(sh) = &self.snap.commands.shell_into_prefix {
+                copyable(ui, "into the prefix", sh);
+            }
+        });
+    }
+
+    fn environment(&mut self, ui: &mut egui::Ui) {
+        let total = self.snap.env.len();
+        egui::CollapsingHeader::new(format!("Environment ({total})"))
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("filter");
+                    ui.text_edit_singleline(&mut self.filter);
+                });
+                ui.add_space(4.0);
+
+                let needle = self.filter.to_ascii_lowercase();
+                for origin in ["launch-options", "steam", "inherited", "unknown"] {
+                    let group: Vec<&EnvVar> = self
+                        .snap
+                        .env
+                        .iter()
+                        .filter(|v| v.origin == origin)
+                        .filter(|v| {
+                            needle.is_empty()
+                                || v.key.to_ascii_lowercase().contains(&needle)
+                                || v.value.to_ascii_lowercase().contains(&needle)
+                        })
+                        .collect();
+                    if group.is_empty() {
+                        continue;
+                    }
+
+                    // The provenance answer to "am I setting this just for
+                    // this game?" — the whole reason §7.1 reads localconfig.
+                    let open = matches!(origin, "launch-options" | "steam")
+                        || !self.filter.is_empty();
+                    egui::CollapsingHeader::new(format!("{origin} ({})", group.len()))
+                        .id_salt(origin)
+                        .default_open(open)
+                        .show(ui, |ui| {
+                            egui::Grid::new(format!("env-{origin}"))
+                                .num_columns(2)
+                                .striped(true)
+                                .show(ui, |ui| {
+                                    for v in group {
+                                        ui.monospace(&v.key);
+                                        if v.redacted {
+                                            ui.weak("REDACTED");
+                                        } else {
+                                            ui.monospace(&v.value);
+                                        }
+                                        ui.end_row();
+                                    }
+                                });
+                        });
+                }
+            });
+    }
+
+    fn unresolved(&self, ui: &mut egui::Ui) {
+        if self.snap.errors.is_empty() {
+            return;
+        }
+        section(ui, "Unresolved", |ui| {
+            for e in &self.snap.errors {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_sized([90.0, 18.0], egui::Label::new(egui::RichText::new(&e.stage).weak()));
+                    ui.label(&e.message);
+                });
+            }
+        });
+    }
+}
+
+fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
+    egui::CollapsingHeader::new(title).default_open(true).show(ui, body);
+}
+
+fn field(ui: &mut egui::Ui, label: &str, value: &str) {
+    ui.horizontal(|ui| {
+        ui.add_sized([150.0, 18.0], egui::Label::new(egui::RichText::new(label).weak()));
+        ui.label(value);
+    });
+}
+
+fn field_mono(ui: &mut egui::Ui, label: &str, value: &str) {
+    ui.horizontal(|ui| {
+        ui.add_sized([150.0, 18.0], egui::Label::new(egui::RichText::new(label).weak()));
+        ui.monospace(value);
+    });
+}
+
+fn indented(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.add_space(150.0);
+        body(ui);
+    });
+}
+
+/// A command with a copy button.
+///
+/// Note the clipboard caveat in spec §10.5: X11 and Wayland clipboards are
+/// ownership-based, so in `inspect` mode this process exits into the game and
+/// the copied text can evaporate unless a clipboard manager took it. The
+/// snapshot on disk is always the durable route.
+fn copyable(ui: &mut egui::Ui, label: &str, value: &str) {
+    ui.horizontal(|ui| {
+        ui.add_sized([150.0, 18.0], egui::Label::new(egui::RichText::new(label).weak()));
+        if ui.button("copy").clicked() {
+            ui.ctx().copy_text(value.to_string());
+        }
+    });
+    indented(ui, |ui| {
+        ui.monospace(value);
+    });
+}

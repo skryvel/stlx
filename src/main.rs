@@ -23,10 +23,11 @@ fn main() {
     };
 
     match parsed.mode.as_str() {
-        "snap" => snap(parsed),
+        "snap" => snap(parsed, false),
+        "inspect" => snap(parsed, true),
         "last" => last(parsed),
-        "inspect" | "diff" => {
-            eprintln!("stlx: '{}' is not implemented in this build", parsed.mode);
+        "diff" => {
+            eprintln!("stlx: 'diff' is not implemented in this build");
             std::process::exit(2);
         }
         other => {
@@ -37,9 +38,9 @@ fn main() {
     }
 }
 
-fn snap(parsed: stlx::cli::Parsed) -> ! {
+fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     if parsed.command.is_empty() {
-        eprintln!("stlx: snap needs a command to run");
+        eprintln!("stlx: {} needs a command to run", parsed.mode);
         usage();
         std::process::exit(2);
     }
@@ -63,6 +64,18 @@ fn snap(parsed: stlx::cli::Parsed) -> ! {
             // logging subsystem.
             eprintln!("stlx: could not write snapshot: {e}");
         }
+
+        if show_window {
+            // A failure to open a window — no display, no GL, running over
+            // SSH — must not hold the game hostage. Report and fall through
+            // to the exec (spec §9).
+            #[cfg(feature = "gui")]
+            if let Err(e) = stlx::render::gui::show(snap, stlx::render::gui::Mode::Inspect) {
+                eprintln!("stlx: could not open the inspector, continuing: {e}");
+            }
+            #[cfg(not(feature = "gui"))]
+            eprintln!("stlx: this build has no gui; snapshot written, continuing");
+        }
     }));
 
     exec(&parsed.command)
@@ -80,11 +93,26 @@ fn last(parsed: stlx::cli::Parsed) -> ! {
     };
 
     let json = parsed.command.iter().any(|a| a == "--json");
+    let gui = parsed.command.iter().any(|a| a == "--gui");
 
     match stlx::store::load_latest(&read_roots(), appid) {
         Some(snap) => {
             if json {
                 println!("{}", serde_json::to_string_pretty(&snap).unwrap_or_default());
+            } else if gui {
+                // The clipboard-safe route (spec §10.5): nothing is waiting on
+                // this process, so it can hold the selection for as long as
+                // the window is open.
+                #[cfg(feature = "gui")]
+                if let Err(e) = stlx::render::gui::show(snap, stlx::render::gui::Mode::Review) {
+                    eprintln!("stlx: could not open the inspector: {e}");
+                    std::process::exit(1);
+                }
+                #[cfg(not(feature = "gui"))]
+                {
+                    eprintln!("stlx: this build has no gui; showing the text report");
+                    print!("{}", stlx::render::text::render(&snap));
+                }
             } else {
                 print!("{}", stlx::render::text::render(&snap));
             }
@@ -125,7 +153,8 @@ fn exec(command: &[OsString]) -> ! {
 fn usage() {
     eprintln!(
         "usage:\n  \
-         stlx snap [--no-redact] [--keep N] %command%   snapshot, then run the game\n  \
-         stlx last <appid> [--json]                    show the newest snapshot"
+         stlx snap [--no-redact] [--keep N] %command%     snapshot, then run the game\n  \
+         stlx inspect [--no-redact] %command%            snapshot, show it, then run\n  \
+         stlx last <appid> [--json|--gui]                show the newest snapshot"
     );
 }
