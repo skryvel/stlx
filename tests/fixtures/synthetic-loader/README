@@ -1,0 +1,6 @@
+SYNTHETIC. Hand-built to test the LaunchInput loader's mechanics only:
+NUL parsing, values containing spaces, empty values, and fs_root rerooting.
+
+This is NOT a launch recording and must NOT be used to assert engine
+behaviour. The real fixtures (slr-proton, native, stl-in-chain) come from
+tools/record-launch.sh against actual games - see plan Task 1 step 4.

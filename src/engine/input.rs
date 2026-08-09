@@ -1,0 +1,120 @@
+//! The engine's only view of the outside world.
+//!
+//! Nothing downstream reads ambient process state. Every stage takes a
+//! `LaunchInput`, so tests can feed it a recorded fixture and assert on the
+//! result with no Steam, no GPU and no game.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+pub struct LaunchInput {
+    /// The game's command, already stripped of stlx's own mode and flags by
+    /// `cli::parse`. Original bytes — used for exec, never lossily converted.
+    pub command_os: Vec<OsString>,
+    /// Lossy display form, used for the snapshot.
+    pub command: Vec<String>,
+    pub command_lossy: bool,
+    pub env: BTreeMap<String, String>,
+    /// Whether to redact secrets at capture. From `--no-redact`.
+    pub redact: bool,
+    pub steam_root: PathBuf,
+    pub state_root: PathBuf,
+    /// Prepended to absolute paths taken from the environment or hardcoded.
+    /// `/` in production, `<fixture>/root` in tests.
+    pub fs_root: PathBuf,
+}
+
+impl LaunchInput {
+    /// Build from the real process. The only place ambient state is read.
+    ///
+    /// Takes the command already split out by `cli::parse` — it never computes
+    /// an argv offset itself, because getting that offset wrong makes a flag
+    /// the executable and stops the game launching (spec §9).
+    ///
+    /// Uses `vars_os`, never `vars`: the `String` variant PANICS on non-UTF-8,
+    /// and a panic here would abort the launch.
+    pub fn from_process(command_os: Vec<OsString>, redact: bool) -> Self {
+        let command: Vec<String> =
+            command_os.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let command_lossy = command_os.iter().any(|a| a.to_str().is_none());
+
+        let env: BTreeMap<String, String> = std::env::vars_os()
+            .map(|(k, v)| {
+                (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())
+            })
+            .collect();
+
+        LaunchInput {
+            steam_root: default_steam_root(&env),
+            state_root: default_state_root(&env),
+            fs_root: PathBuf::from("/"),
+            command_os,
+            command,
+            command_lossy,
+            redact,
+            env,
+        }
+    }
+
+    /// Build from a recorded fixture directory containing `argv`, `environ`
+    /// and `root/`.
+    pub fn from_fixture(dir: impl AsRef<Path>) -> std::io::Result<Self> {
+        let dir = dir.as_ref().to_path_buf();
+        let command = read_nul_separated(&dir.join("argv"))?;
+        let env = read_nul_separated(&dir.join("environ"))?
+            .into_iter()
+            .filter_map(|e| e.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
+            .collect();
+        let root = dir.join("root");
+
+        Ok(LaunchInput {
+            command_os: command.iter().map(OsString::from).collect(),
+            command,
+            command_lossy: false,
+            env,
+            redact: true,
+            steam_root: root.clone(),
+            state_root: dir.join("state"),
+            fs_root: root,
+        })
+    }
+
+    /// Reroot an ABSOLUTE path under `fs_root`.
+    ///
+    /// Never call this on a path derived from `steam_root` or `state_root` —
+    /// those are already rooted, and rerooting them yields `<root>/<root>/…`.
+    pub fn resolve(&self, abs: impl AsRef<Path>) -> PathBuf {
+        let abs = abs.as_ref();
+        debug_assert!(abs.is_absolute(), "resolve() takes absolute paths only");
+        self.fs_root.join(abs.strip_prefix("/").unwrap_or(abs))
+    }
+}
+
+fn home(env: &BTreeMap<String, String>) -> PathBuf {
+    env.get("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+}
+
+fn default_steam_root(env: &BTreeMap<String, String>) -> PathBuf {
+    home(env).join(".local/share/Steam")
+}
+
+fn default_state_root(env: &BTreeMap<String, String>) -> PathBuf {
+    env.get("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home(env).join(".local/state"))
+}
+
+/// Read a NUL-separated file into entries.
+///
+/// NUL is required: argv entries and environment values contain spaces and can
+/// contain newlines, so line-based parsing corrupts them.
+fn read_nul_separated(path: &Path) -> std::io::Result<Vec<String>> {
+    let raw = std::fs::read(path)?;
+    Ok(raw
+        .split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .collect())
+}
