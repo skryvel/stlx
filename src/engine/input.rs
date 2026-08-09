@@ -68,16 +68,24 @@ impl LaunchInput {
             .collect();
         let root = dir.join("root");
 
-        Ok(LaunchInput {
+        let mut input = LaunchInput {
             command_os: command.iter().map(OsString::from).collect(),
             command,
             command_lossy: false,
-            env,
             redact: true,
-            steam_root: root.clone(),
+            // Placeholder: rerooted below, once `resolve` has an fs_root to work with.
+            steam_root: PathBuf::new(),
             state_root: dir.join("state"),
             fs_root: root,
-        })
+            env,
+        };
+
+        // `root/` is the FILESYSTEM root, not the Steam root. The Steam root lives
+        // inside it at the same absolute path it has on a real machine, so the
+        // fixture tree mirrors reality rather than inventing a layout.
+        input.steam_root = input.resolve(default_steam_root(&input.env));
+
+        Ok(input)
     }
 
     /// Reroot an ABSOLUTE path under `fs_root`.

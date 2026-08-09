@@ -48,10 +48,27 @@ pub struct ChainLink {
     pub version: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+/// Two orthogonal facts, not one enum (spec §7.2).
+///
+/// An earlier draft used a `native | slr-sniper | slr-soldier | flatpak`
+/// alternation. Real launches falsified it twice over: Hades runs under
+/// `SteamLinuxRuntime_4`, which matches no codename in that list, and This War
+/// of Mine is a *native* binary running *inside* a soldier container. So the
+/// container and the Windows layer are independent, and the container is
+/// recorded verbatim rather than mapped onto a list that goes stale.
+#[derive(Debug, Serialize, Deserialize, Default)]
 pub struct Runtime {
-    /// "native" | "slr-sniper" | "slr-soldier" | "flatpak" | "unknown"
-    pub kind: String,
+    /// Runtime directory name verbatim, e.g. "SteamLinuxRuntime_4".
+    /// `None` when the game runs outside any container.
+    pub container: Option<String>,
+    /// Extra entry point inside the container, e.g.
+    /// "scout-on-soldier-entry-point-v2".
+    pub container_shim: Option<String>,
+    /// Compat tool providing the Windows layer, e.g.
+    /// "proton-cachyos-11.0-20260703-slr-x86_64".
+    /// `None` means the game binary is native.
+    pub windows_layer: Option<String>,
+    pub flatpak: bool,
     pub detected_from: String,
 }
 
@@ -120,7 +137,7 @@ impl Snapshot {
             is_shortcut: false,
             recorded_at_unix: 0,
             chain: Vec::new(),
-            runtime: Runtime { kind: "unknown".into(), detected_from: String::new() },
+            runtime: Runtime::default(),
             prefix: None,
             env: Vec::new(),
             vulkan: Vulkan::default(),
