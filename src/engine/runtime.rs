@@ -42,6 +42,27 @@ pub fn detect(input: &LaunchInput) -> (Runtime, Vec<EngineError>) {
         sources.push("FLATPAK_ID");
     }
 
+    // A third-party wrapper (SteamTinkerLaunch and friends) sits exactly where
+    // Proton sits and takes the same verb, then chooses a Windows layer of its
+    // own, later, internally. So a wrapped launch genuinely does not reveal
+    // which Proton will run the game — reading the launch cannot answer it.
+    // Reporting `windows_layer: None` alone would read as "native", which for
+    // a .exe target is confidently wrong. Record the unknowability instead.
+    let mut errors = Vec::new();
+    if windows_layer.is_none()
+        && let Some(wrapper) = chain.iter().find(|l| l.role == "wrapper")
+    {
+        let name = wrapper.path.rsplit('/').next().unwrap_or(&wrapper.path);
+        errors.push(EngineError::new(
+            "runtime",
+            format!(
+                "a wrapper ({name}) is in the chain and selects the Windows layer \
+                 itself; the launch does not reveal which Proton will be used"
+            ),
+        ));
+        sources.push("third-party wrapper in chain");
+    }
+
     let runtime = Runtime {
         container,
         container_shim,
@@ -54,7 +75,7 @@ pub fn detect(input: &LaunchInput) -> (Runtime, Vec<EngineError>) {
         },
     };
 
-    (runtime, Vec::new())
+    (runtime, errors)
 }
 
 /// The directory containing the executable, e.g. `SteamLinuxRuntime_4` or

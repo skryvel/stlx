@@ -19,6 +19,7 @@ const SYNTH: &str = "tests/fixtures/synthetic-loader";
 const HADES: &str = "tests/fixtures/slr-proton";
 const BEAMNG: &str = "tests/fixtures/slr-proton-beamng";
 const NATIVE: &str = "tests/fixtures/native-in-container";
+const STL: &str = "tests/fixtures/stl-in-chain";
 
 fn load(fx: &str) -> LaunchInput {
     LaunchInput::from_fixture(fx).unwrap()
@@ -107,6 +108,33 @@ fn runtime_separates_container_from_windows_layer() {
     assert_eq!(rt.container_shim.as_deref(), Some("scout-on-soldier-entry-point-v2"));
     // The whole point: containerised AND native are not alternatives.
     assert_eq!(rt.windows_layer, None);
+}
+
+// ----------------------------------------------------------- wrapped chain
+
+#[test]
+fn chain_classifies_a_third_party_wrapper() {
+    let (chain, _) = stlx::engine::chain::decompose(&load(STL));
+    let roles: Vec<&str> = chain.iter().map(|l| l.role.as_str()).collect();
+    // No SLR entry point at all: STL replaces the whole runtime layer and
+    // takes the same `waitforexitandrun` verb Proton would.
+    assert_eq!(roles, vec!["steam-launch-wrapper", "reaper", "wrapper", "game"]);
+    assert!(chain.last().unwrap().path.ends_with("AoE2DE_s.exe"));
+    assert_eq!(chain.last().unwrap().args, vec!["SKIPINTRO"]);
+}
+
+#[test]
+fn a_wrapper_means_the_windows_layer_is_not_knowable() {
+    let (rt, errs) = stlx::engine::runtime::detect(&load(STL));
+    assert_eq!(rt.container, None);
+    // The target is a .exe, but nothing in the launch says which Proton will
+    // run it — the wrapper decides later, internally. Saying "native" here
+    // would be confidently wrong.
+    assert_eq!(rt.windows_layer, None);
+    assert!(
+        errs.iter().any(|e| e.message.contains("wrapper")),
+        "the unknowability must be recorded, not silently reported as native"
+    );
 }
 
 // ------------------------------------------------------------------ prefix
