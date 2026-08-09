@@ -1,0 +1,19 @@
+"UserLocalConfigStore"
+{
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				"apps"
+				{
+					"282070"
+					{
+						"LaunchOptions"		"/home/user/code/github.com/stlx/tools/record-launch.sh %command% "
+					}
+				}
+			}
+		}
+	}
+}

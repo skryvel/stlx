@@ -1,0 +1,19 @@
+"UserLocalConfigStore"
+{
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				"apps"
+				{
+					"1145360"
+					{
+						"LaunchOptions"		"OTHER_ACCOUNT=1 %command%"
+					}
+				}
+			}
+		}
+	}
+}

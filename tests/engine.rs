@@ -20,6 +20,9 @@ const HADES: &str = "tests/fixtures/slr-proton";
 const BEAMNG: &str = "tests/fixtures/slr-proton-beamng";
 const NATIVE: &str = "tests/fixtures/native-in-container";
 const STL: &str = "tests/fixtures/stl-in-chain";
+const DEGRADED: &str = "tests/fixtures/degraded";
+const TWO_NARROWED: &str = "tests/fixtures/two-accounts-narrowed";
+const TWO_AMBIGUOUS: &str = "tests/fixtures/two-accounts-ambiguous";
 
 fn load(fx: &str) -> LaunchInput {
     LaunchInput::from_fixture(fx).unwrap()
@@ -135,6 +138,129 @@ fn a_wrapper_means_the_windows_layer_is_not_knowable() {
         errs.iter().any(|e| e.message.contains("wrapper")),
         "the unknowability must be recorded, not silently reported as native"
     );
+}
+
+// ------------------------------------------------------------- launchopts
+
+#[test]
+fn launchopts_survives_vdf_escaped_quotes() {
+    // The real value is:
+    //   PROTON_LOG=1 RUST_LOG=\"xrizer=all,…\" …/record-launch.sh  %command%
+    // A naive "([^"]*)" regex truncates at the first \" and reports
+    // `RUST_LOG=\` — wrong provenance, confidently stated.
+    let (opts, errs) = stlx::engine::launchopts::read(&load(BEAMNG), 284_160);
+    let opts = opts.expect("BeamNG has launch options");
+    assert!(opts.contains("PROTON_LOG=1"));
+    assert!(opts.contains("tracked_property=debug"), "truncated at an escape: {opts}");
+    assert!(errs.is_empty(), "{errs:?}");
+}
+
+#[test]
+fn launchopts_is_none_when_unreadable_and_never_fatal() {
+    let (opts, errs) = stlx::engine::launchopts::read(&load(DEGRADED), 1_145_360);
+    assert_eq!(opts, None);
+    assert!(!errs.is_empty(), "the failure must be recorded as data");
+}
+
+#[test]
+fn the_appid_narrows_two_candidate_accounts() {
+    let (opts, _) = stlx::engine::launchopts::read(&load(TWO_NARROWED), 1_145_360);
+    let opts = opts.expect("only one account has this appid");
+    assert!(!opts.contains("OTHER_ACCOUNT"));
+}
+
+#[test]
+fn genuinely_ambiguous_accounts_yield_nothing_rather_than_a_guess() {
+    // Reading the wrong account's file gives confidently wrong provenance,
+    // which spec §7.1 rules worse than admitting ignorance.
+    let (opts, errs) = stlx::engine::launchopts::read(&load(TWO_AMBIGUOUS), 1_145_360);
+    assert_eq!(opts, None);
+    assert!(errs.iter().any(|e| e.message.contains("ambiguous")));
+}
+
+// --------------------------------------------------------------------- env
+
+#[test]
+fn env_attributes_variables_set_in_launch_options() {
+    let input = load(BEAMNG);
+    let (opts, _) = stlx::engine::launchopts::read(&input, 284_160);
+    let (vars, _) = stlx::engine::env::collect(&input, opts.as_deref());
+
+    let origin = |k: &str| {
+        vars.iter().find(|v| v.key == k).unwrap_or_else(|| panic!("{k} missing")).origin.clone()
+    };
+    assert_eq!(origin("PROTON_LOG"), "launch-options");
+    assert_eq!(origin("RUST_LOG"), "launch-options");
+    assert_eq!(origin("SteamAppId"), "steam");
+    assert_eq!(origin("HOME"), "inherited");
+}
+
+#[test]
+fn without_launch_options_nothing_is_guessed() {
+    let input = load(BEAMNG);
+    let (vars, _) = stlx::engine::env::collect(&input, None);
+    let origin = |k: &str| {
+        vars.iter().find(|v| v.key == k).unwrap().origin.clone()
+    };
+    // Steam's own variables are still identifiable by name…
+    assert_eq!(origin("SteamAppId"), "steam");
+    // …but everything else is unknown rather than assumed inherited.
+    assert_eq!(origin("PROTON_LOG"), "unknown");
+    assert_eq!(origin("HOME"), "unknown");
+}
+
+// ------------------------------------------------------------------ vulkan
+
+#[test]
+fn vulkan_enumerates_icds_from_the_fixture_tree() {
+    let (vk, _) = stlx::engine::vulkan::inspect(&load(HADES));
+    assert!(vk.available_icds.iter().any(|p| p.ends_with("radeon_icd.json")));
+    // Nothing selects an ICD in this launch.
+    assert_eq!(vk.selected, None);
+    assert_eq!(vk.selected_via, None);
+}
+
+#[test]
+fn vulkan_reports_which_variable_made_the_selection() {
+    let mut input = load(HADES);
+    input.env.insert("VK_DRIVER_FILES".into(), "/usr/share/vulkan/icd.d/radeon_icd.json".into());
+    let (vk, _) = stlx::engine::vulkan::inspect(&input);
+    assert_eq!(vk.selected_via.as_deref(), Some("VK_DRIVER_FILES"));
+}
+
+// -------------------------------------------------------------------- logs
+
+#[test]
+fn logs_report_where_proton_output_will_land() {
+    let (logs, _) = stlx::engine::logs::locate(&load(BEAMNG), 284_160);
+    let proton = logs.iter().find(|l| l.what == "proton").unwrap();
+    assert!(proton.enabled, "PROTON_LOG=1 is set via launch options");
+    assert!(proton.path.ends_with("steam-284160.log"));
+}
+
+#[test]
+fn a_disabled_log_is_listed_rather_than_omitted() {
+    // The report should be able to say "off", not stay silent.
+    let (logs, _) = stlx::engine::logs::locate(&load(HADES), 1_145_360);
+    let proton = logs.iter().find(|l| l.what == "proton").unwrap();
+    assert!(!proton.enabled);
+}
+
+// ---------------------------------------------------------------- commands
+
+#[test]
+fn commands_keep_the_original_verbatim() {
+    let input = load(HADES);
+    let (cmds, _) = stlx::engine::commands::derive(&input);
+    assert_eq!(cmds.original, input.command);
+}
+
+#[test]
+fn shell_into_prefix_does_not_depend_on_the_spike() {
+    // It needs only STEAM_COMPAT_DATA_PATH, so it is emitted unconditionally.
+    let (cmds, _) = stlx::engine::commands::derive(&load(HADES));
+    let shell = cmds.shell_into_prefix.expect("prefix path is known");
+    assert!(shell.contains("1145360"));
 }
 
 // ------------------------------------------------------------------ prefix

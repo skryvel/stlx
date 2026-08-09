@@ -28,11 +28,23 @@ const SECRET_MARKERS: &[&str] = &[
 /// is not a general escape hatch.
 const PATH_NOT_SECRET: &[&str] = &["XAUTHORITY", "ICEAUTHORITY", "SSH_AUTH_SOCK"];
 
+/// Not secrets, but personal identifiers — and §8's stated purpose is that the
+/// snapshot be safe to paste with no post-processing. A Steam account name in
+/// a public bug report is exactly what that promise should cover.
+///
+/// `USER`/`LOGNAME` are deliberately NOT here: they appear inside dozens of
+/// paths (`/home/<user>/…`) that the report needs, so redacting them would
+/// shred the output while the name stayed visible anyway.
+const IDENTITY_KEYS: &[&str] = &["SteamUser", "SteamAppUser"];
+
 pub const PLACEHOLDER: &str = "REDACTED";
 
 pub fn is_secret_key(key: &str) -> bool {
     if PATH_NOT_SECRET.contains(&key) {
         return false;
+    }
+    if IDENTITY_KEYS.contains(&key) {
+        return true;
     }
     let lower = key.to_ascii_lowercase();
     SECRET_MARKERS.iter().any(|m| lower.contains(m))

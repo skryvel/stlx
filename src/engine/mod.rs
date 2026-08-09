@@ -1,6 +1,79 @@
 pub mod chain;
+pub mod commands;
+pub mod env;
 pub mod identity;
 pub mod input;
+pub mod launchopts;
+pub mod logs;
 pub mod prefix;
 pub mod redact;
 pub mod runtime;
+pub mod vulkan;
+
+use crate::snapshot::Snapshot;
+use input::LaunchInput;
+
+/// Resolve the whole launch context.
+///
+/// Orchestration only — no parsing lives here. Every stage returns its errors
+/// rather than raising them, and this function **never returns a Result**: a
+/// stage that fails contributes an `EngineError` and the snapshot is still
+/// produced (spec §9).
+pub fn build_snapshot(input: &LaunchInput) -> Snapshot {
+    // Test-only hook, deliberately inside the ENGINE rather than `main`, so
+    // the fail-open test proves the engine's panic path is survivable.
+    if input.env.contains_key("STLX_PANIC_FOR_TEST")
+        || std::env::var_os("STLX_PANIC_FOR_TEST").is_some()
+    {
+        panic!("STLX_PANIC_FOR_TEST is set");
+    }
+
+    let (identity, identity_errors) = identity::resolve(input);
+    let mut snap = Snapshot::empty(identity.appid);
+    snap.game_name = identity.game_name;
+    snap.is_shortcut = identity.is_shortcut;
+    snap.recorded_at_unix = identity.recorded_at_unix;
+    snap.argv_lossy = input.command_lossy;
+    snap.errors.extend(identity_errors);
+
+    let (chain, errs) = chain::decompose(input);
+    snap.chain = chain;
+    snap.errors.extend(errs);
+
+    let (runtime, errs) = runtime::detect(input);
+    snap.runtime = runtime;
+    snap.errors.extend(errs);
+
+    let (prefix, errs) = prefix::resolve(input);
+    snap.prefix = prefix;
+    snap.errors.extend(errs);
+
+    // The launch-options string is the ONE cross-stage value not carried by
+    // the snapshot: it can itself contain a secret, and redaction has not run
+    // yet, so storing it would leak into the file built to be shareable.
+    let (launch_options, errs) = launchopts::read(input, snap.appid);
+    snap.errors.extend(errs);
+
+    let (env_vars, errs) = env::collect(input, launch_options.as_deref());
+    snap.env = env_vars;
+    snap.errors.extend(errs);
+
+    let (vulkan, errs) = vulkan::inspect(input);
+    snap.vulkan = vulkan;
+    snap.errors.extend(errs);
+
+    let (logs, errs) = logs::locate(input, snap.appid);
+    snap.logs = logs;
+    snap.errors.extend(errs);
+
+    let (commands, errs) = commands::derive(input);
+    snap.commands = commands;
+    snap.errors.extend(errs);
+
+    // LAST: commands must exist before their strings can be scrubbed.
+    if input.redact {
+        redact::apply(&mut snap);
+    }
+
+    snap
+}

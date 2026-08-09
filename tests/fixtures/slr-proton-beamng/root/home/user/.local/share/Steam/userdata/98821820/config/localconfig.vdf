@@ -1,0 +1,19 @@
+"UserLocalConfigStore"
+{
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				"apps"
+				{
+					"284160"
+					{
+						"LaunchOptions"		"PROTON_LOG=1 RUST_LOG=\"xrizer=all,trace,tracked_property=debug\" /home/user/code/github.com/stlx/tools/record-launch.sh  %command%"
+					}
+				}
+			}
+		}
+	}
+}
