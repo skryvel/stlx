@@ -1,0 +1,17 @@
+# Design drafts and internal docs are deliberately not tracked.
+/drafts/
+/dev-docs/
+/specs/
+
+# Rust
+/target/
+**/*.rs.bk
+
+# Local scratch
+*.log
+.env
+
+
+# Added by cargo
+
+/target
