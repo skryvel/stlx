@@ -45,6 +45,13 @@ pub struct Editing {
     /// because finding them is a filesystem walk and this module does not do
     /// those.
     pub tools: Vec<crate::engine::compat_tools::CompatTool>,
+    /// The tool Steam itself put in the command, before any of our swapping.
+    ///
+    /// Must come from the ORIGINAL argv: the snapshot is built after `apply`,
+    /// so reading it back from there would show our own choice labelled as
+    /// Steam's — and the whole point of showing it is that "Steam's choice" is
+    /// otherwise a name for something you cannot see.
+    pub steam_choice: Option<crate::engine::compat_tools::CompatTool>,
 }
 
 /// What came back out of the window.
@@ -70,8 +77,10 @@ pub fn show(
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([900.0, 700.0])
-            .with_min_inner_size([520.0, 320.0])
+            // A starting guess only; `fit_to_monitor` corrects it on the first
+            // frame, once there is a monitor to measure.
+            .with_inner_size([1000.0, 760.0])
+            .with_min_inner_size([480.0, 320.0])
             .with_title(&title),
         ..Default::default()
     };
@@ -82,12 +91,16 @@ pub fn show(
     let edited: std::rc::Rc<std::cell::RefCell<Option<crate::config::Config>>> =
         std::rc::Rc::new(std::cell::RefCell::new(None));
 
-    let editor = crate::render::edit::Editor::new(snap.appid);
+    let editor = crate::render::edit::Editor::new(
+        snap.appid,
+        editing.as_ref().map(|e| e.path.clone()).unwrap_or_default(),
+    );
     let app = Inspector {
         snap,
         mode,
         editing,
         editor,
+        sized: false,
         notice: None,
         filter: String::new(),
         decision: std::rc::Rc::clone(&decision),
@@ -103,6 +116,8 @@ struct Inspector {
     mode: Mode,
     editing: Option<Editing>,
     editor: crate::render::edit::Editor,
+    /// Whether the one-off resize has happened.
+    sized: bool,
     /// The result of the last edit, good or bad. Shown where the edit was
     /// made, because a silent save is indistinguishable from a broken button.
     notice: Option<(bool, String)>,
@@ -113,6 +128,8 @@ struct Inspector {
 
 impl eframe::App for Inspector {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.fit_to_monitor(ui);
+
         if self.mode == Mode::Inspect {
             egui::Panel::bottom("actions").show(ui, |ui| {
                 ui.add_space(6.0);
@@ -140,6 +157,33 @@ impl eframe::App for Inspector {
 }
 
 impl Inspector {
+    /// Take the screen height that is actually there, once.
+    ///
+    /// The window is mostly a long list, so height is what it is short of. A
+    /// fixed size cannot be right on both a 4K monitor and a Steam Deck's
+    /// 1280x800, and the monitor size is not known until there is a window to
+    /// ask — hence a first-frame correction rather than a constant.
+    ///
+    /// The margin is what leaves a Deck's window usable rather than jammed
+    /// under its panels.
+    fn fit_to_monitor(&mut self, ui: &mut egui::Ui) {
+        if self.sized {
+            return;
+        }
+        self.sized = true;
+
+        let Some(monitor) = ui.ctx().input(|i| i.viewport().monitor_size) else { return };
+        if monitor.x < 1.0 || monitor.y < 1.0 {
+            return;
+        }
+
+        let size = egui::vec2(
+            (monitor.x * 0.72).clamp(480.0, 1180.0),
+            (monitor.y * 0.90).clamp(320.0, 1400.0),
+        );
+        ui.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+    }
+
     fn body(&mut self, ui: &mut egui::Ui) {
         self.header(ui);
 
@@ -155,6 +199,11 @@ impl Inspector {
             }
             r
         });
+        if let Some((ok, message)) = &self.notice {
+            let colour =
+                if *ok { ui.visuals().weak_text_color() } else { ui.visuals().error_fg_color };
+            ui.colored_label(colour, message);
+        }
         ui.separator();
 
         self.applied(ui);
@@ -188,19 +237,30 @@ impl Inspector {
         }
     }
 
-    /// What stlx did to this launch, and the way to undo it.
+    /// What stlx is doing to this launch, and the way to undo it.
     ///
-    /// Reset is offered next to the list of what it discards rather than in a
-    /// settings screen somewhere else: what makes it safe is that you can see
-    /// exactly what is about to go.
+    /// Computed live from config rather than read off the snapshot. The
+    /// snapshot describes the launch as it was resolved *before* this window
+    /// opened, so a variable added thirty seconds ago is not in it — and a
+    /// list headed "Changed by stlx (0)" sitting directly above the change you
+    /// just made reads as a broken tool. `describe` is the intention;
+    /// `main` recomputes the launch itself when the window closes.
     fn applied(&mut self, ui: &mut egui::Ui) {
         let key = self.snap.appid.to_string();
-        let has_game_settings =
-            self.editing.as_ref().is_some_and(|e| e.config.games.contains_key(&key));
+        let (changes, has_game_settings) = match &self.editing {
+            Some(e) => (
+                crate::engine::apply::describe(
+                    &e.config.resolve(self.snap.appid),
+                    e.steam_choice.as_ref().map(|t| t.name.as_str()),
+                ),
+                e.config.games.contains_key(&key),
+            ),
+            // No config in play: the snapshot is the only account there is,
+            // and it is a complete one.
+            None => (self.snap.applied.clone(), false),
+        };
 
-        let kept: Vec<(String, String, String)> = self
-            .snap
-            .applied
+        let kept: Vec<(String, String, String)> = changes
             .iter()
             .filter(|c| matches(&self.filter, &[&c.what, &c.scope, &c.detail]))
             .map(|c| {
@@ -222,7 +282,7 @@ impl Inspector {
         }
 
         let mut reset = false;
-        egui::CollapsingHeader::new(format!("Changed by stlx ({})", self.snap.applied.len()))
+        egui::CollapsingHeader::new(format!("Changed by stlx ({})", changes.len()))
             .default_open(true)
             .show(ui, |ui| {
                 grid(ui, "applied", 3, |ui| {
@@ -249,14 +309,6 @@ impl Inspector {
                         }
                         ui.weak("discards this game's own settings; defaults are untouched");
                     });
-                }
-                if let Some((ok, message)) = &self.notice {
-                    let colour = if *ok {
-                        ui.visuals().weak_text_color()
-                    } else {
-                        ui.visuals().error_fg_color
-                    };
-                    ui.colored_label(colour, message);
                 }
             });
 
@@ -302,15 +354,25 @@ impl Inspector {
     /// having anywhere to live — so it lives here (spec §15).
     fn windows_layer(&mut self, ui: &mut egui::Ui) {
         let Some(editing) = &self.editing else { return };
-        let usable: Vec<(String, String)> = editing
-            .tools
-            .iter()
-            .filter(|t| t.is_windows_layer())
-            .map(|t| (t.name.clone(), t.display_name.clone()))
-            .collect();
-        if usable.is_empty() {
+
+        // Grouped by whether the tool wants the runtime Steam already set up.
+        let offered =
+            crate::engine::compat_tools::choices(&editing.tools, editing.steam_choice.as_ref());
+        if offered.is_empty() {
             return;
         }
+        let usable: Vec<(String, String, bool)> = offered
+            .iter()
+            .map(|(t, fits)| (t.name.clone(), t.display_name.clone(), *fits))
+            .collect();
+
+        // "Steam's choice" names something you otherwise cannot see, and
+        // silently getting Proton 5.0 is exactly the surprise this exists to
+        // prevent. So it says which one.
+        let steams = match &editing.steam_choice {
+            Some(t) => format!("Steam's choice — {}", t.display_name),
+            None => "Steam's choice".to_string(),
+        };
 
         let key = self.snap.appid.to_string();
         let current: Option<String> = editing
@@ -320,19 +382,18 @@ impl Inspector {
             .and_then(|g| g.compat_tool.clone())
             .or_else(|| editing.config.defaults.compat_tool.clone());
 
-        const STEAMS_CHOICE: &str = "Steam's choice";
         let label = current
             .as_deref()
             .map(|name| {
                 usable
                     .iter()
-                    .find(|(n, _)| n == name)
-                    .map(|(_, d)| d.clone())
+                    .find(|(n, _, _)| n == name)
+                    .map(|(_, d, _)| d.clone())
                     // Configured but not installed. Saying so beats silently
                     // showing Steam's choice as though nothing were set.
-                    .unwrap_or_else(|| format!("{name} (not installed)"))
+                    .unwrap_or_else(|| format!("{name} — not installed"))
             })
-            .unwrap_or_else(|| STEAMS_CHOICE.to_string());
+            .unwrap_or_else(|| steams.clone());
 
         if !matches(&self.filter, &["windows layer", "proton", &label]) {
             return;
@@ -344,15 +405,24 @@ impl Inspector {
                 label_cell(ui, "run with");
                 egui::ComboBox::from_id_salt("compat-tool")
                     .selected_text(&label)
-                    .width(360.0)
+                    .width(420.0)
                     .show_ui(ui, |ui| {
                         // Unset is a first-class option, not an empty row:
                         // "let Steam decide" is the right answer most of the
                         // time and must be reachable again after choosing.
-                        if ui.selectable_label(current.is_none(), STEAMS_CHOICE).clicked() {
+                        if ui.selectable_label(current.is_none(), &steams).clicked() {
                             picked = Some(None);
                         }
-                        for (name, display) in &usable {
+                        let mut separated = false;
+                        for (name, display, fits) in &usable {
+                            // The boundary is labelled rather than left as a
+                            // silently reordered list: a reader is owed the
+                            // reason an option sank to the bottom.
+                            if !fits && !separated {
+                                separated = true;
+                                ui.separator();
+                                ui.weak("needs a different runtime than this launch has");
+                            }
                             let selected = current.as_deref() == Some(name.as_str());
                             if ui.selectable_label(selected, display).clicked() {
                                 picked = Some(Some(name.clone()));
@@ -360,12 +430,21 @@ impl Inspector {
                         }
                     });
                 ui.end_row();
+
+                // The caveat again, in place, for the choice actually made —
+                // the dropdown is shut by the time it matters.
+                if let Some(chosen) = &current
+                    && usable.iter().any(|(n, _, fits)| n == chosen && !*fits)
+                {
+                    label_cell(ui, "");
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        "this wants a different runtime than Steam set up for this launch; \
+                         it often works anyway",
+                    );
+                    ui.end_row();
+                }
             });
-            if let Some((ok, message)) = &self.notice {
-                let colour =
-                    if *ok { ui.visuals().weak_text_color() } else { ui.visuals().error_fg_color };
-                ui.colored_label(colour, message);
-            }
         });
 
         if let Some(choice) = picked {
@@ -669,7 +748,10 @@ impl Inspector {
                                         && !v.redacted
                                         && !origin.starts_with("config-")
                                         && ui
-                                            .small_button("keep")
+                                            .add_sized(
+                                                [52.0, 18.0],
+                                                egui::Button::new("keep").small(),
+                                            )
                                             .on_hover_text("copy this into stlx's settings")
                                             .clicked()
                                     {

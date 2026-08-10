@@ -31,6 +31,99 @@ pub struct Applied {
     pub errors: Vec<EngineError>,
 }
 
+/// What these settings ASK of a launch, whether or not it can be carried out.
+///
+/// `apply` reports what happened; this reports what was wanted, and the two
+/// are not the same document. An editing window needs the second: it has to
+/// show the effect of a setting the moment it is made, and the launch it
+/// describes has not been recomputed yet.
+///
+/// Where both can be produced they must agree, which is what the
+/// `describe_matches_apply` test is for.
+pub fn describe(settings: &ResolvedSettings, current_layer: Option<&str>) -> Vec<Change> {
+    let mut out = Vec::new();
+
+    if let Some(r) = &settings.compat_tool {
+        // Choosing what Steam already chose is not a change, and saying it is
+        // would put a permanent entry in everyone's list.
+        let redundant = current_layer.is_some_and(|c| c == r.value);
+        if !redundant {
+            out.push(Change {
+                what: "windows layer".to_string(),
+                detail: match current_layer {
+                    Some(cur) => format!("{} instead of {cur}", r.value),
+                    None => r.value.clone(),
+                },
+                scope: scope(r.origin).to_string(),
+            });
+        }
+    }
+
+    for (key, r) in &settings.env {
+        out.push(Change {
+            what: "env".to_string(),
+            detail: format!("{key}={}", r.value),
+            scope: scope(r.origin).to_string(),
+        });
+    }
+
+    if let Some(r) = &settings.wrappers
+        && !r.value.iter().all(|w| w.is_empty())
+    {
+        out.push(Change {
+            what: "wrapper".to_string(),
+            detail: format!("run inside {}", r.value.join(" ")),
+            scope: scope(r.origin).to_string(),
+        });
+    }
+
+    out.extend(gate_changes(settings));
+    out
+}
+
+/// Gates are acted on by the caller, not by `apply`, but they are still
+/// something config does to the launch — and holding a game for two minutes is
+/// the most conspicuous thing this tool can do. Shared so the two lists cannot
+/// disagree about them.
+fn gate_changes(settings: &ResolvedSettings) -> Vec<Change> {
+    let mut out = Vec::new();
+    let mut gated = false;
+
+    if let Some(r) = &settings.wait_for_vr
+        && r.value
+    {
+        gated = true;
+        out.push(Change {
+            what: "gate".to_string(),
+            detail: "wait for a VR runtime before starting".to_string(),
+            scope: scope(r.origin).to_string(),
+        });
+    }
+    if let Some(r) = &settings.wait_for_input {
+        gated = true;
+        out.push(Change {
+            what: "gate".to_string(),
+            detail: match r.value.as_str() {
+                "" => "wait for any controller before starting".to_string(),
+                name => format!("wait for a controller matching \"{name}\""),
+            },
+            scope: scope(r.origin).to_string(),
+        });
+    }
+    // A deadline on its own changes nothing, and listing it would claim stlx
+    // did something when it did not.
+    if let Some(r) = &settings.gate_timeout_secs
+        && gated
+    {
+        out.push(Change {
+            what: "gate".to_string(),
+            detail: format!("give up waiting after {}s and launch anyway", r.value),
+            scope: scope(r.origin).to_string(),
+        });
+    }
+    out
+}
+
 /// Point the launch at a different Proton.
 ///
 /// This is what gives back the choice Steam's own compatibility-tool dropdown
@@ -173,40 +266,7 @@ pub fn apply(
         }
     }
 
-    // Gates are acted on by the caller, not here, but they are still something
-    // config did to the launch — and holding a game for two minutes is the
-    // most conspicuous thing this tool can do. It belongs in the same list.
-    let mut gated = false;
-    if let Some(r) = &settings.wait_for_vr
-        && r.value
-    {
-        gated = true;
-        applied.changes.push(Change {
-            what: "gate".to_string(),
-            detail: "wait for a VR runtime before starting".to_string(),
-            scope: scope(r.origin).to_string(),
-        });
-    }
-    if let Some(r) = &settings.wait_for_input {
-        gated = true;
-        applied.changes.push(Change {
-            what: "gate".to_string(),
-            detail: match r.value.as_str() {
-                "" => "wait for any controller before starting".to_string(),
-                name => format!("wait for a controller matching \"{name}\""),
-            },
-            scope: scope(r.origin).to_string(),
-        });
-    }
-    if let Some(r) = &settings.gate_timeout_secs
-        && gated
-    {
-        applied.changes.push(Change {
-            what: "gate".to_string(),
-            detail: format!("give up waiting after {}s and launch anyway", r.value),
-            scope: scope(r.origin).to_string(),
-        });
-    }
+    applied.changes.extend(gate_changes(settings));
 
     applied
 }
@@ -405,6 +465,38 @@ mod tests {
 
         assert_eq!(i.command_os, before);
         assert!(applied.errors.iter().any(|e| e.message.contains("no Proton in this command")));
+    }
+
+    #[test]
+    fn describe_matches_apply_when_everything_succeeds() {
+        // Two lists of the same thing WILL drift unless something forbids it.
+        // `apply` reports what happened and `describe` what was wanted, so
+        // they legitimately differ when a setting cannot be carried out — but
+        // never when it can.
+        let (current, tools) = two_protons("describe");
+        let mut cfg = Config::new();
+        cfg.defaults.env.insert("MANGOHUD".into(), "1".into());
+        cfg.defaults.wrappers = vec!["gamemoderun".into()];
+        cfg.defaults.gate_timeout_secs = Some(90);
+        cfg.games.insert(
+            "1145360".into(),
+            Settings {
+                compat_tool: Some("proton-other".into()),
+                env: [("PROTON_LOG".to_string(), "1".to_string())].into_iter().collect(),
+                wait_for_vr: Some(true),
+                ..Default::default()
+            },
+        );
+
+        let settings = cfg.resolve(1145360);
+        let mut i = input_running(&current);
+        let applied = apply(&mut i, &settings, &tools);
+        let described = describe(&settings, Some("proton-current"));
+
+        let flatten = |cs: &[Change]| -> Vec<String> {
+            cs.iter().map(|c| format!("{}|{}|{}", c.what, c.scope, c.detail)).collect()
+        };
+        assert_eq!(flatten(&applied.changes), flatten(&described));
     }
 
     #[test]

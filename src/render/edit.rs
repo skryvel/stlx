@@ -101,6 +101,12 @@ pub fn is_on(value: &str) -> bool {
 
 pub struct Editor {
     pub appid: u64,
+    /// Shown in the section header.
+    ///
+    /// "Set for every game" implies a file somewhere, and a UI that offers the
+    /// choice without ever naming the file leaves someone wondering where
+    /// their setting went. Naming it is one line and answers the question.
+    pub config_path: std::path::PathBuf,
     /// Where new settings land.
     pub scope: Scope,
     /// The variable the add row is composing, and its value so far.
@@ -111,9 +117,10 @@ pub struct Editor {
 }
 
 impl Editor {
-    pub fn new(appid: u64) -> Self {
+    pub fn new(appid: u64, config_path: std::path::PathBuf) -> Self {
         Editor {
             appid,
+            config_path,
             scope: Scope::Game,
             adding: None,
             add_value: String::new(),
@@ -142,11 +149,27 @@ impl Editor {
             return false;
         }
 
+        // Counted up front: the closure below needs `config` mutably, so
+        // anything read from it has to be read first.
+        let counts = [
+            (Scope::Game, get(config, self.appid, Scope::Game).map_or(0, |s| s.env.len())),
+            (Scope::Default, get(config, self.appid, Scope::Default).map_or(0, |s| s.env.len())),
+        ];
+
         section(ui, &format!("Settings ({})", rows.len()), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.weak("stlx's own file,");
+                ui.weak(
+                    egui::RichText::new(self.config_path.display().to_string()).monospace(),
+                );
+                ui.weak("— Steam's own settings are never touched.");
+            });
+            ui.add_space(2.0);
             ui.horizontal(|ui| {
                 ui.label("new settings apply to");
-                for scope in [Scope::Game, Scope::Default] {
-                    if ui.selectable_label(self.scope == scope, scope.label()).clicked() {
+                for (scope, n) in counts {
+                    let text = format!("{} ({n})", scope.label());
+                    if ui.selectable_label(self.scope == scope, text).clicked() {
                         self.scope = scope;
                     }
                 }
@@ -180,7 +203,9 @@ impl Editor {
                     ui.monospace(key);
                     if hint.is_some_and(|h| h.details.is_some()) {
                         let open = self.expanded.contains(key);
-                        if ui.small_button(if open { "▾" } else { "?" }).clicked() {
+                        // Plain words, not arrows: egui's default font ships a
+                        // narrow glyph set and "▾" came out as an empty box.
+                        if ui.small_button(if open { "less" } else { "why?" }).clicked() {
                             if open {
                                 self.expanded.remove(key);
                             } else {
@@ -245,10 +270,12 @@ impl Editor {
 
         ui.horizontal(|ui| {
             ui.label("add");
-            let selected = self.adding.clone().unwrap_or_else(|| "choose a variable".to_string());
+            // The offer picks a name and a sensible starting value; the field
+            // beside it is the same name, editable, so anything not on the
+            // list is one keystroke away rather than a separate mode.
             egui::ComboBox::from_id_salt("add-hint")
-                .selected_text(selected)
-                .width(300.0)
+                .selected_text("from the list")
+                .width(150.0)
                 .show_ui(ui, |ui| {
                     for h in crate::hints::HINTS {
                         let already = self.adding.as_deref() == Some(h.name);
@@ -258,11 +285,10 @@ impl Editor {
                         }
                     }
                 });
-            ui.label("or");
             ui.add(
                 egui::TextEdit::singleline(self.adding.get_or_insert_with(String::new))
-                    .hint_text("ANY_VARIABLE")
-                    .desired_width(200.0),
+                    .hint_text("or type any variable")
+                    .desired_width(260.0),
             );
         });
 

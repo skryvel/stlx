@@ -220,6 +220,14 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
                 Some(stlx::render::gui::Editing {
                     path: cfg_path,
                     config: cfg.clone(),
+                    // From the ORIGINAL command, not the snapshot: the
+                    // snapshot is built after `apply`, so reading it back
+                    // would present our own swap as Steam's choice.
+                    steam_choice: stlx::engine::compat_tools::in_command(
+                        &tools,
+                        &probe.command,
+                    )
+                    .cloned(),
                     tools: tools.clone(),
                 }),
             ) {
@@ -385,7 +393,13 @@ fn editing() -> Option<stlx::render::gui::Editing> {
             moved_to.display()
         );
     }
-    Some(stlx::render::gui::Editing { path, config, tools: installed_tools().0 })
+    // No launch in front of us, so nothing has chosen a Proton to preview.
+    Some(stlx::render::gui::Editing {
+        path,
+        config,
+        tools: installed_tools().0,
+        steam_choice: None,
+    })
 }
 
 fn diff(parsed: stlx::cli::Parsed) -> ! {

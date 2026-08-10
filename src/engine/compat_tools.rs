@@ -75,6 +75,33 @@ pub fn in_command<'a>(tools: &'a [CompatTool], command: &[String]) -> Option<&'a
     })
 }
 
+/// The tools worth offering as a Windows layer, the safe ones first.
+///
+/// "Safe" means it wants the runtime Steam has already set up. A tool wanting
+/// a different one is still offered — for many games it works, and refusing
+/// would be stlx overruling the person choosing — but it belongs after the
+/// ones that carry no caveat, not interleaved with them.
+///
+/// Each entry says which group it is in, so the caller can label the boundary
+/// rather than leaving a silently reordered list.
+pub fn choices<'a>(
+    tools: &'a [CompatTool],
+    current: Option<&CompatTool>,
+) -> Vec<(&'a CompatTool, bool)> {
+    // With no current tool there is no container to disagree with, so nothing
+    // can be sorted down — everything is equally unqualified.
+    let wanted = current.map(|c| &c.requires_appid);
+
+    let mut out: Vec<(&CompatTool, bool)> = tools
+        .iter()
+        .filter(|t| t.is_windows_layer())
+        .map(|t| (t, wanted.is_none_or(|w| *w == t.requires_appid)))
+        .collect();
+
+    out.sort_by_key(|(t, fits)| (!*fits, t.display_name.to_lowercase()));
+    out
+}
+
 /// Steam library roots, from what Steam told this launch.
 ///
 /// `STEAM_COMPAT_LIBRARY_PATHS` is colon-separated and names each library's
@@ -379,6 +406,34 @@ mod tests {
 
         let (tools, _) = list(&root, std::slice::from_ref(&root));
         assert!(!tools.iter().any(|t| t.display_name == "Proton 7.0"));
+    }
+
+    #[test]
+    fn tools_needing_another_runtime_are_offered_last_rather_than_hidden() {
+        let root = tree("choices");
+        let (tools, _) = list(&root, std::slice::from_ref(&root));
+        // Steam set this launch up for the CachyOS build (4183110).
+        let current = tools.iter().find(|t| t.display_name == "Proton CachyOS 11").cloned();
+
+        let offered = choices(&tools, current.as_ref());
+        let names: Vec<(&str, bool)> =
+            offered.iter().map(|(t, fits)| (t.display_name.as_str(), *fits)).collect();
+
+        assert_eq!(names, [("Proton CachyOS 11", true), ("Proton 8.0", false)]);
+        // Not filtered out — offered with a caveat, because for many games it
+        // works and refusing would be stlx overruling the person choosing.
+        assert!(offered.iter().any(|(t, _)| t.display_name == "Proton 8.0"));
+        // And never the container runtime.
+        assert!(!offered.iter().any(|(t, _)| t.display_name.starts_with("SteamLinuxRuntime")));
+    }
+
+    #[test]
+    fn with_no_current_tool_nothing_is_sorted_down() {
+        // There is no container to disagree with, so claiming one option is
+        // riskier than another would be an invention.
+        let root = tree("nocurrent");
+        let (tools, _) = list(&root, std::slice::from_ref(&root));
+        assert!(choices(&tools, None).iter().all(|(_, fits)| *fits));
     }
 
     #[test]
