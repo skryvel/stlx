@@ -344,9 +344,15 @@ fn mono_wrapped(ui: &mut egui::Ui, text: &str) {
     ui.add(egui::Label::new(egui::RichText::new(text).monospace()).wrap());
 }
 
+/// Indent a block, keeping the available width correct.
+///
+/// `horizontal` + `add_space` does NOT do this: inside a horizontal layout the
+/// available width is effectively unbounded, so `wrap()` never engages and long
+/// values run off the right edge with no scrollbar. `ui.indent` constrains the
+/// child's width, which is what makes wrapping work.
 fn indented(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
-    ui.horizontal(|ui| {
-        ui.add_space(150.0);
+    ui.indent("indent", |ui| {
+        ui.add_space(0.0);
         body(ui);
     });
 }

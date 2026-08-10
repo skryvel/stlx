@@ -26,10 +26,7 @@ fn main() {
         "snap" => snap(parsed, false),
         "inspect" => snap(parsed, true),
         "last" => last(parsed),
-        "diff" => {
-            eprintln!("stlx: 'diff' is not implemented in this build");
-            std::process::exit(2);
-        }
+        "diff" => diff(parsed),
         other => {
             eprintln!("stlx: unknown mode '{other}'");
             usage();
@@ -141,6 +138,52 @@ fn last(parsed: stlx::cli::Parsed) -> ! {
     }
 }
 
+fn diff(parsed: stlx::cli::Parsed) -> ! {
+    let args: Vec<String> =
+        parsed.command.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+
+    let Some(appid) = args.first().and_then(|a| a.parse::<u64>().ok()) else {
+        eprintln!("stlx: diff needs an appid");
+        usage();
+        std::process::exit(2);
+    };
+
+    let all = stlx::store::load_all(&read_roots(), appid);
+    if all.len() < 2 {
+        eprintln!(
+            "stlx: appid {appid} has {} snapshot(s); diff needs two.\n\
+             Launch it again under stlx and there will be something to compare.",
+            all.len()
+        );
+        std::process::exit(1);
+    }
+
+    // Explicit timestamps if given, otherwise the two newest (spec §6).
+    let picked: Option<(&stlx::snapshot::Snapshot, &stlx::snapshot::Snapshot)> = match (
+        args.get(1).and_then(|a| a.parse::<u64>().ok()),
+        args.get(2).and_then(|a| a.parse::<u64>().ok()),
+    ) {
+        (Some(a), Some(b)) => {
+            let find = |t: u64| all.iter().find(|s| s.recorded_at_unix == t);
+            match (find(a), find(b)) {
+                (Some(x), Some(y)) => Some((x, y)),
+                _ => {
+                    eprintln!("stlx: no snapshot with that timestamp; available:");
+                    for s in &all {
+                        eprintln!("  {}", s.recorded_at_unix);
+                    }
+                    std::process::exit(1);
+                }
+            }
+        }
+        _ => Some((&all[all.len() - 2], &all[all.len() - 1])),
+    };
+
+    let (old, new) = picked.expect("length checked above");
+    print!("{}", stlx::render::diff::render(old, new));
+    std::process::exit(0);
+}
+
 /// Host state root first, then the Flatpak sandbox's — a `snap` running inside
 /// Flatpak Steam writes where an ordinary terminal would never look (spec §8).
 /// Order matters: an earlier root wins an identical timestamp.
@@ -168,6 +211,7 @@ fn usage() {
          stlx %command%                                  inspect: show it, then run\n  \
          stlx snap [--no-redact] [--keep N] %command%     silent: snapshot, then run\n  \
          stlx inspect [--no-redact] %command%            same as the bare form\n  \
-         stlx last <appid> [--json|--gui]                show the newest snapshot"
+         stlx last <appid> [--json|--gui]                show the newest snapshot\n  \
+         stlx diff <appid> [<from> <to>]                 what changed between launches"
     );
 }

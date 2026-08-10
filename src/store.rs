@@ -58,6 +58,22 @@ pub fn load_latest(roots: &[PathBuf], appid: u64) -> Option<Snapshot> {
     best
 }
 
+/// Every valid snapshot for `appid` across all `roots`, oldest first.
+///
+/// Roots are merged into one sequence, because under Flatpak Steam a game's
+/// history can legitimately be split across both (spec §8).
+pub fn load_all(roots: &[PathBuf], appid: u64) -> Vec<Snapshot> {
+    let mut all: Vec<Snapshot> = Vec::new();
+
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(snapshot_dir(root, appid)) else { continue };
+        all.extend(entries.filter_map(|e| e.ok()).filter_map(|e| read_valid(&e.path())));
+    }
+
+    all.sort_by_key(|s| s.recorded_at_unix);
+    all
+}
+
 /// Parse a snapshot, rejecting anything whose schema we do not speak.
 ///
 /// Old snapshots are DISCARDED, never migrated — they are derived and

@@ -95,3 +95,37 @@ fn a_misspelled_mode_never_becomes_an_executable() {
     assert_eq!(out.status.code(), Some(2), "should be a usage error");
     assert!(!stdout(&out).contains("PLAYED"));
 }
+
+#[test]
+fn diff_needs_two_snapshots_and_says_so() {
+    let out = run_stlx(&["diff", "424242"], &[("HOME", "/nonexistent")]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("diff needs two"), "{err}");
+}
+
+#[test]
+fn diff_reports_what_changed_between_two_launches() {
+    let tmp = std::env::temp_dir().join(format!("stlx-diff-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let base: &[(&str, &str)] = &[("XDG_STATE_HOME", tmp.to_str().unwrap()), ("SteamAppId", "5150")];
+
+    // Two launches differing in one launch-affecting variable.
+    let mut first = base.to_vec();
+    first.push(("PROTON_LOG", "0"));
+    assert!(run_stlx(&["snap", "/bin/true"], &first).status.success());
+
+    // recorded_at_unix is epoch SECONDS, so force a distinct timestamp.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+
+    let mut second = base.to_vec();
+    second.push(("PROTON_LOG", "1"));
+    assert!(run_stlx(&["snap", "/bin/true"], &second).status.success());
+
+    let out = run_stlx(&["diff", "5150"], base);
+    let text = stdout(&out);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(text.contains("ENVIRONMENT"), "{text}");
+    assert!(text.contains("PROTON_LOG"), "{text}");
+    assert!(text.contains("LOGS"), "expected the proton log to flip on: {text}");
+}
