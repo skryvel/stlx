@@ -45,28 +45,64 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
 
     let command = parsed.command.clone();
     let mut cancelled = false;
+    // Config can prepend wrappers, so the command that finally execs is NOT
+    // necessarily the one we were given. It has to come back out of the
+    // closure, or the snapshot records a wrapper that never ran.
+    let mut final_command: Option<Vec<OsString>> = None;
 
     // Everything before the exec is best-effort and cannot abort it.
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let input = stlx::engine::input::LaunchInput::from_process(
+        let mut input = stlx::engine::input::LaunchInput::from_process(
             command.clone(),
             parsed.options.redact,
         );
+
+        // Config first, and applied BEFORE the snapshot is built: the snapshot
+        // must describe the launch that will actually happen, not the one that
+        // would have happened without config.
+        let cfg_path = stlx::config::path(&input.env);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let (cfg, load_outcome) = stlx::config::load(&cfg_path, now);
+
+        let appid_hint = input
+            .env
+            .get("SteamAppId")
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0);
+        let settings = cfg.resolve(appid_hint);
+        let applied = stlx::engine::apply::apply(&mut input, &settings);
+        final_command = Some(input.command_os.clone());
         // Precondition gate (spec §11.3), before anything else: if the game
         // cannot usefully start yet, holding it is the whole point.
         //
         // Fail-open is structural here. The gate needs a window to be visible
         // and skippable as §11.3 demands, so a window that cannot open means
         // no gate — the launch proceeds rather than being held invisibly.
+        // Gates come from flags OR config; flags do not disable a configured
+        // gate, they add to it.
         let mut conditions = Vec::new();
-        let mut deadline = 0u64;
-        if let Some(secs) = parsed.options.wait_vr {
+        let mut deadline = settings.gate_timeout_secs.as_ref().map(|r| r.value).unwrap_or(0);
+        if parsed.options.wait_vr.is_some()
+            || settings.wait_for_vr.as_ref().is_some_and(|r| r.value)
+        {
             conditions.push(stlx::engine::gate::Condition::Vr);
+        }
+        if let Some(secs) = parsed.options.wait_vr {
             deadline = deadline.max(secs);
+        }
+        if let Some(want) = settings.wait_for_input.as_ref() {
+            let name = (!want.value.is_empty()).then(|| want.value.clone());
+            conditions.push(stlx::engine::gate::Condition::Input(name));
         }
         if let Some((secs, ref name)) = parsed.options.wait_input {
             conditions.push(stlx::engine::gate::Condition::Input(name.clone()));
             deadline = deadline.max(secs);
+        }
+        if !conditions.is_empty() && deadline == 0 {
+            deadline = stlx::cli::DEFAULT_WAIT_VR_SECS;
         }
         if !conditions.is_empty() {
             run_gate(&input, conditions, deadline, &mut cancelled);
@@ -76,6 +112,28 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
         }
 
         let mut snap = stlx::engine::build_snapshot(&input);
+
+        // Record what config did, so the snapshot does not present configured
+        // values as though Steam had supplied them.
+        for (key, _value, origin) in &applied.env_from_config {
+            if let Some(v) = snap.env.iter_mut().find(|v| &v.key == key) {
+                v.origin = (*origin).to_string();
+            }
+        }
+        snap.errors.extend(applied.errors);
+        if let stlx::config::LoadOutcome::MovedAside { moved_to, error } = &load_outcome {
+            // Loud, per the move-aside rule: stderr, the snapshot, and (in a
+            // window) a banner.
+            eprintln!(
+                "stlx: config could not be parsed and was moved to {}: {error}",
+                moved_to.display()
+            );
+            snap.errors.push(stlx::snapshot::EngineError::new(
+                "config",
+                format!("unparseable config moved to {}: {error}", moved_to.display()),
+            ));
+        }
+
         for w in &parsed.warnings {
             snap.errors.push(stlx::snapshot::EngineError::new("cli", w.clone()));
         }
@@ -111,7 +169,10 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
         std::process::exit(0);
     }
 
-    exec(&parsed.command)
+    // The wrapped command when config supplied wrappers, the original
+    // otherwise — and the original if anything above panicked, since the
+    // cardinal rule outranks applying settings.
+    exec(final_command.as_deref().unwrap_or(&parsed.command))
 }
 
 /// Hold the launch until every requested condition is met. Never fatal.

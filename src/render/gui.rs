@@ -303,7 +303,8 @@ impl Inspector {
             .default_open(true)
             .show(ui, |ui| {
                 let needle = self.filter.to_ascii_lowercase();
-                for origin in ["launch-options", "steam", "inherited", "unknown"] {
+                for origin in crate::snapshot::ENV_ORIGINS {
+                    let origin = *origin;
                     let group: Vec<&EnvVar> = self
                         .snap
                         .env
@@ -321,7 +322,7 @@ impl Inspector {
 
                     // The provenance answer to "am I setting this just for
                     // this game?" — the whole reason §7.1 reads localconfig.
-                    let open = matches!(origin, "launch-options" | "steam")
+                    let open = !matches!(origin, "inherited" | "unknown")
                         || !self.filter.is_empty();
                     egui::CollapsingHeader::new(format!("{origin} ({})", group.len()))
                         .id_salt(origin)

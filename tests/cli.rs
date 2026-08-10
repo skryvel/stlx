@@ -129,3 +129,43 @@ fn diff_reports_what_changed_between_two_launches() {
     assert!(text.contains("PROTON_LOG"), "{text}");
     assert!(text.contains("LOGS"), "expected the proton log to flip on: {text}");
 }
+
+#[test]
+fn configured_wrappers_actually_wrap_the_command() {
+    // The bug this guards: wrappers were applied to the snapshot's view of the
+    // command while the exec still used the original, so the snapshot claimed
+    // a wrapper had run when it had not.
+    let tmp = std::env::temp_dir().join(format!("stlx-wrap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let cfg_dir = tmp.join("stlx");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    // `env` as a wrapper: it runs the rest of the command and is always present.
+    std::fs::write(
+        cfg_dir.join("config.toml"),
+        "version = 1\n\n[defaults]\nwrappers = [\"/usr/bin/env\"]\n",
+    )
+    .unwrap();
+
+    let out = run_stlx(
+        &["snap", "/bin/echo", "WRAPPED"],
+        &[("XDG_CONFIG_HOME", tmp.to_str().unwrap())],
+    );
+    assert_eq!(stdout(&out), "WRAPPED", "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn an_unparseable_config_is_loud_and_still_launches() {
+    let tmp = std::env::temp_dir().join(format!("stlx-badcfg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let cfg_dir = tmp.join("stlx");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::write(cfg_dir.join("config.toml"), "this is not toml {{{").unwrap();
+
+    let out = run_stlx(
+        &["snap", "/bin/echo", "PLAYED"],
+        &[("XDG_CONFIG_HOME", tmp.to_str().unwrap())],
+    );
+    assert_eq!(stdout(&out), "PLAYED", "config must never block a launch");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("moved to"), "the move-aside must be reported: {err}");
+}

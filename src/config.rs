@@ -1,0 +1,309 @@
+//! Settings stlx applies to launches it is already sitting in.
+//!
+//! This is the one piece of state the tool owns (spec §3). Everything else —
+//! snapshots, prefix reads — is an observation. Three rules make owning it
+//! survivable:
+//!
+//! 1. **Absent config means the tool behaves exactly as it does with none.**
+//!    A pure inspector. Nothing needs initialising.
+//! 2. **Unparseable config is moved aside, not migrated and not silently
+//!    dropped.** Schema evolution stays an `rm` — with a preservation step so
+//!    nobody loses work quietly.
+//! 3. **Config can add to a launch. It can never prevent one** (spec §9).
+//!
+//! TOML rather than JSON because the recovery path is a human opening the file
+//! after a move-aside, and because it is the only file here anyone hand-edits.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+pub const CONFIG_VERSION: u32 = 1;
+
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub version: u32,
+    /// Applied to every game.
+    #[serde(default)]
+    pub defaults: Settings,
+    /// Per-appid, overriding `defaults`.
+    #[serde(default)]
+    pub games: BTreeMap<String, Settings>,
+}
+
+/// What can be set, at either scope.
+///
+/// Every field is optional so that "unset at this scope" and "set to a falsy
+/// value" stay distinguishable — which is the whole point of provenance.
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    /// Environment variables to add or override.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    /// Commands to wrap the launch with, outermost first —
+    /// e.g. `["gamemoderun", "mangohud"]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wrappers: Vec<String>,
+    /// Hold the launch until an OpenXR runtime exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_for_vr: Option<bool>,
+    /// Hold until a controller is attached. Empty string means any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_for_input: Option<String>,
+    /// Seconds a gate may hold a launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_timeout_secs: Option<u64>,
+}
+
+/// Where a resolved value came from. This is the answer to the very first
+/// question that motivated the project: "am I setting this just for this game,
+/// or globally?"
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Default,
+    Game,
+}
+
+/// A setting resolved across both scopes, remembering which one won.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolved<T> {
+    pub value: T,
+    pub origin: Origin,
+}
+
+impl Config {
+    pub fn new() -> Self {
+        Config { version: CONFIG_VERSION, ..Default::default() }
+    }
+
+    /// Per-game settings layered over defaults, with provenance kept.
+    ///
+    /// Environment variables merge key by key rather than wholesale, so a game
+    /// that sets one variable does not discard the defaults' others.
+    pub fn resolve(&self, appid: u64) -> ResolvedSettings {
+        let game = self.games.get(&appid.to_string());
+
+        let mut env: BTreeMap<String, Resolved<String>> = self
+            .defaults
+            .env
+            .iter()
+            .map(|(k, v)| (k.clone(), Resolved { value: v.clone(), origin: Origin::Default }))
+            .collect();
+        if let Some(g) = game {
+            for (k, v) in &g.env {
+                env.insert(k.clone(), Resolved { value: v.clone(), origin: Origin::Game });
+            }
+        }
+
+        ResolvedSettings {
+            env,
+            wrappers: pick(
+                (!self.defaults.wrappers.is_empty()).then(|| self.defaults.wrappers.clone()),
+                game.and_then(|g| (!g.wrappers.is_empty()).then(|| g.wrappers.clone())),
+            ),
+            wait_for_vr: pick(self.defaults.wait_for_vr, game.and_then(|g| g.wait_for_vr)),
+            wait_for_input: pick(
+                self.defaults.wait_for_input.clone(),
+                game.and_then(|g| g.wait_for_input.clone()),
+            ),
+            gate_timeout_secs: pick(
+                self.defaults.gate_timeout_secs,
+                game.and_then(|g| g.gate_timeout_secs),
+            ),
+        }
+    }
+}
+
+fn pick<T>(default: Option<T>, game: Option<T>) -> Option<Resolved<T>> {
+    match (default, game) {
+        (_, Some(v)) => Some(Resolved { value: v, origin: Origin::Game }),
+        (Some(v), None) => Some(Resolved { value: v, origin: Origin::Default }),
+        (None, None) => None,
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct ResolvedSettings {
+    pub env: BTreeMap<String, Resolved<String>>,
+    pub wrappers: Option<Resolved<Vec<String>>>,
+    pub wait_for_vr: Option<Resolved<bool>>,
+    pub wait_for_input: Option<Resolved<String>>,
+    pub gate_timeout_secs: Option<Resolved<u64>>,
+}
+
+/// `$XDG_CONFIG_HOME/stlx/config.toml`.
+pub fn path(env: &BTreeMap<String, String>) -> PathBuf {
+    let home = env.get("HOME").cloned().unwrap_or_default();
+    let base = env
+        .get("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .cloned()
+        .unwrap_or_else(|| format!("{}/.config", home.trim_end_matches('/')));
+    PathBuf::from(base).join("stlx").join("config.toml")
+}
+
+/// What happened while loading, for the caller to surface.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LoadOutcome {
+    /// No config exists. The tool behaves as a pure inspector.
+    Absent,
+    Loaded,
+    /// Could not be parsed, so it was renamed and defaults are in use.
+    MovedAside { moved_to: PathBuf, error: String },
+}
+
+/// Load config, never failing.
+///
+/// An unparseable file is renamed rather than migrated or discarded: schema
+/// evolution stays cheap, and nobody loses settings silently. The rename never
+/// overwrites an earlier casualty.
+pub fn load(path: &Path, now_unix: u64) -> (Config, LoadOutcome) {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return (Config::new(), LoadOutcome::Absent);
+    };
+
+    match toml::from_str::<Config>(&text) {
+        Ok(cfg) => (cfg, LoadOutcome::Loaded),
+        Err(e) => {
+            let moved_to = unique_aside(path, now_unix);
+            let _ = std::fs::rename(path, &moved_to);
+            (Config::new(), LoadOutcome::MovedAside { moved_to, error: e.to_string() })
+        }
+    }
+}
+
+fn unique_aside(path: &Path, now_unix: u64) -> PathBuf {
+    let base = format!("{}.unparseable-{now_unix}", path.display());
+    if !Path::new(&base).exists() {
+        return PathBuf::from(base);
+    }
+    for n in 1u32.. {
+        let candidate = format!("{base}-{n}");
+        if !Path::new(&candidate).exists() {
+            return PathBuf::from(candidate);
+        }
+    }
+    unreachable!()
+}
+
+pub fn save(path: &Path, cfg: &Config) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let text = toml::to_string_pretty(cfg).map_err(std::io::Error::other)?;
+    std::fs::write(path, text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("stlx-cfg-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d.join("config.toml")
+    }
+
+    #[test]
+    fn absent_config_is_not_an_error() {
+        let (cfg, outcome) = load(Path::new("/nonexistent/stlx/config.toml"), 0);
+        assert_eq!(outcome, LoadOutcome::Absent);
+        assert_eq!(cfg.version, CONFIG_VERSION);
+    }
+
+    #[test]
+    fn unparseable_config_is_moved_aside_not_lost() {
+        let p = scratch("broken");
+        std::fs::write(&p, "this is not toml {{{").unwrap();
+
+        let (cfg, outcome) = load(&p, 1234);
+        match outcome {
+            LoadOutcome::MovedAside { moved_to, error } => {
+                assert!(moved_to.exists(), "the original must be preserved");
+                assert!(!p.exists(), "the bad file must not stay in place");
+                assert!(!error.is_empty(), "the parse error is worth reporting");
+            }
+            other => panic!("expected MovedAside, got {other:?}"),
+        }
+        // And we carry on with defaults.
+        assert!(cfg.games.is_empty());
+    }
+
+    #[test]
+    fn an_unknown_field_is_a_parse_failure_not_a_silent_drop() {
+        // serde ignores unknown fields by default, so a config written by a
+        // NEWER stlx would parse "successfully" here while quietly discarding
+        // settings — silent loss arriving through the door marked success.
+        let p = scratch("future");
+        std::fs::write(&p, "version = 1\n\n[games.440]\nsome_future_setting = true\n").unwrap();
+        let (_, outcome) = load(&p, 1);
+        assert!(matches!(outcome, LoadOutcome::MovedAside { .. }));
+    }
+
+    #[test]
+    fn moving_aside_twice_does_not_overwrite_the_first_casualty() {
+        let p = scratch("twice");
+        std::fs::write(&p, "bad {{{").unwrap();
+        let (_, first) = load(&p, 7);
+        std::fs::write(&p, "also bad {{{").unwrap();
+        let (_, second) = load(&p, 7);
+
+        let (a, b) = match (first, second) {
+            (LoadOutcome::MovedAside { moved_to: a, .. }, LoadOutcome::MovedAside { moved_to: b, .. }) => (a, b),
+            other => panic!("{other:?}"),
+        };
+        assert_ne!(a, b);
+        assert!(a.exists() && b.exists());
+    }
+
+    #[test]
+    fn per_game_settings_override_defaults_and_remember_which_won() {
+        let mut cfg = Config::new();
+        cfg.defaults.env.insert("MANGOHUD".into(), "1".into());
+        cfg.defaults.env.insert("PROTON_LOG".into(), "0".into());
+        cfg.defaults.wait_for_vr = Some(false);
+
+        let mut game = Settings::default();
+        game.env.insert("PROTON_LOG".into(), "1".into());
+        game.wait_for_vr = Some(true);
+        cfg.games.insert("611670".into(), game);
+
+        let r = cfg.resolve(611670);
+
+        // Overridden by the game…
+        assert_eq!(r.env["PROTON_LOG"].value, "1");
+        assert_eq!(r.env["PROTON_LOG"].origin, Origin::Game);
+        // …while the default's other variables survive: env merges key by key.
+        assert_eq!(r.env["MANGOHUD"].value, "1");
+        assert_eq!(r.env["MANGOHUD"].origin, Origin::Default);
+
+        assert_eq!(r.wait_for_vr.unwrap(), Resolved { value: true, origin: Origin::Game });
+    }
+
+    #[test]
+    fn a_game_with_no_entry_gets_the_defaults() {
+        let mut cfg = Config::new();
+        cfg.defaults.env.insert("MANGOHUD".into(), "1".into());
+        let r = cfg.resolve(999);
+        assert_eq!(r.env["MANGOHUD"].origin, Origin::Default);
+    }
+
+    #[test]
+    fn round_trips_through_toml() {
+        let p = scratch("round");
+        let mut cfg = Config::new();
+        cfg.defaults.wrappers = vec!["gamemoderun".into()];
+        cfg.games.insert("611670".into(), Settings {
+            wait_for_input: Some("Logitech".into()),
+            ..Default::default()
+        });
+
+        save(&p, &cfg).unwrap();
+        let (back, outcome) = load(&p, 0);
+        assert_eq!(outcome, LoadOutcome::Loaded);
+        assert_eq!(back, cfg);
+    }
+}

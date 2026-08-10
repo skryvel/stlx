@@ -86,7 +86,8 @@ pub fn render(snap: &Snapshot) -> String {
     }
 
     section(&mut o, "ENVIRONMENT");
-    for origin in ["launch-options", "steam", "inherited", "unknown"] {
+    for origin in crate::snapshot::ENV_ORIGINS {
+        let origin = *origin;
         let group: Vec<_> = snap.env.iter().filter(|v| v.origin == origin).collect();
         if group.is_empty() {
             continue;
@@ -94,7 +95,9 @@ pub fn render(snap: &Snapshot) -> String {
         let _ = writeln!(o, "  [{origin}]  {} variables", group.len());
         // Only the interesting groups are listed in full; `inherited` and
         // `unknown` are usually the whole session environment.
-        if matches!(origin, "launch-options" | "steam") {
+        // Config and launch options are what someone chose; steam's are worth
+        // seeing. `inherited` and `unknown` are usually the whole session.
+        if !matches!(origin, "inherited" | "unknown") {
             for v in group {
                 let _ = writeln!(o, "    {}={}", v.key, elide(&v.value));
             }

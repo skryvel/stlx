@@ -83,11 +83,19 @@ pub struct Prefix {
     pub wine_version: Option<String>,
 }
 
+/// Every origin an environment variable can have, in display order.
+///
+/// Both renderers iterate THIS, so adding an origin cannot land in the engine
+/// while staying invisible in the output — which is exactly what happened when
+/// `config-default` and `config-game` were introduced.
+pub const ENV_ORIGINS: &[&str] =
+    &["config-game", "config-default", "launch-options", "steam", "inherited", "unknown"];
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct EnvVar {
     pub key: String,
     pub value: String,
-    /// "steam" | "launch-options" | "inherited" | "unknown".
+    /// One of `ENV_ORIGINS`.
     /// Never guessed: with no launch-options string available this is
     /// "unknown" rather than an assumption (spec §5.1).
     pub origin: String,

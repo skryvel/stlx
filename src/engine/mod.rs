@@ -1,3 +1,4 @@
+pub mod apply;
 pub mod chain;
 pub mod commands;
 pub mod env;
