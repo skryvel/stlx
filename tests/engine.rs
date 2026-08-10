@@ -84,6 +84,16 @@ fn chain_finds_the_scout_on_soldier_shim() {
 }
 
 #[test]
+fn chain_reads_the_runtime_version_from_versions_txt() {
+    // SLR ships no `version` file at all — the number lives in VERSIONS.txt's
+    // `depot` row. Reading toolmanifest.vdf instead reported its first line,
+    // the comment "// Generated file, do not edit", as the runtime version.
+    let (chain, _) = stlx::engine::chain::decompose(&load(HADES));
+    let slr = chain.iter().find(|l| l.role == "slr-entry-point").unwrap();
+    assert_eq!(slr.version.as_deref(), Some("4.0.20260714.251823"));
+}
+
+#[test]
 fn chain_reads_the_proton_version_from_disk() {
     let (chain, _) = stlx::engine::chain::decompose(&load(HADES));
     let proton = chain.iter().find(|l| l.role == "proton").unwrap();

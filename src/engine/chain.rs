@@ -103,22 +103,47 @@ fn classify(arg: &str) -> Option<&'static str> {
     })
 }
 
-/// Read the tool's own version file, beside its binary.
+/// Read the tool's own version, from a file beside its binary.
 ///
 /// Never inferred from the path string: a directory called
 /// `proton-cachyos-11.0-20260703-slr-x86_64` looks like it encodes a version,
 /// but the file is the only source that actually is one (spec §7).
+///
+/// Two formats, because the two kinds of tool disagree:
+///
+/// - Proton ships `version`, a single line ("1784681208 cachyos-11.0-…").
+/// - The Steam Linux Runtime ships **no `version` file at all** — it has
+///   `VERSIONS.txt`, a tab-separated table whose `depot` row is the number.
+///
+/// `toolmanifest.vdf` is deliberately NOT consulted: it is a launch manifest,
+/// not a version, and its first line is the comment `// Generated file, do not
+/// edit` — which an earlier version of this function happily reported as the
+/// runtime's version.
 fn version_beside(input: &LaunchInput, exe_path: &str) -> Option<String> {
     let dir = std::path::Path::new(exe_path).parent()?;
     let rooted = input.resolve(dir);
 
-    for candidate in ["version", "toolmanifest.vdf"] {
-        if let Ok(text) = std::fs::read_to_string(rooted.join(candidate)) {
-            let line = text.lines().next().unwrap_or("").trim();
-            if !line.is_empty() {
-                return Some(line.to_string());
+    if let Ok(text) = std::fs::read_to_string(rooted.join("version"))
+        && let Some(line) = text.lines().map(str::trim).find(|l| is_content(l))
+    {
+        return Some(line.to_string());
+    }
+
+    if let Ok(text) = std::fs::read_to_string(rooted.join("VERSIONS.txt")) {
+        for line in text.lines().filter(|l| is_content(l)) {
+            let mut fields = line.split('\t').filter(|f| !f.is_empty());
+            if fields.next() == Some("depot")
+                && let Some(version) = fields.next()
+            {
+                return Some(version.trim().to_string());
             }
         }
     }
+
     None
+}
+
+/// Blank lines and comments carry no version.
+fn is_content(line: &str) -> bool {
+    !line.is_empty() && !line.starts_with("//") && !line.starts_with('#')
 }

@@ -46,6 +46,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     }
 
     let command = parsed.command.clone();
+    let mut cancelled = false;
 
     // Everything before the exec is best-effort and cannot abort it.
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -70,13 +71,24 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
             // SSH — must not hold the game hostage. Report and fall through
             // to the exec (spec §9).
             #[cfg(feature = "gui")]
-            if let Err(e) = stlx::render::gui::show(snap, stlx::render::gui::Mode::Inspect) {
-                eprintln!("stlx: could not open the inspector, continuing: {e}");
+            match stlx::render::gui::show(snap, stlx::render::gui::Mode::Inspect) {
+                Ok(stlx::render::gui::Outcome::Cancel) => cancelled = true,
+                Ok(stlx::render::gui::Outcome::Continue) => {}
+                Err(e) => eprintln!("stlx: could not open the inspector, continuing: {e}"),
             }
             #[cfg(not(feature = "gui"))]
             eprintln!("stlx: this build has no gui; snapshot written, continuing");
         }
     }));
+
+    // The one sanctioned way this program stops a launch: the user said so.
+    // Spec §9 constrains failures, not instructions — and note the asymmetry,
+    // that only an explicit click gets here. A panic, a dead event loop or a
+    // closed window all fall through to the exec.
+    if cancelled {
+        eprintln!("stlx: cancelled; the game was not started");
+        std::process::exit(0);
+    }
 
     exec(&parsed.command)
 }

@@ -1,0 +1,2 @@
+#Name	Version
+depot	2.0.20260714.251829			# Overall version number

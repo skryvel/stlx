@@ -16,11 +16,15 @@ pub enum Mode {
     Review,
 }
 
-/// What the user decided. In `Review` mode the game was never waiting, so
-/// `Continue` is the only sensible outcome of closing the window.
+/// What the user decided.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Outcome {
     Continue,
+    /// Do not launch. This is the ONE way stlx stops a game from starting, and
+    /// it is not a violation of spec §9: that rule constrains *failures*, and
+    /// this is an explicit instruction. Closing the window is deliberately
+    /// NOT cancelling — a stray click must not silently eat a launch.
+    Cancel,
 }
 
 pub fn show(snap: Snapshot, mode: Mode) -> Result<Outcome, eframe::Error> {
@@ -37,16 +41,26 @@ pub fn show(snap: Snapshot, mode: Mode) -> Result<Outcome, eframe::Error> {
         ..Default::default()
     };
 
-    let app = Inspector { snap, mode, filter: String::new() };
+    // The window runs on this thread; the decision comes back through a
+    // shared cell rather than a return value.
+    let decision = std::rc::Rc::new(std::cell::Cell::new(Outcome::Continue));
+
+    let app = Inspector {
+        snap,
+        mode,
+        filter: String::new(),
+        decision: std::rc::Rc::clone(&decision),
+    };
     eframe::run_native(&title, options, Box::new(move |_cc| Ok(Box::new(app))))?;
 
-    Ok(Outcome::Continue)
+    Ok(decision.get())
 }
 
 struct Inspector {
     snap: Snapshot,
     mode: Mode,
     filter: String,
+    decision: std::rc::Rc<std::cell::Cell<Outcome>>,
 }
 
 impl eframe::App for Inspector {
@@ -58,6 +72,11 @@ impl eframe::App for Inspector {
                     ui.label("The game is waiting.");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("  Continue  ").clicked() {
+                            self.decision.set(Outcome::Continue);
+                            ui.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        if ui.button("  Cancel  ").clicked() {
+                            self.decision.set(Outcome::Cancel);
                             ui.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                     });
@@ -136,9 +155,9 @@ impl Inspector {
     fn chain(&self, ui: &mut egui::Ui) {
         section(ui, "Chain", |ui| {
             for link in &self.snap.chain {
-                ui.horizontal(|ui| {
+                ui.horizontal_top(|ui| {
                     ui.add_sized([150.0, 18.0], egui::Label::new(egui::RichText::new(&link.role).strong()));
-                    ui.monospace(&link.path);
+                    mono_wrapped(ui, &link.path);
                 });
                 if let Some(v) = &link.version {
                     indented(ui, |ui| {
@@ -273,7 +292,7 @@ impl Inspector {
                                         if v.redacted {
                                             ui.weak("REDACTED");
                                         } else {
-                                            ui.monospace(&v.value);
+                                            mono_wrapped(ui, &v.value);
                                         }
                                         ui.end_row();
                                     }
@@ -310,10 +329,19 @@ fn field(ui: &mut egui::Ui, label: &str, value: &str) {
 }
 
 fn field_mono(ui: &mut egui::Ui, label: &str, value: &str) {
-    ui.horizontal(|ui| {
+    ui.horizontal_top(|ui| {
         ui.add_sized([150.0, 18.0], egui::Label::new(egui::RichText::new(label).weak()));
-        ui.monospace(value);
+        mono_wrapped(ui, value);
     });
+}
+
+/// Monospace text that WRAPS.
+///
+/// Without this, long values — commands, `STEAM_RUNTIME_LIBRARY_PATH`,
+/// `SteamGenericControllers` — run off the right edge and are simply
+/// unreadable, since there is no horizontal scrollbar.
+fn mono_wrapped(ui: &mut egui::Ui, text: &str) {
+    ui.add(egui::Label::new(egui::RichText::new(text).monospace()).wrap());
 }
 
 fn indented(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
@@ -337,6 +365,6 @@ fn copyable(ui: &mut egui::Ui, label: &str, value: &str) {
         }
     });
     indented(ui, |ui| {
-        ui.monospace(value);
+        mono_wrapped(ui, value);
     });
 }
