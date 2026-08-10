@@ -9,7 +9,7 @@
 use crate::engine::input::LaunchInput;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InputDevice {
     /// Human name, recovered from the by-id symlink.
     pub name: String,

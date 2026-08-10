@@ -37,6 +37,62 @@ fn main() {
     }
 }
 
+/// Everything config decides about a launch, computed from scratch.
+///
+/// A function rather than inline code because it has to be runnable **twice**:
+/// once to show, and again after an edit. Spec §3's pipeline order —
+/// `show → edit → snapshot → write → exec` — is unimplementable otherwise,
+/// because settings changed in the window would land after the snapshot that
+/// claims to describe the launch.
+///
+/// Recomputing from the original command is what makes it safe to run twice.
+/// Re-applying to an already-applied input would stack wrappers and swap a
+/// Proton that had already been swapped.
+fn resolve_launch(
+    command: &[OsString],
+    redact: bool,
+    cfg: &stlx::config::Config,
+    appid: u64,
+    tools: &[stlx::engine::compat_tools::CompatTool],
+    extra_errors: &[stlx::snapshot::EngineError],
+) -> (
+    stlx::engine::input::LaunchInput,
+    stlx::snapshot::Snapshot,
+    Vec<(String, String)>,
+    stlx::config::ResolvedSettings,
+) {
+    let mut input =
+        stlx::engine::input::LaunchInput::from_process(command.to_vec(), redact);
+
+    let settings = cfg.resolve(appid);
+    let applied = stlx::engine::apply::apply(&mut input, &settings, tools);
+
+    // The environment the game will actually inherit. `apply` only writes into
+    // the engine's view; handing these to exec is what makes them real.
+    let env_for_exec: Vec<(String, String)> =
+        applied.env_from_config.iter().map(|(k, v, _)| (k.clone(), v.clone())).collect();
+
+    let mut snap = stlx::engine::build_snapshot(&input);
+
+    // Record what config did, so the snapshot does not present configured
+    // values as though Steam had supplied them.
+    snap.applied = applied.changes;
+    for (key, _value, origin) in &applied.env_from_config {
+        if let Some(v) = snap.env.iter_mut().find(|v| &v.key == key) {
+            v.origin = (*origin).to_string();
+        }
+    }
+    snap.errors.extend(applied.errors);
+    snap.errors.extend(extra_errors.iter().map(|e| {
+        stlx::snapshot::EngineError::new(&e.stage, e.message.clone())
+    }));
+
+    (input, snap, env_for_exec, settings)
+}
+
+// The recompute after an edit is the only thing that reassigns these, and it
+// only exists when there is a window to edit in.
+#[cfg_attr(not(feature = "gui"), allow(unused_mut))]
 fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     if parsed.command.is_empty() {
         eprintln!("stlx: {} needs a command to run", parsed.mode);
@@ -46,61 +102,76 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
 
     let command = parsed.command.clone();
     let mut cancelled = false;
-    // Config can prepend wrappers, so the command that finally execs is NOT
-    // necessarily the one we were given. It has to come back out of the
-    // closure, or the snapshot records a wrapper that never ran.
+    // Config can prepend wrappers or swap the Proton, so the command that
+    // finally execs is NOT the one we were given, and the environment the game
+    // inherits is not this process's. Both have to come back out of the
+    // closure or the snapshot describes a launch that never happened.
     let mut final_command: Option<Vec<OsString>> = None;
-    // Likewise the environment. `apply` puts config variables into the
-    // engine's view of the launch, which is what makes the REPORT say they
-    // were applied — but the game inherits this process's real environment,
-    // so unless they are handed to exec they were only ever described.
     let mut final_env: Vec<(String, String)> = Vec::new();
 
     // Everything before the exec is best-effort and cannot abort it.
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut input = stlx::engine::input::LaunchInput::from_process(
-            command.clone(),
-            parsed.options.redact,
-        );
+        // A first read, only to find config and the Steam root. Nothing is
+        // applied to it; the real input is built inside `resolve_launch`.
+        let probe = stlx::engine::input::LaunchInput::from_process(command.clone(), false);
 
-        // Config first, and applied BEFORE the snapshot is built: the snapshot
-        // must describe the launch that will actually happen, not the one that
-        // would have happened without config.
-        let cfg_path = stlx::config::path(&input.env);
+        let cfg_path = stlx::config::path(&probe.env);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let (cfg, load_outcome) = stlx::config::load(&cfg_path, now);
+        let (mut cfg, load_outcome) = stlx::config::load(&cfg_path, now);
 
-        let appid_hint = input
+        let appid = probe
             .env
             .get("SteamAppId")
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(0);
-        let settings = cfg.resolve(appid_hint);
 
-        // Enumerated on the launch path only when something needs them: a
-        // configured Windows layer, or a window that offers to change it.
-        // Otherwise this is a handful of pointless directory reads in front
-        // of a game someone is waiting for.
-        let tools = if settings.compat_tool.is_some() || show_window {
+        // Errors that belong to this run rather than to the launch, so they
+        // survive a recompute instead of being re-derived from nothing.
+        let mut extra: Vec<stlx::snapshot::EngineError> = Vec::new();
+        if let stlx::config::LoadOutcome::MovedAside { moved_to, error } = &load_outcome {
+            // Loud, per the move-aside rule: stderr, the snapshot, and (in a
+            // window) a banner.
+            eprintln!(
+                "stlx: config could not be parsed and was moved to {}: {error}",
+                moved_to.display()
+            );
+            extra.push(stlx::snapshot::EngineError::new(
+                "config",
+                format!("unparseable config moved to {}: {error}", moved_to.display()),
+            ));
+        }
+        for w in &parsed.warnings {
+            extra.push(stlx::snapshot::EngineError::new("cli", w.clone()));
+        }
+
+        // Enumerated only when something needs them: a configured Windows
+        // layer, or a window that offers to change it. Otherwise this is a
+        // handful of pointless directory reads in front of a waiting game.
+        let tools = if cfg.resolve(appid).compat_tool.is_some() || show_window {
             let roots =
-                stlx::engine::compat_tools::library_roots(&input.env, &input.steam_root);
-            stlx::engine::compat_tools::list(&input.steam_root, &roots).0
+                stlx::engine::compat_tools::library_roots(&probe.env, &probe.steam_root);
+            stlx::engine::compat_tools::list(&probe.steam_root, &roots).0
         } else {
             Vec::new()
         };
 
-        let applied = stlx::engine::apply::apply(&mut input, &settings, &tools);
+        let (mut input, mut snap, mut env_for_exec, settings) = resolve_launch(
+            &command,
+            parsed.options.redact,
+            &cfg,
+            appid,
+            &tools,
+            &extra,
+        );
         final_command = Some(input.command_os.clone());
-        final_env = applied
-            .env_from_config
-            .iter()
-            .map(|(k, v, _)| (k.clone(), v.clone()))
-            .collect();
-        // Precondition gate (spec §11.3), before anything else: if the game
-        // cannot usefully start yet, holding it is the whole point.
+        final_env = env_for_exec.clone();
+
+        // Precondition gate (spec §11.3), before the window: if the game
+        // cannot usefully start yet, holding it is the whole point, and the
+        // gate exists for exactly the moments nobody is at the keyboard.
         //
         // Fail-open is structural here. The gate needs a window to be visible
         // and skippable as §11.3 demands, so a window that cannot open means
@@ -135,57 +206,59 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
             }
         }
 
-        let mut snap = stlx::engine::build_snapshot(&input);
-
-        // Record what config did, so the snapshot does not present configured
-        // values as though Steam had supplied them.
-        snap.applied = applied.changes.clone();
-        for (key, _value, origin) in &applied.env_from_config {
-            if let Some(v) = snap.env.iter_mut().find(|v| &v.key == key) {
-                v.origin = (*origin).to_string();
-            }
-        }
-        snap.errors.extend(applied.errors);
-        if let stlx::config::LoadOutcome::MovedAside { moved_to, error } = &load_outcome {
-            // Loud, per the move-aside rule: stderr, the snapshot, and (in a
-            // window) a banner.
-            eprintln!(
-                "stlx: config could not be parsed and was moved to {}: {error}",
-                moved_to.display()
-            );
-            snap.errors.push(stlx::snapshot::EngineError::new(
-                "config",
-                format!("unparseable config moved to {}: {error}", moved_to.display()),
-            ));
-        }
-
-        for w in &parsed.warnings {
-            snap.errors.push(stlx::snapshot::EngineError::new("cli", w.clone()));
-        }
-        if let Err(e) = stlx::store::write(&input.state_root, &snap, parsed.options.keep) {
-            // Nowhere else for this to go: there is no log file by design, and
-            // a dialog would be worse than useless in a launch path. Steam
-            // captures stderr, so this is discoverable without inventing a
-            // logging subsystem.
-            eprintln!("stlx: could not write snapshot: {e}");
-        }
-
         if show_window {
             // A failure to open a window — no display, no GL, running over
             // SSH — must not hold the game hostage. Report and fall through
             // to the exec (spec §9).
             #[cfg(feature = "gui")]
             match stlx::render::gui::show(
-                snap,
+                // Cloned, not moved: the window consumes what it is given, and
+                // the overwhelmingly common outcome is no edit at all — in
+                // which case this snapshot is still the one to write.
+                snap.clone(),
                 stlx::render::gui::Mode::Inspect,
-                Some(stlx::render::gui::Editing { path: cfg_path, config: cfg, tools }),
+                Some(stlx::render::gui::Editing {
+                    path: cfg_path,
+                    config: cfg.clone(),
+                    tools: tools.clone(),
+                }),
             ) {
-                Ok(stlx::render::gui::Outcome::Cancel) => cancelled = true,
-                Ok(stlx::render::gui::Outcome::Continue) => {}
+                Ok(decision) => {
+                    cancelled = decision.outcome == stlx::render::gui::Outcome::Cancel;
+                    // The whole reason the window hands config back: an edit
+                    // made in front of a waiting game applies to THAT game,
+                    // not to the next one (spec §3).
+                    if let Some(edited) = decision.edited {
+                        cfg = edited;
+                        (input, snap, env_for_exec, _) = resolve_launch(
+                            &command,
+                            parsed.options.redact,
+                            &cfg,
+                            appid,
+                            &tools,
+                            &extra,
+                        );
+                        final_command = Some(input.command_os.clone());
+                        final_env = env_for_exec;
+                    }
+                }
                 Err(e) => eprintln!("stlx: could not open the inspector, continuing: {e}"),
             }
             #[cfg(not(feature = "gui"))]
             eprintln!("stlx: this build has no gui; snapshot written, continuing");
+        }
+
+        if cancelled {
+            return;
+        }
+
+        // LAST, so it describes the launch after every edit (spec §3).
+        if let Err(e) = stlx::store::write(&input.state_root, &snap, parsed.options.keep) {
+            // Nowhere else for this to go: there is no log file by design, and
+            // a dialog would be worse than useless in a launch path. Steam
+            // captures stderr, so this is discoverable without inventing a
+            // logging subsystem.
+            eprintln!("stlx: could not write snapshot: {e}");
         }
     }));
 

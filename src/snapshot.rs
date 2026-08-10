@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 /// never migrated — they are derived and disposable (spec §5.1).
 pub const SCHEMA_VERSION: u32 = 3;
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Snapshot {
     pub schema: u32,
 
@@ -48,7 +48,7 @@ pub struct Snapshot {
     pub errors: Vec<EngineError>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChainLink {
     /// "slr-entry-point" | "proton" | "game" | "wrapper" | "unknown"
     pub role: String,
@@ -67,7 +67,7 @@ pub struct ChainLink {
 /// of Mine is a *native* binary running *inside* a soldier container. So the
 /// container and the Windows layer are independent, and the container is
 /// recorded verbatim rather than mapped onto a list that goes stale.
-#[derive(Debug, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Runtime {
     /// Runtime directory name verbatim, e.g. "SteamLinuxRuntime_4".
     /// `None` when the game runs outside any container.
@@ -83,7 +83,7 @@ pub struct Runtime {
     pub detected_from: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Prefix {
     pub compat_data_path: String,
     pub pfx_path: String,
@@ -107,7 +107,7 @@ pub struct Change {
 }
 
 /// Where one of the launch's directories lives, and whether that is a problem.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Filesystem {
     /// "prefix" | "game"
     pub what: String,
@@ -128,7 +128,7 @@ pub struct Filesystem {
 pub const ENV_ORIGINS: &[&str] =
     &["config-game", "config-default", "launch-options", "steam", "inherited", "unknown"];
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnvVar {
     pub key: String,
     pub value: String,
@@ -139,7 +139,7 @@ pub struct EnvVar {
     pub redacted: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Vulkan {
     pub available_icds: Vec<String>,
     pub selected: Option<String>,
@@ -147,7 +147,7 @@ pub struct Vulkan {
     pub selected_via: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LogTarget {
     /// "proton" | "dxvk" | "wine" | "vkd3d"
     pub what: String,
@@ -155,7 +155,7 @@ pub struct LogTarget {
     pub enabled: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Commands {
     pub original: Vec<String>,
     pub straight_proton: Option<String>,
@@ -164,7 +164,7 @@ pub struct Commands {
     pub approximate: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EngineError {
     pub stage: String,
     pub message: String,

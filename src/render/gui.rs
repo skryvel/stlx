@@ -47,11 +47,22 @@ pub struct Editing {
     pub tools: Vec<crate::engine::compat_tools::CompatTool>,
 }
 
+/// What came back out of the window.
+pub struct Decision {
+    pub outcome: Outcome,
+    /// The config as it stands on closing, but ONLY if something was edited.
+    ///
+    /// `None` therefore means "nothing to redo", which is what lets the caller
+    /// skip recomputing the launch in the overwhelmingly common case where the
+    /// window was only looked at.
+    pub edited: Option<crate::config::Config>,
+}
+
 pub fn show(
     snap: Snapshot,
     mode: Mode,
     editing: Option<Editing>,
-) -> Result<Outcome, eframe::Error> {
+) -> Result<Decision, eframe::Error> {
     let title = match snap.game_name.as_deref() {
         Some(name) => format!("{name} — stlx"),
         None => format!("appid {} — stlx", snap.appid),
@@ -65,32 +76,39 @@ pub fn show(
         ..Default::default()
     };
 
-    // The window runs on this thread; the decision comes back through a
-    // shared cell rather than a return value.
+    // The window runs on this thread; results come back through shared cells
+    // rather than return values.
     let decision = std::rc::Rc::new(std::cell::Cell::new(Outcome::Continue));
+    let edited: std::rc::Rc<std::cell::RefCell<Option<crate::config::Config>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(None));
 
+    let editor = crate::render::edit::Editor::new(snap.appid);
     let app = Inspector {
         snap,
         mode,
         editing,
+        editor,
         notice: None,
         filter: String::new(),
         decision: std::rc::Rc::clone(&decision),
+        edited: std::rc::Rc::clone(&edited),
     };
     eframe::run_native(&title, options, Box::new(move |_cc| Ok(Box::new(app))))?;
 
-    Ok(decision.get())
+    Ok(Decision { outcome: decision.get(), edited: edited.borrow_mut().take() })
 }
 
 struct Inspector {
     snap: Snapshot,
     mode: Mode,
     editing: Option<Editing>,
+    editor: crate::render::edit::Editor,
     /// The result of the last edit, good or bad. Shown where the edit was
     /// made, because a silent save is indistinguishable from a broken button.
     notice: Option<(bool, String)>,
     filter: String,
     decision: std::rc::Rc<std::cell::Cell<Outcome>>,
+    edited: std::rc::Rc<std::cell::RefCell<Option<crate::config::Config>>>,
 }
 
 impl eframe::App for Inspector {
@@ -141,6 +159,7 @@ impl Inspector {
 
         self.applied(ui);
         self.windows_layer(ui);
+        self.settings(ui);
         self.runtime(ui);
         self.chain(ui);
         self.prefix(ui);
@@ -247,17 +266,32 @@ impl Inspector {
     }
 
     fn reset_game(&mut self, key: &str) {
-        let Some(editing) = self.editing.as_mut() else { return };
-        editing.config.games.remove(key);
+        if let Some(editing) = self.editing.as_mut() {
+            editing.config.games.remove(key);
+        }
+        self.save();
+    }
 
-        self.notice = Some(match crate::config::save(&editing.path, &editing.config) {
-            // Deliberately not "reset" alone: this launch already had the
-            // settings applied to it, and a message implying otherwise would
-            // send someone hunting for a variable that is still there. The
-            // pipeline reorder is what makes this immediate.
-            Ok(()) => (true, "reset — takes effect at the next launch".to_string()),
-            Err(e) => (false, format!("could not write {}: {e}", editing.path.display())),
+    /// Persist, and hand the config back so the caller can recompute.
+    ///
+    /// Both halves matter. Writing alone would mean the edit took effect at
+    /// the *next* launch while this window sat in front of the launch it
+    /// describes; returning it alone would mean the setting evaporated on
+    /// close. Spec §3's pipeline order — `show → edit → snapshot → write →
+    /// exec` — is what the second half is for.
+    fn save(&mut self) {
+        let Some(editing) = self.editing.as_ref() else { return };
+        let result = crate::config::save(&editing.path, &editing.config);
+
+        self.notice = Some(match (&result, self.mode) {
+            (Ok(()), Mode::Inspect) => (true, "saved, and applied to this launch".to_string()),
+            (Ok(()), Mode::Review) => (true, "saved".to_string()),
+            (Err(e), _) => (false, format!("could not write {}: {e}", editing.path.display())),
         });
+
+        if result.is_ok() {
+            *self.edited.borrow_mut() = Some(editing.config.clone());
+        }
     }
 
     /// Pick which Proton runs this game.
@@ -340,16 +374,26 @@ impl Inspector {
     }
 
     fn set_compat_tool(&mut self, key: &str, choice: Option<String>) {
-        let Some(editing) = self.editing.as_mut() else { return };
-        // Per game, always. A default Proton for every title is a thing
-        // somebody might want and a thing nobody would expect from a dropdown
-        // sitting under one game's name.
-        editing.config.games.entry(key.to_string()).or_default().compat_tool = choice;
+        if let Some(editing) = self.editing.as_mut() {
+            // Per game, always. A default Proton for every title is a thing
+            // somebody might want and a thing nobody would expect from a
+            // dropdown sitting under one game's name.
+            editing.config.games.entry(key.to_string()).or_default().compat_tool = choice;
+        }
+        self.save();
+    }
 
-        self.notice = Some(match crate::config::save(&editing.path, &editing.config) {
-            Ok(()) => (true, "saved — takes effect at the next launch".to_string()),
-            Err(e) => (false, format!("could not write {}: {e}", editing.path.display())),
-        });
+    /// stlx's own settings, editable.
+    fn settings(&mut self, ui: &mut egui::Ui) {
+        // Taken out and put back: the editor needs `&mut Config` while the
+        // window needs `&mut self` for the save that follows.
+        let Some(mut editing) = self.editing.take() else { return };
+        let changed = self.editor.show(ui, &mut editing.config, &self.filter);
+        self.editing = Some(editing);
+
+        if changed {
+            self.save();
+        }
     }
 
     fn runtime(&self, ui: &mut egui::Ui) {
@@ -562,6 +606,11 @@ impl Inspector {
             return;
         }
         let total = self.snap.env.len();
+        let editable = self.editing.is_some();
+        // Applied after the closure: the grid borrows `self.snap`, and taking
+        // config while iterating it would be borrowing it twice.
+        let mut promote: Option<(String, String)> = None;
+
         egui::CollapsingHeader::new(format!("Environment ({total})"))
             .default_open(true)
             .show(ui, |ui| {
@@ -599,7 +648,7 @@ impl Inspector {
                         .id_salt(origin)
                         .default_open(open)
                         .show(ui, |ui| {
-                            grid(ui, &format!("env-{origin}"), 2, |ui| {
+                            grid(ui, &format!("env-{origin}"), 3, |ui| {
                                 for v in group {
                                     ui.monospace(&v.key);
                                     if v.redacted {
@@ -607,12 +656,45 @@ impl Inspector {
                                     } else {
                                         mono_wrapped(ui, &v.value);
                                     }
+                                    // Promote-from-snapshot (spec §3): editing
+                                    // the value in front of you, rather than
+                                    // typing a variable name into an empty
+                                    // form — and without storing the other 169.
+                                    //
+                                    // A secret must not be promoted: the value
+                                    // here is the word REDACTED, and writing
+                                    // that into config would set the variable
+                                    // to it.
+                                    if editable
+                                        && !v.redacted
+                                        && !origin.starts_with("config-")
+                                        && ui
+                                            .small_button("keep")
+                                            .on_hover_text("copy this into stlx's settings")
+                                            .clicked()
+                                    {
+                                        promote = Some((v.key.clone(), v.value.clone()));
+                                    }
                                     ui.end_row();
                                 }
                             });
                         });
                 }
             });
+
+        if let Some((key, value)) = promote {
+            let scope = self.editor.scope;
+            if let Some(editing) = self.editing.as_mut() {
+                crate::render::edit::set_env(
+                    &mut editing.config,
+                    self.snap.appid,
+                    scope,
+                    &key,
+                    &value,
+                );
+            }
+            self.save();
+        }
     }
 
     fn unresolved(&self, ui: &mut egui::Ui) {
@@ -636,7 +718,7 @@ impl Inspector {
     }
 }
 
-fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
     egui::CollapsingHeader::new(title).default_open(true).show(ui, body);
 }
 
@@ -670,7 +752,7 @@ fn rows_section(ui: &mut egui::Ui, title: &str, filter: &str, rows: &[(String, S
 
 /// Does any of `hay` match the filter? An empty filter matches everything, so
 /// the unfiltered view is the normal path rather than a special case.
-fn matches(filter: &str, hay: &[&str]) -> bool {
+pub(crate) fn matches(filter: &str, hay: &[&str]) -> bool {
     if filter.is_empty() {
         return true;
     }
@@ -692,7 +774,7 @@ const GAP: f32 = 12.0;
 /// a cell never learns a wrapping width and long paths — `steamtinkerlaunch
 /// waitforexitandrun …`, `STEAM_RUNTIME_LIBRARY_PATH` — run off the right
 /// edge, where there is no horizontal scrollbar to reach them.
-fn grid(ui: &mut egui::Ui, id: &str, columns: usize, body: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn grid(ui: &mut egui::Ui, id: &str, columns: usize, body: impl FnOnce(&mut egui::Ui)) {
     let fixed = LABEL_WIDTH * (columns.saturating_sub(1)) as f32 + GAP * columns as f32;
     let value_width = (ui.available_width() - fixed).max(160.0);
     egui::Grid::new(("section", id))
@@ -704,7 +786,7 @@ fn grid(ui: &mut egui::Ui, id: &str, columns: usize, body: impl FnOnce(&mut egui
 }
 
 /// The left-hand cell: a weak label, in the column everything else aligns to.
-fn label_cell(ui: &mut egui::Ui, label: &str) {
+pub(crate) fn label_cell(ui: &mut egui::Ui, label: &str) {
     ui.label(egui::RichText::new(label).weak());
 }
 
@@ -713,7 +795,7 @@ fn label_cell(ui: &mut egui::Ui, label: &str) {
 /// Without this, long values — commands, `STEAM_RUNTIME_LIBRARY_PATH`,
 /// `SteamGenericControllers` — run off the right edge and are simply
 /// unreadable, since there is no horizontal scrollbar.
-fn mono_wrapped(ui: &mut egui::Ui, text: &str) {
+pub(crate) fn mono_wrapped(ui: &mut egui::Ui, text: &str) {
     ui.add(egui::Label::new(egui::RichText::new(text).monospace()).wrap());
 }
 

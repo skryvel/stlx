@@ -1,0 +1,494 @@
+//! The editing surface: stlx's own settings for one game.
+//!
+//! Separate from `gui.rs` because it is the one part of the window that is
+//! *not* a view of the snapshot. Everything else renders what happened; this
+//! renders an intention, and the two answer to different rules.
+//!
+//! **Scope is never implicit.** Every edit says whether it lands on this game
+//! or on every game, because "am I setting this just for this game, or
+//! globally?" is the first question in spec §1 and the reason the project
+//! exists. A UI that quietly picks one recreates the problem it was built for.
+
+use crate::config::{Config, Settings};
+use crate::hints::{Hint, Kind};
+use crate::render::gui::{grid, matches, section};
+use eframe::egui;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Scope {
+    Game,
+    Default,
+}
+
+impl Scope {
+    pub fn label(self) -> &'static str {
+        match self {
+            Scope::Game => "this game",
+            Scope::Default => "every game",
+        }
+    }
+}
+
+// ---------------------------------------------------------------- pure edits
+//
+// The config mutations live outside the widgets so they can be tested without
+// a window, and so a misplaced click cannot mean a subtly wrong config.
+
+fn scoped<'a>(config: &'a mut Config, appid: u64, scope: Scope) -> &'a mut Settings {
+    match scope {
+        Scope::Default => &mut config.defaults,
+        Scope::Game => config.games.entry(appid.to_string()).or_default(),
+    }
+}
+
+pub fn get(config: &Config, appid: u64, scope: Scope) -> Option<&Settings> {
+    match scope {
+        Scope::Default => Some(&config.defaults),
+        Scope::Game => config.games.get(&appid.to_string()),
+    }
+}
+
+pub fn set_env(config: &mut Config, appid: u64, scope: Scope, key: &str, value: &str) {
+    scoped(config, appid, scope).env.insert(key.to_string(), value.to_string());
+}
+
+pub fn unset_env(config: &mut Config, appid: u64, scope: Scope, key: &str) {
+    scoped(config, appid, scope).env.remove(key);
+    prune(config, appid);
+}
+
+/// Move a variable between scopes, keeping its value.
+///
+/// Not a remove plus an add at the call site: doing it in one place is what
+/// guarantees the value survives, and losing a value while "just changing the
+/// scope" is exactly the kind of quiet damage this tool exists to prevent.
+pub fn move_env(config: &mut Config, appid: u64, from: Scope, key: &str) {
+    let to = match from {
+        Scope::Game => Scope::Default,
+        Scope::Default => Scope::Game,
+    };
+    let Some(value) = scoped(config, appid, from).env.remove(key) else { return };
+    scoped(config, appid, to).env.insert(key.to_string(), value);
+    prune(config, appid);
+}
+
+/// Drop a game's section once it holds nothing.
+///
+/// An empty `[games.440]` is harmless but it is also a lie: it says somebody
+/// configured this game. Removing the last setting should leave no trace.
+fn prune(config: &mut Config, appid: u64) {
+    let key = appid.to_string();
+    if config.games.get(&key).is_some_and(|s| *s == Settings::default()) {
+        config.games.remove(&key);
+    }
+}
+
+/// Comma-separated tokens, whitespace forgiven.
+pub fn tokens(value: &str) -> Vec<&str> {
+    value.split(',').map(str::trim).filter(|t| !t.is_empty()).collect()
+}
+
+/// Is this value on?
+///
+/// Proton, DXVK and wine all read "set to something truthy", and people write
+/// that half a dozen ways. `PROTON_NO_ESYNC=0` means off everywhere, and a
+/// checkbox that showed it as on would be actively misleading.
+pub fn is_on(value: &str) -> bool {
+    !matches!(value.trim().to_ascii_lowercase().as_str(), "" | "0" | "false" | "off" | "no")
+}
+
+// ------------------------------------------------------------------ widgets
+
+pub struct Editor {
+    pub appid: u64,
+    /// Where new settings land.
+    pub scope: Scope,
+    /// The variable the add row is composing, and its value so far.
+    pub adding: Option<String>,
+    pub add_value: String,
+    /// Details expanded, by variable name.
+    pub expanded: std::collections::BTreeSet<String>,
+}
+
+impl Editor {
+    pub fn new(appid: u64) -> Self {
+        Editor {
+            appid,
+            scope: Scope::Game,
+            adding: None,
+            add_value: String::new(),
+            expanded: Default::default(),
+        }
+    }
+
+    /// Draw the settings section. Returns true if `config` was changed.
+    pub fn show(&mut self, ui: &mut egui::Ui, config: &mut Config, filter: &str) -> bool {
+        let mut changed = false;
+
+        // Every configured variable, with the scope that holds it. Game scope
+        // first because it is the one being looked at.
+        let mut rows: Vec<(Scope, String, String)> = Vec::new();
+        for scope in [Scope::Game, Scope::Default] {
+            if let Some(s) = get(config, self.appid, scope) {
+                rows.extend(s.env.iter().map(|(k, v)| (scope, k.clone(), v.clone())));
+            }
+        }
+        rows.retain(|(_, k, v)| matches(filter, &[k, v]));
+
+        // Hidden entirely by a filter, like every other section — but never
+        // hidden when there is nothing configured, because then this section
+        // IS the way to configure something.
+        if rows.is_empty() && !filter.is_empty() {
+            return false;
+        }
+
+        section(ui, &format!("Settings ({})", rows.len()), |ui| {
+            ui.horizontal(|ui| {
+                ui.label("new settings apply to");
+                for scope in [Scope::Game, Scope::Default] {
+                    if ui.selectable_label(self.scope == scope, scope.label()).clicked() {
+                        self.scope = scope;
+                    }
+                }
+            });
+            ui.add_space(4.0);
+
+            changed |= self.rows(ui, config, &rows);
+            ui.add_space(6.0);
+            changed |= self.add_row(ui, config);
+        });
+
+        changed
+    }
+
+    fn rows(&mut self, ui: &mut egui::Ui, config: &mut Config, rows: &[(Scope, String, String)]) -> bool {
+        if rows.is_empty() {
+            ui.weak("Nothing set. Add one below, or promote a variable from Environment.");
+            return false;
+        }
+
+        let mut changed = false;
+        // Collected rather than applied inside the loop: mutating config while
+        // iterating over what was read from it is how a list edits itself out
+        // from under the cursor.
+        let mut pending: Vec<Action> = Vec::new();
+
+        grid(ui, "settings-env", 3, |ui| {
+            for (scope, key, value) in rows {
+                let hint = crate::hints::lookup(key);
+                ui.horizontal(|ui| {
+                    ui.monospace(key);
+                    if hint.is_some_and(|h| h.details.is_some()) {
+                        let open = self.expanded.contains(key);
+                        if ui.small_button(if open { "▾" } else { "?" }).clicked() {
+                            if open {
+                                self.expanded.remove(key);
+                            } else {
+                                self.expanded.insert(key.clone());
+                            }
+                        }
+                    }
+                });
+
+                let mut edited = value.clone();
+                if value_widget(ui, key, hint.map(|h| &h.kind), &mut edited) {
+                    pending.push(Action::Set(*scope, key.clone(), edited));
+                }
+
+                ui.horizontal(|ui| {
+                    // The scope is a button, not a label: seeing "every game"
+                    // and wanting it to be "this game" is the commonest edit
+                    // there is, and it should not mean retyping the value.
+                    if ui.small_button(scope.label()).clicked() {
+                        pending.push(Action::Move(*scope, key.clone()));
+                    }
+                    if ui.small_button("remove").clicked() {
+                        pending.push(Action::Unset(*scope, key.clone()));
+                    }
+                });
+                ui.end_row();
+
+                if let Some(h) = hint {
+                    ui.label("");
+                    ui.vertical(|ui| {
+                        ui.weak(h.hint);
+                        if self.expanded.contains(key)
+                            && let Some(d) = h.details
+                        {
+                            ui.add(egui::Label::new(egui::RichText::new(d).weak()).wrap());
+                        }
+                    });
+                    ui.label("");
+                    ui.end_row();
+                }
+            }
+        });
+
+        for action in pending {
+            changed = true;
+            match action {
+                Action::Set(scope, key, value) => set_env(config, self.appid, scope, &key, &value),
+                Action::Unset(scope, key) => unset_env(config, self.appid, scope, &key),
+                Action::Move(scope, key) => move_env(config, self.appid, scope, &key),
+            }
+        }
+        changed
+    }
+
+    /// The offer: a short list of variables somebody might want, next to a
+    /// free-text field that is always available.
+    ///
+    /// It must never read as a complete catalog — that promise is what turns
+    /// forty entries into a maintenance burden (see `hints.rs`).
+    fn add_row(&mut self, ui: &mut egui::Ui, config: &mut Config) -> bool {
+        let mut changed = false;
+
+        ui.horizontal(|ui| {
+            ui.label("add");
+            let selected = self.adding.clone().unwrap_or_else(|| "choose a variable".to_string());
+            egui::ComboBox::from_id_salt("add-hint")
+                .selected_text(selected)
+                .width(300.0)
+                .show_ui(ui, |ui| {
+                    for h in crate::hints::HINTS {
+                        let already = self.adding.as_deref() == Some(h.name);
+                        if ui.selectable_label(already, h.name).on_hover_text(h.hint).clicked() {
+                            self.adding = Some(h.name.to_string());
+                            self.add_value = default_value(&h.kind);
+                        }
+                    }
+                });
+            ui.label("or");
+            ui.add(
+                egui::TextEdit::singleline(self.adding.get_or_insert_with(String::new))
+                    .hint_text("ANY_VARIABLE")
+                    .desired_width(200.0),
+            );
+        });
+
+        let Some(name) = self.adding.clone().filter(|n| !n.trim().is_empty()) else {
+            return false;
+        };
+        let name = name.trim().to_string();
+        let hint = crate::hints::lookup(&name);
+
+        ui.horizontal(|ui| {
+            ui.label("     ");
+            value_widget(ui, "add-value", hint.map(|h| &h.kind), &mut self.add_value);
+            if ui.button(format!("set for {}", self.scope.label())).clicked() {
+                set_env(config, self.appid, self.scope, &name, &self.add_value);
+                self.adding = None;
+                self.add_value.clear();
+                changed = true;
+            }
+        });
+        if let Some(h) = hint {
+            ui.horizontal(|ui| {
+                ui.label("     ");
+                ui.weak(h.hint);
+            });
+            details_toggle(ui, h, &mut self.expanded);
+        }
+
+        changed
+    }
+}
+
+enum Action {
+    Set(Scope, String, String),
+    Unset(Scope, String),
+    Move(Scope, String),
+}
+
+fn details_toggle(
+    ui: &mut egui::Ui,
+    h: &Hint,
+    expanded: &mut std::collections::BTreeSet<String>,
+) {
+    let Some(details) = h.details else { return };
+    let open = expanded.contains(h.name);
+    ui.horizontal(|ui| {
+        ui.label("     ");
+        if ui.small_button(if open { "less" } else { "more" }).clicked() {
+            if open {
+                expanded.remove(h.name);
+            } else {
+                expanded.insert(h.name.to_string());
+            }
+        }
+    });
+    if open {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("     ");
+            ui.add(egui::Label::new(egui::RichText::new(details).weak()).wrap());
+        });
+    }
+}
+
+/// What an empty value should start as, so the widget opens in a usable state
+/// rather than showing a checkbox for a variable whose value is "".
+fn default_value(kind: &Kind) -> String {
+    match kind {
+        Kind::Toggle => "1".to_string(),
+        Kind::Enum(v) => v.first().map(|s| s.to_string()).unwrap_or_default(),
+        Kind::Number => "0".to_string(),
+        _ => String::new(),
+    }
+}
+
+/// The widget a value's shape deserves. Returns true when it changed.
+///
+/// Free text is reachable for every kind, because the vocabularies here are
+/// other people's and ours can only ever be a snapshot of them.
+fn value_widget(ui: &mut egui::Ui, id: &str, kind: Option<&Kind>, value: &mut String) -> bool {
+    match kind {
+        Some(Kind::Toggle) => {
+            let mut on = is_on(value);
+            let caption = if on { "on" } else { "off" };
+            if ui.checkbox(&mut on, caption).changed() {
+                *value = if on { "1" } else { "0" }.to_string();
+                return true;
+            }
+            false
+        }
+        Some(Kind::Enum(options)) => {
+            let mut changed = false;
+            egui::ComboBox::from_id_salt(("enum", id))
+                .selected_text(value.as_str())
+                .width(200.0)
+                .show_ui(ui, |ui| {
+                    for opt in *options {
+                        if ui.selectable_label(value == opt, *opt).clicked() {
+                            *value = opt.to_string();
+                            changed = true;
+                        }
+                    }
+                });
+            changed
+        }
+        Some(Kind::TokenList(vocabulary)) => {
+            let mut selected: Vec<String> = tokens(value).iter().map(|t| t.to_string()).collect();
+            let mut changed = false;
+            ui.vertical(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for token in *vocabulary {
+                        let mut on = selected.iter().any(|t| t == token);
+                        if ui.checkbox(&mut on, *token).changed() {
+                            selected.retain(|t| t != token);
+                            if on {
+                                selected.push(token.to_string());
+                            }
+                            changed = true;
+                        }
+                    }
+                });
+                // The vocabulary is a shortcut, never a fence: DXVK gains HUD
+                // items faster than this list will.
+                if ui.text_edit_singleline(value).changed() {
+                    changed = true;
+                }
+            });
+            if changed && !selected.is_empty() {
+                *value = selected.join(",");
+            }
+            changed
+        }
+        Some(Kind::OpenTokenList(presets)) => {
+            let mut changed = false;
+            ui.vertical(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for p in *presets {
+                        if ui.small_button(p.label).on_hover_text(p.value).clicked() {
+                            *value = p.value.to_string();
+                            changed = true;
+                        }
+                    }
+                });
+                if ui.text_edit_singleline(value).changed() {
+                    changed = true;
+                }
+            });
+            changed
+        }
+        // Number and Free are both text: a numeric spinner on a variable wine
+        // will read as a string buys nothing and forbids the empty value.
+        _ => ui.text_edit_singleline(value).changed(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_edit_lands_in_the_scope_it_was_made_in() {
+        let mut c = Config::new();
+        set_env(&mut c, 440, Scope::Game, "PROTON_LOG", "1");
+        set_env(&mut c, 440, Scope::Default, "MANGOHUD", "1");
+
+        assert_eq!(c.games["440"].env["PROTON_LOG"], "1");
+        assert_eq!(c.defaults.env["MANGOHUD"], "1");
+        assert!(!c.games["440"].env.contains_key("MANGOHUD"));
+    }
+
+    #[test]
+    fn changing_scope_keeps_the_value() {
+        // The whole point of one function rather than a remove and an add at
+        // the call site.
+        let mut c = Config::new();
+        set_env(&mut c, 440, Scope::Game, "DXVK_HUD", "fps,compiler");
+        move_env(&mut c, 440, Scope::Game, "DXVK_HUD");
+
+        assert_eq!(c.defaults.env["DXVK_HUD"], "fps,compiler");
+        assert!(!c.games.contains_key("440"), "and the emptied game section goes");
+    }
+
+    #[test]
+    fn removing_the_last_setting_leaves_no_trace() {
+        // An empty [games.440] claims somebody configured this game.
+        let mut c = Config::new();
+        set_env(&mut c, 440, Scope::Game, "PROTON_LOG", "1");
+        unset_env(&mut c, 440, Scope::Game, "PROTON_LOG");
+        assert!(c.games.is_empty());
+    }
+
+    #[test]
+    fn a_game_section_with_other_settings_survives_its_last_variable() {
+        let mut c = Config::new();
+        set_env(&mut c, 440, Scope::Game, "PROTON_LOG", "1");
+        c.games.get_mut("440").unwrap().compat_tool = Some("Proton 8.0".into());
+        unset_env(&mut c, 440, Scope::Game, "PROTON_LOG");
+
+        assert_eq!(c.games["440"].compat_tool.as_deref(), Some("Proton 8.0"));
+    }
+
+    #[test]
+    fn falsy_values_read_as_off() {
+        // PROTON_NO_ESYNC=0 means off everywhere, and a checkbox showing it as
+        // on would be worse than no checkbox.
+        for off in ["0", "false", "off", "no", "", "  "] {
+            assert!(!is_on(off), "{off:?} should be off");
+        }
+        for on in ["1", "true", "yes", "anything"] {
+            assert!(is_on(on), "{on:?} should be on");
+        }
+    }
+
+    #[test]
+    fn token_lists_forgive_whitespace() {
+        assert_eq!(tokens("fps, compiler ,memory"), ["fps", "compiler", "memory"]);
+        assert_eq!(tokens(""), Vec::<&str>::new());
+        assert_eq!(tokens(" , , "), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_hinted_variable_opens_with_a_usable_value() {
+        // A toggle whose value starts empty renders as "off", which is not
+        // what someone who just chose it from a list of things to turn on
+        // meant.
+        assert_eq!(default_value(&Kind::Toggle), "1");
+        assert!(is_on(&default_value(&Kind::Toggle)));
+        assert_eq!(default_value(&Kind::Enum(&["none", "error"])), "none");
+        assert_eq!(default_value(&Kind::Free), "");
+    }
+}

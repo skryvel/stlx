@@ -264,10 +264,15 @@ mod tests {
     /// Two tools the fixture's command can actually be pointed at. Built here
     /// rather than recorded, because the fixture's Proton is whatever this
     /// machine had installed on the day it was recorded.
-    fn two_protons() -> (PathBuf, Vec<crate::engine::compat_tools::CompatTool>) {
+    ///
+    /// Named per test, because `is_windows_layer` asks the filesystem whether
+    /// the `proton` script is there — so two tests sharing a directory means
+    /// one deleting the other's tools mid-assertion. That failure only appears
+    /// in a parallel run, which is the kind that gets dismissed as a fluke.
+    fn two_protons(name: &str) -> (PathBuf, Vec<crate::engine::compat_tools::CompatTool>) {
         use crate::engine::compat_tools::CompatTool;
 
-        let root = std::env::temp_dir().join(format!("stlx-swap-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("stlx-swap-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let make = |dir: &str, appid: &str| -> CompatTool {
             let path = root.join(dir);
@@ -304,7 +309,7 @@ mod tests {
     fn choosing_a_windows_layer_rewrites_the_command_steam_gave_us() {
         // The choice Steam's own dropdown can no longer express once stlx is
         // what is selected in it (spec §15).
-        let (current, tools) = two_protons();
+        let (current, tools) = two_protons("choose");
         let mut cfg = Config::new();
         cfg.games.insert(
             "1145360".into(),
@@ -326,7 +331,7 @@ mod tests {
     #[test]
     fn a_tool_that_is_not_installed_leaves_the_command_alone_and_says_so() {
         // Renaming a directory must not stop a game starting (spec §9).
-        let (current, tools) = two_protons();
+        let (current, tools) = two_protons("missing");
         let mut cfg = Config::new();
         cfg.defaults.compat_tool = Some("proton-that-was-deleted".into());
 
@@ -341,7 +346,7 @@ mod tests {
 
     #[test]
     fn a_container_runtime_is_refused_as_a_windows_layer() {
-        let (current, mut tools) = two_protons();
+        let (current, mut tools) = two_protons("container");
         tools[1].layer = Some("container-runtime".to_string());
 
         let mut cfg = Config::new();
@@ -360,7 +365,7 @@ mod tests {
         // we cannot change that from inside it. Saying so beats letting it
         // surface later as an unexplained crash — and beats refusing, because
         // for many games it works anyway.
-        let (current, mut tools) = two_protons();
+        let (current, mut tools) = two_protons("runtime");
         tools[1].requires_appid = Some("1628350".to_string());
 
         let mut cfg = Config::new();
@@ -374,7 +379,7 @@ mod tests {
 
     #[test]
     fn picking_what_steam_already_picked_changes_nothing() {
-        let (current, tools) = two_protons();
+        let (current, tools) = two_protons("same");
         let mut cfg = Config::new();
         cfg.defaults.compat_tool = Some("proton-current".into());
 
@@ -389,7 +394,7 @@ mod tests {
 
     #[test]
     fn a_launch_with_no_proton_to_replace_is_reported_rather_than_guessed_at() {
-        let (_, tools) = two_protons();
+        let (_, tools) = two_protons("noproton");
         let mut cfg = Config::new();
         cfg.defaults.compat_tool = Some("proton-other".into());
 
@@ -400,6 +405,24 @@ mod tests {
 
         assert_eq!(i.command_os, before);
         assert!(applied.errors.iter().any(|e| e.message.contains("no Proton in this command")));
+    }
+
+    #[test]
+    fn applying_twice_stacks_and_that_is_why_an_edit_rebuilds_from_scratch() {
+        // Not a bug — a constraint, pinned so it cannot be forgotten. When the
+        // window edits a setting, the launch is recomputed from the ORIGINAL
+        // command (spec §3). Re-applying to the already-applied input instead
+        // would prepend the wrapper a second time and swap a Proton that had
+        // already been swapped, and both failures would reach the game.
+        let mut cfg = Config::new();
+        cfg.defaults.wrappers = vec!["gamemoderun".into()];
+
+        let mut i = input();
+        apply(&mut i, &cfg.resolve(1145360), &[]);
+        apply(&mut i, &cfg.resolve(1145360), &[]);
+
+        assert_eq!(i.command[0], "gamemoderun");
+        assert_eq!(i.command[1], "gamemoderun", "stacked, as it must be assumed to");
     }
 
     #[test]
