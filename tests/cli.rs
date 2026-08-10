@@ -228,3 +228,20 @@ fn last_can_hide_who_and_where_you_are() {
     // And reading it again plainly proves nothing on disk was touched.
     assert!(stdout(&run_stlx(&["last", "4243"], &env)).contains(&home));
 }
+
+#[test]
+fn no_save_leaves_nothing_behind_and_still_launches() {
+    // Not the same as `--keep 0`, which writes and then prunes. This never
+    // writes, so there is no window in which the file exists.
+    let env = [("SteamAppId", "4244")];
+    let out = run_stlx(&["snap", "--no-save", "/bin/echo", "PLAYED"], &env);
+    assert_eq!(stdout(&out), "PLAYED", "the game still starts");
+
+    let after = run_stlx(&["last", "4244"], &env);
+    assert!(!after.status.success(), "a snapshot was written anyway");
+    assert!(
+        String::from_utf8_lossy(&after.stderr).contains("never launched under stlx"),
+        "{}",
+        String::from_utf8_lossy(&after.stderr)
+    );
+}

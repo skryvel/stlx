@@ -70,6 +70,12 @@ enum Act {
 /// What came back out of the window.
 pub struct Decision {
     pub outcome: Outcome,
+    /// Whether to leave a snapshot behind.
+    ///
+    /// The window can only ever turn this OFF: it starts from the caller's
+    /// flag, so `--no-save` in launch options is not quietly re-enabled by a
+    /// window nobody looked at.
+    pub save: bool,
     /// The config as it stands on closing, but ONLY if something was edited.
     ///
     /// `None` therefore means "nothing to redo", which is what lets the caller
@@ -82,6 +88,7 @@ pub fn show(
     snap: Snapshot,
     mode: Mode,
     editing: Option<Editing>,
+    save: bool,
 ) -> Result<Decision, eframe::Error> {
     let title = match snap.game_name.as_deref() {
         Some(name) => format!("{name} — stlx"),
@@ -101,6 +108,9 @@ pub fn show(
     // The window runs on this thread; results come back through shared cells
     // rather than return values.
     let decision = std::rc::Rc::new(std::cell::Cell::new(Outcome::Continue));
+    // Seeded from the caller's flag, so `--no-save` in launch options is not
+    // quietly re-enabled by a window nobody touched.
+    let save = std::rc::Rc::new(std::cell::Cell::new(save));
     let edited: std::rc::Rc<std::cell::RefCell<Option<crate::config::Config>>> =
         std::rc::Rc::new(std::cell::RefCell::new(None));
 
@@ -122,11 +132,16 @@ pub fn show(
         notice: None,
         filter: String::new(),
         decision: std::rc::Rc::clone(&decision),
+        save: std::rc::Rc::clone(&save),
         edited: std::rc::Rc::clone(&edited),
     };
     eframe::run_native(&title, options, Box::new(move |_cc| Ok(Box::new(app))))?;
 
-    Ok(Decision { outcome: decision.get(), edited: edited.borrow_mut().take() })
+    Ok(Decision {
+        outcome: decision.get(),
+        save: save.get(),
+        edited: edited.borrow_mut().take(),
+    })
 }
 
 struct Inspector {
@@ -146,6 +161,7 @@ struct Inspector {
     notice: Option<(bool, String)>,
     filter: String,
     decision: std::rc::Rc<std::cell::Cell<Outcome>>,
+    save: std::rc::Rc<std::cell::Cell<bool>>,
     edited: std::rc::Rc<std::cell::RefCell<Option<crate::config::Config>>>,
 }
 
@@ -315,6 +331,22 @@ impl Inspector {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.checkbox(&mut self.anonymous, "anonymous")
                     .on_hover_text("replace your home, username and library paths, for pasting");
+                // Only in `inspect`: in `review` the snapshot already exists
+                // and this window is not the thing that would write it.
+                //
+                // Nothing has been written yet — the snapshot is saved after
+                // this window closes — so unchecking this means the file is
+                // never created, rather than created and then deleted.
+                if self.mode == Mode::Inspect {
+                    let mut keep = self.save.get();
+                    if ui
+                        .checkbox(&mut keep, "keep this snapshot")
+                        .on_hover_text("off: this launch leaves nothing on disk")
+                        .changed()
+                    {
+                        self.save.set(keep);
+                    }
+                }
             });
         });
         if self.view().argv_lossy {

@@ -110,6 +110,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     let mut final_env: Vec<(String, String)> = Vec::new();
 
     // Everything before the exec is best-effort and cannot abort it.
+    #[allow(unused_assignments)]
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // A first read, only to find config and the Steam root. Nothing is
         // applied to it; the real input is built inside `resolve_launch`.
@@ -121,6 +122,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let (mut cfg, load_outcome) = stlx::config::load(&cfg_path, now);
+        let mut save = parsed.options.save;
 
         let appid = probe
             .env
@@ -230,9 +232,11 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
                     .cloned(),
                     tools: tools.clone(),
                 }),
+                save,
             ) {
                 Ok(decision) => {
                     cancelled = decision.outcome == stlx::render::gui::Outcome::Cancel;
+                    save = decision.save;
                     // The whole reason the window hands config back: an edit
                     // made in front of a waiting game applies to THAT game,
                     // not to the next one (spec §3).
@@ -260,7 +264,13 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
             return;
         }
 
-        // LAST, so it describes the launch after every edit (spec §3).
+        // LAST, so it describes the launch after every edit (spec §3) — and
+        // only if it is wanted at all. `save` starts from the flag and the
+        // window may clear it; nothing has been written up to this point, so
+        // "do not save" really means nothing was ever on disk.
+        if !save {
+            return;
+        }
         if let Err(e) = stlx::store::write(&input.state_root, &snap, parsed.options.keep) {
             // Nowhere else for this to go: there is no log file by design, and
             // a dialog would be worse than useless in a launch path. Steam
@@ -351,7 +361,14 @@ fn last(parsed: stlx::cli::Parsed) -> ! {
                 // the window is open.
                 #[cfg(feature = "gui")]
                 if let Err(e) =
-                    stlx::render::gui::show(snap, stlx::render::gui::Mode::Review, editing())
+                    stlx::render::gui::show(
+                        snap,
+                        stlx::render::gui::Mode::Review,
+                        editing(),
+                        // Nothing is written in review; the snapshot being
+                        // looked at is already on disk.
+                        false,
+                    )
                 {
                     eprintln!("stlx: could not open the inspector: {e}");
                     std::process::exit(1);
@@ -560,7 +577,7 @@ fn usage() {
     eprintln!(
         "usage:\n  \
          stlx %command%                                  inspect: show it, then run\n  \
-         stlx snap [--no-redact] [--keep N] %command%     silent: snapshot, then run\n  \
+         stlx snap [--no-redact] [--no-save] [--keep N] %command%\n                                                  silent: snapshot, then run\n  \
          stlx inspect [--no-redact] %command%            same as the bare form\n  \
          stlx last <appid> [--json|--gui] [--anonymous]  show the newest snapshot\n  \
          stlx diff <appid> [<from> <to>]                 what changed between launches\n  \

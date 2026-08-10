@@ -23,6 +23,12 @@ pub struct Options {
     pub redact: bool,
     /// Snapshots retained per appid.
     pub keep: usize,
+    /// Write a snapshot at all. Cleared by `--no-save`.
+    ///
+    /// Separate from `--keep 0`, which writes and then prunes: this never
+    /// writes, so nothing touches the disk even briefly. That difference is
+    /// the whole point for anyone who does not want a record left behind.
+    pub save: bool,
     /// Hold the launch until a VR runtime is ready, up to this many seconds.
     /// `None` means no gate — opt-in per game (spec §11.3).
     pub wait_vr: Option<u64>,
@@ -34,7 +40,13 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { redact: true, keep: DEFAULT_KEEP, wait_vr: None, wait_input: None }
+        Options {
+            redact: true,
+            keep: DEFAULT_KEEP,
+            save: true,
+            wait_vr: None,
+            wait_input: None,
+        }
     }
 }
 
@@ -90,6 +102,10 @@ pub fn parse(argv: &[OsString]) -> Result<Parsed, String> {
         match arg.to_string_lossy().as_ref() {
             "--no-redact" => {
                 options.redact = false;
+                i += 1;
+            }
+            "--no-save" => {
+                options.save = false;
                 i += 1;
             }
             "--keep" => match argv.get(i + 1).and_then(|v| v.to_string_lossy().parse().ok()) {
@@ -172,6 +188,19 @@ mod tests {
         assert_eq!(p.mode, "snap");
         assert!(p.options.redact);
         assert_eq!(p.command, osv(&["/bin/echo", "hi"]));
+    }
+
+    #[test]
+    fn no_save_is_a_flag_and_not_part_of_the_command() {
+        let p = parse(&osv(&["stlx", "snap", "--no-save", "/bin/echo", "hi"])).unwrap();
+        assert!(!p.options.save);
+        assert_eq!(p.command, osv(&["/bin/echo", "hi"]), "the command must not lose its head");
+        assert!(p.warnings.is_empty());
+    }
+
+    #[test]
+    fn saving_is_the_default() {
+        assert!(parse(&osv(&["stlx", "snap", "/bin/echo"])).unwrap().options.save);
     }
 
     #[test]
