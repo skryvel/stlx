@@ -2,6 +2,7 @@ pub mod apply;
 pub mod chain;
 pub mod commands;
 pub mod env;
+pub mod filesystems;
 pub mod gate;
 pub mod identity;
 pub mod input;
@@ -51,6 +52,10 @@ pub fn build_snapshot(input: &LaunchInput) -> Snapshot {
 
     let (prefix, errs) = prefix::resolve(input);
     snap.prefix = prefix;
+    snap.errors.extend(errs);
+
+    let (filesystems, errs) = filesystems::detect(input);
+    snap.filesystems = filesystems;
     snap.errors.extend(errs);
 
     // The launch-options string is the ONE cross-stage value not carried by

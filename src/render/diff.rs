@@ -26,6 +26,7 @@ pub fn render(old: &Snapshot, new: &Snapshot) -> String {
     changes += runtime(&mut o, old, new);
     changes += chain(&mut o, old, new);
     changes += prefix(&mut o, old, new);
+    changes += storage(&mut o, old, new);
     changes += vulkan(&mut o, old, new);
     changes += logs(&mut o, old, new);
     changes += environment(&mut o, old, new);
@@ -82,6 +83,36 @@ fn runtime(o: &mut String, old: &Snapshot, new: &Snapshot) -> usize {
             heading(o, "RUNTIME");
         }
         changed(o, "flatpak", &old.runtime.flatpak.to_string(), &new.runtime.flatpak.to_string());
+        n += 1;
+    }
+    n
+}
+
+/// A game moved to another drive is the other good answer to "it worked
+/// yesterday", and one nobody thinks to mention when reporting it.
+fn storage(o: &mut String, old: &Snapshot, new: &Snapshot) -> usize {
+    let by_what = |s: &Snapshot| -> BTreeMap<String, String> {
+        s.filesystems
+            .iter()
+            .map(|f| (f.what.clone(), format!("{} on {}", f.fstype, f.mount_point)))
+            .collect()
+    };
+    let (a, b) = (by_what(old), by_what(new));
+
+    let mut whats: Vec<&String> = a.keys().chain(b.keys()).collect();
+    whats.sort();
+    whats.dedup();
+
+    let mut n = 0;
+    for what in whats {
+        let (x, y) = (a.get(what), b.get(what));
+        if x == y {
+            continue;
+        }
+        if n == 0 {
+            heading(o, "STORAGE");
+        }
+        changed(o, what, opt(x.map(String::as_str)), opt(y.map(String::as_str)));
         n += 1;
     }
     n

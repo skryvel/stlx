@@ -85,6 +85,10 @@ pub fn apply(snap: &mut Snapshot) {
     {
         scrub(cmd);
     }
+    for fs in &mut snap.filesystems {
+        scrub(&mut fs.path);
+        scrub(&mut fs.mount_point);
+    }
     for link in &mut snap.chain {
         scrub(&mut link.path);
         for arg in &mut link.args {

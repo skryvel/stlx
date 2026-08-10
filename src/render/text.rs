@@ -58,6 +58,16 @@ pub fn render(snap: &Snapshot) -> String {
         }
     }
 
+    if !snap.filesystems.is_empty() {
+        section(&mut o, "STORAGE");
+        for fs in &snap.filesystems {
+            let _ = writeln!(o, "  {:<10} {} on {}", fs.what, fs.fstype, fs.mount_point);
+            if let Some(c) = &fs.concern {
+                let _ = writeln!(o, "  {:<10} ! {c}", "");
+            }
+        }
+    }
+
     section(&mut o, "VULKAN");
     match &snap.vulkan.selected {
         Some(sel) => {

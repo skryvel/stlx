@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever the document shape changes. Old snapshots are DISCARDED,
 /// never migrated — they are derived and disposable (spec §5.1).
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -24,6 +24,9 @@ pub struct Snapshot {
     pub chain: Vec<ChainLink>,
     pub runtime: Runtime,
     pub prefix: Option<Prefix>,
+    /// What the game and its prefix are stored on. A launch property: the
+    /// same game moved to another drive is a different launch.
+    pub filesystems: Vec<Filesystem>,
     pub env: Vec<EnvVar>,
     pub vulkan: Vulkan,
     /// Controllers, wheels and HOTAS attached at launch. A property of the
@@ -81,6 +84,20 @@ pub struct Prefix {
     pub pfx_path: String,
     pub exists: bool,
     pub wine_version: Option<String>,
+}
+
+/// Where one of the launch's directories lives, and whether that is a problem.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Filesystem {
+    /// "prefix" | "game"
+    pub what: String,
+    pub path: String,
+    pub mount_point: String,
+    /// Verbatim from the mount table, never mapped onto a friendlier name —
+    /// `fuseblk` really is all the kernel will tell us.
+    pub fstype: String,
+    /// Set only for filesystems with a known failure mode under wine.
+    pub concern: Option<String>,
 }
 
 /// Every origin an environment variable can have, in display order.
@@ -150,6 +167,7 @@ impl Snapshot {
             chain: Vec::new(),
             runtime: Runtime::default(),
             prefix: None,
+            filesystems: Vec::new(),
             env: Vec::new(),
             vulkan: Vulkan::default(),
             input_devices: Vec::new(),
@@ -169,7 +187,7 @@ mod tests {
     fn snapshot_serialises_with_schema_version() {
         let snap = Snapshot::empty(240760);
         let json = serde_json::to_string(&snap).unwrap();
-        assert!(json.contains(r#""schema":1"#));
+        assert!(json.contains(&format!(r#""schema":{SCHEMA_VERSION}"#)));
         assert!(json.contains(r#""appid":240760"#));
     }
 

@@ -112,6 +112,7 @@ impl Inspector {
         self.runtime(ui);
         self.chain(ui);
         self.prefix(ui);
+        self.storage(ui);
         self.vulkan(ui);
         self.input_devices(ui);
         self.logs(ui);
@@ -226,6 +227,37 @@ impl Inspector {
             None => vec![("prefix".to_string(), "none".to_string())],
         };
         rows_section(ui, "Prefix", &self.filter, &rows, true);
+    }
+
+    fn storage(&self, ui: &mut egui::Ui) {
+        let kept: Vec<&crate::snapshot::Filesystem> = self
+            .snap
+            .filesystems
+            .iter()
+            .filter(|f| {
+                matches(
+                    &self.filter,
+                    &[&f.what, &f.fstype, &f.mount_point, f.concern.as_deref().unwrap_or("")],
+                )
+            })
+            .collect();
+        if kept.is_empty() {
+            return;
+        }
+        section(ui, "Storage", |ui| {
+            for fs in kept {
+                two_column(ui, &fs.what, |ui| {
+                    mono_wrapped(ui, &format!("{} on {}", fs.fstype, fs.mount_point));
+                });
+                // The concern is the reason the section exists, so it is not
+                // hidden behind a hover or an expander.
+                if let Some(c) = &fs.concern {
+                    indented(ui, |ui| {
+                        ui.colored_label(ui.visuals().warn_fg_color, c);
+                    });
+                }
+            }
+        });
     }
 
     fn vulkan(&self, ui: &mut egui::Ui) {
