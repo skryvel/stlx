@@ -164,6 +164,17 @@ impl Inspector {
     }
 
     fn chain(&self, ui: &mut egui::Ui) {
+        // Decide what survives before opening the section, or the heading
+        // renders over nothing — which reads as a broken filter.
+        let kept: Vec<&crate::snapshot::ChainLink> = self
+            .snap
+            .chain
+            .iter()
+            .filter(|l| matches(&self.filter, &[&l.role, &l.path, &l.args.join(" ")]))
+            .collect();
+        if kept.is_empty() {
+            return;
+        }
         section(ui, "Chain", |ui| {
             // A Grid, not horizontal+indent: a horizontal layout leaves the
             // available width unbounded so long paths never wrap, and an
@@ -175,10 +186,7 @@ impl Inspector {
                 .spacing([12.0, 4.0])
                 .min_col_width(140.0)
                 .show(ui, |ui| {
-                    for link in &self.snap.chain {
-                        if !matches(&self.filter, &[&link.role, &link.path]) {
-                            continue;
-                        }
+                    for link in kept {
                         ui.label(egui::RichText::new(&link.role).strong());
                         // Args belong WITH the command, not below its version:
                         // `proton waitforexitandrun` is one thought, and
@@ -243,11 +251,17 @@ impl Inspector {
     }
 
     fn logs(&self, ui: &mut egui::Ui) {
+        let kept: Vec<&crate::snapshot::LogTarget> = self
+            .snap
+            .logs
+            .iter()
+            .filter(|l| matches(&self.filter, &[&l.what, &l.path]))
+            .collect();
+        if kept.is_empty() {
+            return;
+        }
         section(ui, "Logs", |ui| {
-            for log in &self.snap.logs {
-                if !matches(&self.filter, &[&log.what, &log.path]) {
-                    continue;
-                }
+            for log in kept {
                 ui.horizontal(|ui| {
                     let (text, colour) = if log.enabled {
                         ("on", ui.visuals().text_color())
