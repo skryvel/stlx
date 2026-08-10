@@ -34,7 +34,7 @@ impl Scope {
 // The config mutations live outside the widgets so they can be tested without
 // a window, and so a misplaced click cannot mean a subtly wrong config.
 
-fn scoped<'a>(config: &'a mut Config, appid: u64, scope: Scope) -> &'a mut Settings {
+fn scoped(config: &mut Config, appid: u64, scope: Scope) -> &mut Settings {
     match scope {
         Scope::Default => &mut config.defaults,
         Scope::Game => config.games.entry(appid.to_string()).or_default(),
