@@ -154,24 +154,33 @@ impl Inspector {
 
     fn chain(&self, ui: &mut egui::Ui) {
         section(ui, "Chain", |ui| {
-            for link in &self.snap.chain {
-                ui.horizontal_top(|ui| {
-                    ui.add_sized([150.0, 18.0], egui::Label::new(egui::RichText::new(&link.role).strong()));
-                    mono_wrapped(ui, &link.path);
+            // A Grid, not horizontal+indent: a horizontal layout leaves the
+            // available width unbounded so long paths never wrap, and an
+            // indent gives a vertical layout that stacks each label above its
+            // value. A grid is the only one of the three that gives aligned
+            // columns AND wrapping.
+            egui::Grid::new("chain")
+                .num_columns(2)
+                .spacing([12.0, 4.0])
+                .min_col_width(140.0)
+                .show(ui, |ui| {
+                    for link in &self.snap.chain {
+                        ui.label(egui::RichText::new(&link.role).strong());
+                        mono_wrapped(ui, &link.path);
+                        ui.end_row();
+
+                        if let Some(v) = &link.version {
+                            ui.label(egui::RichText::new("version").weak());
+                            mono_wrapped(ui, v);
+                            ui.end_row();
+                        }
+                        if !link.args.is_empty() {
+                            ui.label(egui::RichText::new("args").weak());
+                            mono_wrapped(ui, &link.args.join(" "));
+                            ui.end_row();
+                        }
+                    }
                 });
-                if let Some(v) = &link.version {
-                    indented(ui, |ui| {
-                        ui.weak("version");
-                        ui.monospace(v);
-                    });
-                }
-                if !link.args.is_empty() {
-                    indented(ui, |ui| {
-                        ui.weak("args");
-                        ui.monospace(link.args.join(" "));
-                    });
-                }
-            }
         });
     }
 
@@ -322,17 +331,26 @@ fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
 }
 
 fn field(ui: &mut egui::Ui, label: &str, value: &str) {
-    ui.horizontal(|ui| {
-        ui.add_sized([150.0, 18.0], egui::Label::new(egui::RichText::new(label).weak()));
-        ui.label(value);
+    two_column(ui, label, |ui| {
+        ui.add(egui::Label::new(value).wrap());
     });
 }
 
 fn field_mono(ui: &mut egui::Ui, label: &str, value: &str) {
-    ui.horizontal_top(|ui| {
-        ui.add_sized([150.0, 18.0], egui::Label::new(egui::RichText::new(label).weak()));
-        mono_wrapped(ui, value);
-    });
+    two_column(ui, label, |ui| mono_wrapped(ui, value));
+}
+
+/// A weak label beside a value that wraps, aligned with its neighbours.
+fn two_column(ui: &mut egui::Ui, label: &str, value: impl FnOnce(&mut egui::Ui)) {
+    egui::Grid::new(("field", label))
+        .num_columns(2)
+        .spacing([12.0, 4.0])
+        .min_col_width(140.0)
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(label).weak());
+            value(ui);
+            ui.end_row();
+        });
 }
 
 /// Monospace text that WRAPS.
