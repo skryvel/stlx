@@ -201,25 +201,21 @@ impl Inspector {
         egui::CollapsingHeader::new(format!("Changed by stlx ({})", self.snap.applied.len()))
             .default_open(true)
             .show(ui, |ui| {
-                egui::Grid::new("applied")
-                    .num_columns(3)
-                    .spacing([12.0, 4.0])
-                    .min_col_width(70.0)
-                    .show(ui, |ui| {
-                        for (what, scope, detail) in &kept {
-                            ui.label(egui::RichText::new(what).weak());
-                            // "game" versus "default" is the question that
-                            // started this whole project. It gets a colour.
-                            let colour = if scope == "game" {
-                                ui.visuals().warn_fg_color
-                            } else {
-                                ui.visuals().weak_text_color()
-                            };
-                            ui.label(egui::RichText::new(scope).color(colour));
-                            mono_wrapped(ui, detail);
-                            ui.end_row();
-                        }
-                    });
+                grid(ui, "applied", 3, |ui| {
+                    for (what, scope, detail) in &kept {
+                        label_cell(ui, what);
+                        // "game" versus "default" is the question that started
+                        // this whole project. It gets a colour.
+                        let colour = if scope == "game" {
+                            ui.visuals().warn_fg_color
+                        } else {
+                            ui.visuals().weak_text_color()
+                        };
+                        ui.label(egui::RichText::new(scope).color(colour));
+                        mono_wrapped(ui, detail);
+                        ui.end_row();
+                    }
+                });
 
                 if has_game_settings {
                     ui.add_space(4.0);
@@ -304,32 +300,27 @@ impl Inspector {
             // indent gives a vertical layout that stacks each label above its
             // value. A grid is the only one of the three that gives aligned
             // columns AND wrapping.
-            egui::Grid::new("chain")
-                .num_columns(2)
-                .spacing([12.0, 4.0])
-                .min_col_width(140.0)
-                .show(ui, |ui| {
-                    for link in kept {
-                        ui.label(egui::RichText::new(&link.role).strong());
-                        // Args belong WITH the command, not below its version:
-                        // `proton waitforexitandrun` is one thought, and
-                        // splitting it across three rows made the reader
-                        // reassemble it.
-                        let mut line = link.path.clone();
-                        if !link.args.is_empty() {
-                            line.push(' ');
-                            line.push_str(&link.args.join(" "));
-                        }
-                        mono_wrapped(ui, &line);
-                        ui.end_row();
-
-                        if let Some(v) = &link.version {
-                            ui.label(egui::RichText::new("version").weak());
-                            mono_wrapped(ui, v);
-                            ui.end_row();
-                        }
+            grid(ui, "chain", 2, |ui| {
+                for link in kept {
+                    ui.label(egui::RichText::new(&link.role).strong());
+                    // Args belong WITH the command, not below its version:
+                    // `proton waitforexitandrun` is one thought, and splitting
+                    // it across three rows made the reader reassemble it.
+                    let mut line = link.path.clone();
+                    if !link.args.is_empty() {
+                        line.push(' ');
+                        line.push_str(&link.args.join(" "));
                     }
-                });
+                    mono_wrapped(ui, &line);
+                    ui.end_row();
+
+                    if let Some(v) = &link.version {
+                        label_cell(ui, "version");
+                        mono_wrapped(ui, v);
+                        ui.end_row();
+                    }
+                }
+            });
         });
     }
 
@@ -367,18 +358,25 @@ impl Inspector {
             return;
         }
         section(ui, "Storage", |ui| {
-            for fs in kept {
-                two_column(ui, &fs.what, |ui| {
+            grid(ui, "storage", 2, |ui| {
+                for fs in kept {
+                    label_cell(ui, &fs.what);
                     mono_wrapped(ui, &format!("{} on {}", fs.fstype, fs.mount_point));
-                });
-                // The concern is the reason the section exists, so it is not
-                // hidden behind a hover or an expander.
-                if let Some(c) = &fs.concern {
-                    indented(ui, |ui| {
-                        ui.colored_label(ui.visuals().warn_fg_color, c);
-                    });
+                    ui.end_row();
+                    // The concern is the reason the section exists, so it is
+                    // not hidden behind a hover or an expander.
+                    if let Some(c) = &fs.concern {
+                        ui.label("");
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(c).color(ui.visuals().warn_fg_color),
+                            )
+                            .wrap(),
+                        );
+                        ui.end_row();
+                    }
                 }
-            }
+            });
         });
     }
 
@@ -504,20 +502,17 @@ impl Inspector {
                         .id_salt(origin)
                         .default_open(open)
                         .show(ui, |ui| {
-                            egui::Grid::new(format!("env-{origin}"))
-                                .num_columns(2)
-                                .striped(true)
-                                .show(ui, |ui| {
-                                    for v in group {
-                                        ui.monospace(&v.key);
-                                        if v.redacted {
-                                            ui.weak("REDACTED");
-                                        } else {
-                                            mono_wrapped(ui, &v.value);
-                                        }
-                                        ui.end_row();
+                            grid(ui, &format!("env-{origin}"), 2, |ui| {
+                                for v in group {
+                                    ui.monospace(&v.key);
+                                    if v.redacted {
+                                        ui.weak("REDACTED");
+                                    } else {
+                                        mono_wrapped(ui, &v.value);
                                     }
-                                });
+                                    ui.end_row();
+                                }
+                            });
                         });
                 }
             });
@@ -562,13 +557,17 @@ fn rows_section(ui: &mut egui::Ui, title: &str, filter: &str, rows: &[(String, S
         return;
     }
     section(ui, title, |ui| {
-        for (label, value) in kept {
-            if mono {
-                field_mono(ui, label, value);
-            } else {
-                field(ui, label, value);
+        grid(ui, title, 2, |ui| {
+            for (label, value) in kept {
+                label_cell(ui, label);
+                if mono {
+                    mono_wrapped(ui, value);
+                } else {
+                    ui.add(egui::Label::new(value).wrap());
+                }
+                ui.end_row();
             }
-        }
+        });
     });
 }
 
@@ -582,27 +581,34 @@ fn matches(filter: &str, hay: &[&str]) -> bool {
     hay.iter().any(|h| h.to_lowercase().contains(&needle))
 }
 
-fn field(ui: &mut egui::Ui, label: &str, value: &str) {
-    two_column(ui, label, |ui| {
-        ui.add(egui::Label::new(value).wrap());
-    });
+const LABEL_WIDTH: f32 = 140.0;
+const GAP: f32 = 12.0;
+
+/// The aligned grid every section is laid out in.
+///
+/// **One grid per section, never one per row.** Keying a grid on the row
+/// label meant four attached joysticks produced four grids all called
+/// "joystick", and egui reports a duplicate id by painting "First use of Grid
+/// ID …" in red OVER the data — an error louder than the thing it is about.
+///
+/// **`max_col_width` is not optional.** It defaults to infinity, so without it
+/// a cell never learns a wrapping width and long paths — `steamtinkerlaunch
+/// waitforexitandrun …`, `STEAM_RUNTIME_LIBRARY_PATH` — run off the right
+/// edge, where there is no horizontal scrollbar to reach them.
+fn grid(ui: &mut egui::Ui, id: &str, columns: usize, body: impl FnOnce(&mut egui::Ui)) {
+    let fixed = LABEL_WIDTH * (columns.saturating_sub(1)) as f32 + GAP * columns as f32;
+    let value_width = (ui.available_width() - fixed).max(160.0);
+    egui::Grid::new(("section", id))
+        .num_columns(columns)
+        .spacing([GAP, 4.0])
+        .min_col_width(LABEL_WIDTH)
+        .max_col_width(value_width)
+        .show(ui, body);
 }
 
-fn field_mono(ui: &mut egui::Ui, label: &str, value: &str) {
-    two_column(ui, label, |ui| mono_wrapped(ui, value));
-}
-
-/// A weak label beside a value that wraps, aligned with its neighbours.
-fn two_column(ui: &mut egui::Ui, label: &str, value: impl FnOnce(&mut egui::Ui)) {
-    egui::Grid::new(("field", label))
-        .num_columns(2)
-        .spacing([12.0, 4.0])
-        .min_col_width(140.0)
-        .show(ui, |ui| {
-            ui.label(egui::RichText::new(label).weak());
-            value(ui);
-            ui.end_row();
-        });
+/// The left-hand cell: a weak label, in the column everything else aligns to.
+fn label_cell(ui: &mut egui::Ui, label: &str) {
+    ui.label(egui::RichText::new(label).weak());
 }
 
 /// Monospace text that WRAPS.
