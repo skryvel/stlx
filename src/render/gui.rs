@@ -94,6 +94,19 @@ impl eframe::App for Inspector {
 impl Inspector {
     fn body(&mut self, ui: &mut egui::Ui) {
         self.header(ui);
+
+        ui.horizontal(|ui| {
+            ui.label("filter");
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut self.filter)
+                    .hint_text("paths, variables, anything")
+                    .desired_width(340.0),
+            );
+            if !self.filter.is_empty() && ui.button("clear").clicked() {
+                self.filter.clear();
+            }
+            r
+        });
         ui.separator();
 
         self.runtime(ui);
@@ -165,18 +178,25 @@ impl Inspector {
                 .min_col_width(140.0)
                 .show(ui, |ui| {
                     for link in &self.snap.chain {
+                        if !matches(&self.filter, &[&link.role, &link.path]) {
+                            continue;
+                        }
                         ui.label(egui::RichText::new(&link.role).strong());
-                        mono_wrapped(ui, &link.path);
+                        // Args belong WITH the command, not below its version:
+                        // `proton waitforexitandrun` is one thought, and
+                        // splitting it across three rows made the reader
+                        // reassemble it.
+                        let mut line = link.path.clone();
+                        if !link.args.is_empty() {
+                            line.push(' ');
+                            line.push_str(&link.args.join(" "));
+                        }
+                        mono_wrapped(ui, &line);
                         ui.end_row();
 
                         if let Some(v) = &link.version {
                             ui.label(egui::RichText::new("version").weak());
                             mono_wrapped(ui, v);
-                            ui.end_row();
-                        }
-                        if !link.args.is_empty() {
-                            ui.label(egui::RichText::new("args").weak());
-                            mono_wrapped(ui, &link.args.join(" "));
                             ui.end_row();
                         }
                     }
@@ -214,6 +234,9 @@ impl Inspector {
                 (None, _) => field(ui, "selected", "nothing (system default)"),
             }
             for icd in &self.snap.vulkan.available_icds {
+                if !matches(&self.filter, &[icd]) {
+                    continue;
+                }
                 indented(ui, |ui| {
                     ui.monospace(icd);
                 });
@@ -224,6 +247,9 @@ impl Inspector {
     fn logs(&self, ui: &mut egui::Ui) {
         section(ui, "Logs", |ui| {
             for log in &self.snap.logs {
+                if !matches(&self.filter, &[&log.what, &log.path]) {
+                    continue;
+                }
                 ui.horizontal(|ui| {
                     let (text, colour) = if log.enabled {
                         ("on", ui.visuals().text_color())
@@ -261,12 +287,6 @@ impl Inspector {
         egui::CollapsingHeader::new(format!("Environment ({total})"))
             .default_open(true)
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("filter");
-                    ui.text_edit_singleline(&mut self.filter);
-                });
-                ui.add_space(4.0);
-
                 let needle = self.filter.to_ascii_lowercase();
                 for origin in ["launch-options", "steam", "inherited", "unknown"] {
                     let group: Vec<&EnvVar> = self
@@ -328,6 +348,16 @@ impl Inspector {
 
 fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
     egui::CollapsingHeader::new(title).default_open(true).show(ui, body);
+}
+
+/// Does any of `hay` match the filter? An empty filter matches everything, so
+/// the unfiltered view is the normal path rather than a special case.
+fn matches(filter: &str, hay: &[&str]) -> bool {
+    if filter.is_empty() {
+        return true;
+    }
+    let needle = filter.to_lowercase();
+    hay.iter().any(|h| h.to_lowercase().contains(&needle))
 }
 
 fn field(ui: &mut egui::Ui, label: &str, value: &str) {
