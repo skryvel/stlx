@@ -44,6 +44,9 @@ pub struct Hint {
     /// One line, in plain English, saying what it does and when to reach for
     /// it. Not documentation — a hint that saves a wiki trawl.
     pub hint: &'static str,
+    /// Shown only if asked for. Where the caveats, the "why would I" and the
+    /// gotchas live, so the one-liner stays a one-liner.
+    pub details: Option<&'static str>,
     pub kind: Kind,
 }
 
@@ -52,42 +55,56 @@ pub const HINTS: &[Hint] = &[
     Hint {
         name: "PROTON_LOG",
         hint: "Write a debug log to $HOME/steam-<appid>.log. First thing to turn on when a game will not start.",
+        details: None,
         kind: Kind::Toggle,
     },
     Hint {
         name: "PROTON_NO_ESYNC",
         hint: "Disable eventfd synchronisation. Try it when a game hangs on startup or crashes under load.",
+        details: Some(
+            "esync uses eventfd to make Windows synchronisation primitives cheap. A few games race against it and hang or crash. Turning it off costs performance, so try it to diagnose rather than leaving it on.",
+        ),
         kind: Kind::Toggle,
     },
     Hint {
         name: "PROTON_NO_FSYNC",
         hint: "Disable futex synchronisation. Same territory as esync; some games dislike one and not the other.",
+        details: None,
         kind: Kind::Toggle,
     },
     Hint {
         name: "PROTON_USE_WINED3D",
         hint: "Route Direct3D through OpenGL instead of Vulkan. Slow, but it starts games that Vulkan will not.",
+        details: Some(
+            "Falls back to the OpenGL translation layer instead of DXVK/VKD3D. Much slower, and worth it only to answer 'is this a Vulkan problem?' — if the game runs here and not otherwise, it is.",
+        ),
         kind: Kind::Toggle,
     },
     Hint {
         name: "PROTON_ENABLE_NVAPI",
         hint: "Expose NVIDIA's NVAPI to the game — needed for DLSS on NVIDIA hardware.",
+        details: None,
         kind: Kind::Toggle,
     },
     Hint {
         name: "PROTON_FORCE_LARGE_ADDRESS_AWARE",
         hint: "Let 32-bit games use more than 2 GB of memory. Fixes out-of-memory crashes in older titles.",
+        details: None,
         kind: Kind::Toggle,
     },
     Hint {
         name: "PROTON_DUMP_DEBUG_COMMANDS",
         hint: "Write runnable scripts to $PROTON_DEBUG_DIR for launching this game's tooling by hand.",
+        details: None,
         kind: Kind::Toggle,
     },
     // ---- DXVK --------------------------------------------------------
     Hint {
         name: "DXVK_HUD",
         hint: "Overlay showing what the Direct3D-to-Vulkan layer is doing. Pick the pieces you want.",
+        details: Some(
+            "Each token adds one readout. `compiler` is the useful one for stutter: it shows shader compilation happening, which is usually what you are feeling. `scale=1.5` enlarges the whole overlay for VR or a TV.",
+        ),
         kind: Kind::TokenList(&[
             "fps", "frametimes", "submissions", "drawcalls", "pipelines", "descriptors",
             "memory", "gpuload", "version", "api", "cs", "compiler", "samplers", "scale=1.5",
@@ -96,27 +113,36 @@ pub const HINTS: &[Hint] = &[
     Hint {
         name: "DXVK_LOG_LEVEL",
         hint: "How much DXVK writes to its log. 'none' silences it entirely.",
+        details: None,
         kind: Kind::Enum(&["none", "error", "warn", "info", "debug", "trace"]),
     },
     Hint {
         name: "DXVK_LOG_PATH",
         hint: "Where DXVK writes its log. Defaults to beside the game executable.",
+        details: None,
         kind: Kind::Free,
     },
     Hint {
         name: "DXVK_FRAME_RATE",
         hint: "Cap the frame rate from inside DXVK. 0 means uncapped.",
+        details: None,
         kind: Kind::Number,
     },
     Hint {
         name: "DXVK_ASYNC",
         hint: "Compile shaders in the background instead of stalling. Reduces stutter; not in every DXVK build.",
+        details: Some(
+            "Only present in patched DXVK builds — mainline removed it, and modern DXVK has graphics-pipeline-library support that supersedes it. Setting it on a build that lacks it does nothing; it is not an error.",
+        ),
         kind: Kind::Toggle,
     },
     // ---- VKD3D -------------------------------------------------------
     Hint {
         name: "VKD3D_CONFIG",
         hint: "Comma-separated workarounds for the Direct3D 12 layer. Reach for these when a D3D12 game misbehaves.",
+        details: Some(
+            "These are workarounds, not tuning. `no_upload_hvv` avoids host-visible VRAM, which helps on some AMD configurations; `dxr` enables raytracing where the game expects it.",
+        ),
         kind: Kind::TokenList(&[
             "dxr", "dxr11", "force_static_cbv", "no_upload_hvv", "single_queue",
             "no_invariant_position", "force_host_cached",
@@ -125,44 +151,56 @@ pub const HINTS: &[Hint] = &[
     Hint {
         name: "VKD3D_FEATURE_LEVEL",
         hint: "Report a specific Direct3D 12 feature level to the game.",
+        details: None,
         kind: Kind::Enum(&["11_0", "11_1", "12_0", "12_1", "12_2"]),
     },
     // ---- Vulkan / drivers --------------------------------------------
     Hint {
         name: "VK_DRIVER_FILES",
         hint: "Force one Vulkan driver by pointing at its ICD json. Use when the wrong GPU is picked.",
+        details: None,
         kind: Kind::Free,
     },
     Hint {
         name: "MESA_VK_DEVICE_SELECT",
         hint: "Choose a GPU by vendor:device id on Mesa drivers. For multi-GPU machines.",
+        details: None,
         kind: Kind::Free,
     },
     Hint {
         name: "RADV_PERFTEST",
         hint: "Enable experimental features in the RADV (AMD) driver.",
+        details: None,
         kind: Kind::TokenList(&["gpl", "rt", "video_decode", "sam", "nggc"]),
     },
     // ---- Input -------------------------------------------------------
     Hint {
         name: "SDL_VIDEODRIVER",
         hint: "Force the windowing backend for SDL games. 'x11' often fixes games that misbehave on Wayland.",
+        details: Some(
+            "Games using SDL pick a backend at startup. Forcing `x11` routes through XWayland, which fixes input and window problems in titles whose Wayland support is newer than their last patch.",
+        ),
         kind: Kind::Enum(&["x11", "wayland", "kmsdrm", "offscreen", "dummy"]),
     },
     Hint {
         name: "SDL_JOYSTICK_HIDAPI",
         hint: "SDL's direct controller driver. Turning it off can fix wheels and pads that misreport.",
+        details: None,
         kind: Kind::Toggle,
     },
     Hint {
         name: "PROTON_PREFER_SDL",
         hint: "Prefer SDL over raw input for controllers, which some games handle better.",
+        details: None,
         kind: Kind::Toggle,
     },
     // ---- Open vocabularies -------------------------------------------
     Hint {
         name: "WINEDEBUG",
         hint: "Wine's debug channels. There are hundreds and they belong to wine, so these are starting points.",
+        details: Some(
+            "Channels are prefixed `+` to enable and `-` to disable. `+relay` traces every API call and will slow a game to a crawl, but it is the tool of last resort for finding where one dies.",
+        ),
         kind: Kind::OpenTokenList(&[
             Preset { label: "quiet", value: "-all" },
             Preset { label: "errors and warnings", value: "+err,+warn" },
@@ -173,6 +211,9 @@ pub const HINTS: &[Hint] = &[
     Hint {
         name: "RUST_LOG",
         hint: "Log filter for Rust-based tools in the chain. Targets are named by the tool, not by us.",
+        details: Some(
+            "Targets come from whichever Rust tool is in your chain — xrizer, wivrn, others. `target=level` pairs, comma separated, and `all` is a level meaning everything. We cannot list targets because they are the tool's, not ours.",
+        ),
         kind: Kind::OpenTokenList(&[
             Preset { label: "xrizer, everything", value: "xrizer=all,trace,tracked_property=debug" },
             Preset { label: "warnings only", value: "warn" },
@@ -181,6 +222,7 @@ pub const HINTS: &[Hint] = &[
     Hint {
         name: "WINEDLLOVERRIDES",
         hint: "Force a DLL to be wine's own or the game's. Written as name=native,builtin.",
+        details: None,
         kind: Kind::Free,
     },
 ];
@@ -200,6 +242,10 @@ mod tests {
             // A hint that needs three lines is documentation, and documentation
             // is what this exists to avoid making people read.
             assert!(h.hint.len() < 130, "{} reads like documentation: {}", h.name, h.hint);
+            // Detail is where caveats go, so that the one-liner can stay one.
+            if let Some(d) = h.details {
+                assert!(d.len() > h.hint.len(), "{}'s detail adds nothing", h.name);
+            }
         }
     }
 
