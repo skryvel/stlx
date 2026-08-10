@@ -53,6 +53,51 @@ impl CompatTool {
     }
 }
 
+/// By the name Steam stores, or failing that the label a person reads.
+///
+/// Both are accepted because config is hand-editable and "Proton 8.0" is what
+/// someone will type, while `Proton-stl` is what a picker writes.
+pub fn find<'a>(tools: &'a [CompatTool], name: &str) -> Option<&'a CompatTool> {
+    tools
+        .iter()
+        .find(|t| t.name == name)
+        .or_else(|| tools.iter().find(|t| t.display_name == name))
+}
+
+/// The tool a command is currently going to run through, if any.
+///
+/// Matched on the exact path of the `proton` script in the argv, not on the
+/// filename: several tools ship a script by that name and only one of them is
+/// in this command.
+pub fn in_command<'a>(tools: &'a [CompatTool], command: &[String]) -> Option<&'a CompatTool> {
+    command.iter().find_map(|arg| {
+        tools.iter().find(|t| t.path.join("proton") == Path::new(arg))
+    })
+}
+
+/// Steam library roots, from what Steam told this launch.
+///
+/// `STEAM_COMPAT_LIBRARY_PATHS` is colon-separated and names each library's
+/// `steamapps`; the root is one level up. No `libraryfolders.vdf` read is
+/// needed, so §4.3 stays intact.
+pub fn library_roots(
+    env: &std::collections::BTreeMap<String, String>,
+    steam_root: &Path,
+) -> Vec<PathBuf> {
+    let mut roots = vec![steam_root.to_path_buf()];
+    if let Some(paths) = env.get("STEAM_COMPAT_LIBRARY_PATHS") {
+        roots.extend(
+            paths
+                .split(':')
+                .filter(|p| !p.is_empty())
+                .filter_map(|p| Path::new(p).parent().map(Path::to_path_buf)),
+        );
+    }
+    roots.sort();
+    roots.dedup();
+    roots
+}
+
 /// Every compat tool reachable from a Steam root and its libraries.
 ///
 /// `library_roots` are Steam library directories — the ones that contain

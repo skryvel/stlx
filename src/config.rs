@@ -46,6 +46,15 @@ pub struct Settings {
     /// e.g. `["gamemoderun", "mangohud"]`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wrappers: Vec<String>,
+    /// Which compatibility tool provides the Windows layer, by the name Steam
+    /// stores — `"proton-cachyos-11.0-20260703-slr-x86_64"`, `"Proton-stl"`.
+    ///
+    /// This is the choice Steam's own "force a specific compatibility tool"
+    /// dropdown can no longer express once stlx is the thing selected in it
+    /// (spec §15). `None` means whatever Steam picked, which is the answer
+    /// whenever nobody has said otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compat_tool: Option<String>,
     /// Hold the launch until an OpenXR runtime exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_for_vr: Option<bool>,
@@ -103,6 +112,10 @@ impl Config {
                 (!self.defaults.wrappers.is_empty()).then(|| self.defaults.wrappers.clone()),
                 game.and_then(|g| (!g.wrappers.is_empty()).then(|| g.wrappers.clone())),
             ),
+            compat_tool: pick(
+                self.defaults.compat_tool.clone(),
+                game.and_then(|g| g.compat_tool.clone()),
+            ),
             wait_for_vr: pick(self.defaults.wait_for_vr, game.and_then(|g| g.wait_for_vr)),
             wait_for_input: pick(
                 self.defaults.wait_for_input.clone(),
@@ -128,6 +141,7 @@ fn pick<T>(default: Option<T>, game: Option<T>) -> Option<Resolved<T>> {
 pub struct ResolvedSettings {
     pub env: BTreeMap<String, Resolved<String>>,
     pub wrappers: Option<Resolved<Vec<String>>>,
+    pub compat_tool: Option<Resolved<String>>,
     pub wait_for_vr: Option<Resolved<bool>>,
     pub wait_for_input: Option<Resolved<String>>,
     pub gate_timeout_secs: Option<Resolved<u64>>,

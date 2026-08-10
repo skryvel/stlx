@@ -6,7 +6,7 @@
 
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 fn main() {
     // args_os, never args: the String variant PANICS on non-UTF-8, and that
@@ -79,7 +79,20 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(0);
         let settings = cfg.resolve(appid_hint);
-        let applied = stlx::engine::apply::apply(&mut input, &settings);
+
+        // Enumerated on the launch path only when something needs them: a
+        // configured Windows layer, or a window that offers to change it.
+        // Otherwise this is a handful of pointless directory reads in front
+        // of a game someone is waiting for.
+        let tools = if settings.compat_tool.is_some() || show_window {
+            let roots =
+                stlx::engine::compat_tools::library_roots(&input.env, &input.steam_root);
+            stlx::engine::compat_tools::list(&input.steam_root, &roots).0
+        } else {
+            Vec::new()
+        };
+
+        let applied = stlx::engine::apply::apply(&mut input, &settings, &tools);
         final_command = Some(input.command_os.clone());
         final_env = applied
             .env_from_config
@@ -165,7 +178,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
             match stlx::render::gui::show(
                 snap,
                 stlx::render::gui::Mode::Inspect,
-                Some(stlx::render::gui::Editing { path: cfg_path, config: cfg }),
+                Some(stlx::render::gui::Editing { path: cfg_path, config: cfg, tools }),
             ) {
                 Ok(stlx::render::gui::Outcome::Cancel) => cancelled = true,
                 Ok(stlx::render::gui::Outcome::Continue) => {}
@@ -299,7 +312,7 @@ fn editing() -> Option<stlx::render::gui::Editing> {
             moved_to.display()
         );
     }
-    Some(stlx::render::gui::Editing { path, config })
+    Some(stlx::render::gui::Editing { path, config, tools: installed_tools().0 })
 }
 
 fn diff(parsed: stlx::cli::Parsed) -> ! {
@@ -386,31 +399,38 @@ fn prefix(parsed: stlx::cli::Parsed) -> ! {
 /// libraries are — and §4.3's "do not re-derive what the launch tells you"
 /// applies just as well to a question asked afterwards.
 fn tools() -> ! {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
-    let steam_root = home.join(".local/share/Steam");
-
-    let mut roots: Vec<PathBuf> = vec![steam_root.clone()];
-    for snap in stlx::store::load_every(&read_roots()) {
-        for var in snap.env.iter().filter(|v| v.key == "STEAM_COMPAT_LIBRARY_PATHS") {
-            // The value is `<library>/steamapps`, colon separated; `list`
-            // wants the library above it.
-            roots.extend(
-                var.value
-                    .split(':')
-                    .filter(|p| !p.is_empty())
-                    .filter_map(|p| Path::new(p).parent().map(Path::to_path_buf)),
-            );
-        }
-    }
-    roots.sort();
-    roots.dedup();
-
-    let (tools, errors) = stlx::engine::compat_tools::list(&steam_root, &roots);
+    let (tools, errors) = installed_tools();
     print!("{}", stlx::render::text::render_tools(&tools));
     for e in &errors {
         eprintln!("stlx: [{}] {}", e.stage, e.message);
     }
     std::process::exit(if tools.is_empty() { 1 } else { 0 });
+}
+
+/// Compat tools, for a command run outside a launch.
+///
+/// The library roots come from `STEAM_COMPAT_LIBRARY_PATHS` as recorded in
+/// snapshots. Steam hands that variable to every launch, so a tool that has
+/// seen one launch already knows where the libraries are — and §4.3's "do not
+/// re-derive what the launch tells you" holds for a question asked afterwards.
+fn installed_tools() -> (Vec<stlx::engine::compat_tools::CompatTool>, Vec<stlx::snapshot::EngineError>)
+{
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
+    let steam_root = home.join(".local/share/Steam");
+
+    let mut roots = vec![steam_root.clone()];
+    for snap in stlx::store::load_every(&read_roots()) {
+        let env = snap
+            .env
+            .iter()
+            .map(|v| (v.key.clone(), v.value.clone()))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        roots.extend(stlx::engine::compat_tools::library_roots(&env, &steam_root));
+    }
+    roots.sort();
+    roots.dedup();
+
+    stlx::engine::compat_tools::list(&steam_root, &roots)
 }
 
 /// Host state root first, then the Flatpak sandbox's — a `snap` running inside

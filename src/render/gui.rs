@@ -41,6 +41,10 @@ pub enum Outcome {
 pub struct Editing {
     pub path: PathBuf,
     pub config: crate::config::Config,
+    /// What the Windows-layer picker can offer. Enumerated by the caller,
+    /// because finding them is a filesystem walk and this module does not do
+    /// those.
+    pub tools: Vec<crate::engine::compat_tools::CompatTool>,
 }
 
 pub fn show(
@@ -136,6 +140,7 @@ impl Inspector {
         ui.separator();
 
         self.applied(ui);
+        self.windows_layer(ui);
         self.runtime(ui);
         self.chain(ui);
         self.prefix(ui);
@@ -251,6 +256,98 @@ impl Inspector {
             // send someone hunting for a variable that is still there. The
             // pipeline reorder is what makes this immediate.
             Ok(()) => (true, "reset — takes effect at the next launch".to_string()),
+            Err(e) => (false, format!("could not write {}: {e}", editing.path.display())),
+        });
+    }
+
+    /// Pick which Proton runs this game.
+    ///
+    /// The reason this has to exist: once stlx is what Steam's "force a
+    /// specific compatibility tool" dropdown is set to, that dropdown can no
+    /// longer say *which* Proton. The choice does not disappear, it just stops
+    /// having anywhere to live — so it lives here (spec §15).
+    fn windows_layer(&mut self, ui: &mut egui::Ui) {
+        let Some(editing) = &self.editing else { return };
+        let usable: Vec<(String, String)> = editing
+            .tools
+            .iter()
+            .filter(|t| t.is_windows_layer())
+            .map(|t| (t.name.clone(), t.display_name.clone()))
+            .collect();
+        if usable.is_empty() {
+            return;
+        }
+
+        let key = self.snap.appid.to_string();
+        let current: Option<String> = editing
+            .config
+            .games
+            .get(&key)
+            .and_then(|g| g.compat_tool.clone())
+            .or_else(|| editing.config.defaults.compat_tool.clone());
+
+        const STEAMS_CHOICE: &str = "Steam's choice";
+        let label = current
+            .as_deref()
+            .map(|name| {
+                usable
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map(|(_, d)| d.clone())
+                    // Configured but not installed. Saying so beats silently
+                    // showing Steam's choice as though nothing were set.
+                    .unwrap_or_else(|| format!("{name} (not installed)"))
+            })
+            .unwrap_or_else(|| STEAMS_CHOICE.to_string());
+
+        if !matches(&self.filter, &["windows layer", "proton", &label]) {
+            return;
+        }
+
+        let mut picked: Option<Option<String>> = None;
+        section(ui, "Windows layer", |ui| {
+            grid(ui, "windows-layer", 2, |ui| {
+                label_cell(ui, "run with");
+                egui::ComboBox::from_id_salt("compat-tool")
+                    .selected_text(&label)
+                    .width(360.0)
+                    .show_ui(ui, |ui| {
+                        // Unset is a first-class option, not an empty row:
+                        // "let Steam decide" is the right answer most of the
+                        // time and must be reachable again after choosing.
+                        if ui.selectable_label(current.is_none(), STEAMS_CHOICE).clicked() {
+                            picked = Some(None);
+                        }
+                        for (name, display) in &usable {
+                            let selected = current.as_deref() == Some(name.as_str());
+                            if ui.selectable_label(selected, display).clicked() {
+                                picked = Some(Some(name.clone()));
+                            }
+                        }
+                    });
+                ui.end_row();
+            });
+            if let Some((ok, message)) = &self.notice {
+                let colour =
+                    if *ok { ui.visuals().weak_text_color() } else { ui.visuals().error_fg_color };
+                ui.colored_label(colour, message);
+            }
+        });
+
+        if let Some(choice) = picked {
+            self.set_compat_tool(&key, choice);
+        }
+    }
+
+    fn set_compat_tool(&mut self, key: &str, choice: Option<String>) {
+        let Some(editing) = self.editing.as_mut() else { return };
+        // Per game, always. A default Proton for every title is a thing
+        // somebody might want and a thing nobody would expect from a dropdown
+        // sitting under one game's name.
+        editing.config.games.entry(key.to_string()).or_default().compat_tool = choice;
+
+        self.notice = Some(match crate::config::save(&editing.path, &editing.config) {
+            Ok(()) => (true, "saved — takes effect at the next launch".to_string()),
             Err(e) => (false, format!("could not write {}: {e}", editing.path.display())),
         });
     }
