@@ -4,6 +4,7 @@ pub mod env;
 pub mod gate;
 pub mod identity;
 pub mod input;
+pub mod input_devices;
 pub mod launchopts;
 pub mod logs;
 pub mod prefix;
@@ -60,6 +61,8 @@ pub fn build_snapshot(input: &LaunchInput) -> Snapshot {
     let (env_vars, errs) = env::collect(input, launch_options.as_deref());
     snap.env = env_vars;
     snap.errors.extend(errs);
+
+    snap.input_devices = input_devices::detect(input);
 
     let (vulkan, errs) = vulkan::inspect(input);
     snap.vulkan = vulkan;

@@ -26,6 +26,9 @@ pub struct Snapshot {
     pub prefix: Option<Prefix>,
     pub env: Vec<EnvVar>,
     pub vulkan: Vulkan,
+    /// Controllers, wheels and HOTAS attached at launch. A property of the
+    /// launch, not of the prefix, so it belongs here.
+    pub input_devices: Vec<crate::engine::input_devices::InputDevice>,
     pub logs: Vec<LogTarget>,
     pub commands: Commands,
 
@@ -141,6 +144,7 @@ impl Snapshot {
             prefix: None,
             env: Vec::new(),
             vulkan: Vulkan::default(),
+            input_devices: Vec::new(),
             logs: Vec::new(),
             commands: Commands::default(),
             argv_lossy: false,

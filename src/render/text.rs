@@ -72,6 +72,13 @@ pub fn render(snap: &Snapshot) -> String {
         let _ = writeln!(o, "  available      {icd}");
     }
 
+    if !snap.input_devices.is_empty() {
+        section(&mut o, "INPUT DEVICES");
+        for d in &snap.input_devices {
+            let _ = writeln!(o, "  {:<10} {}", d.kind, d.name);
+        }
+    }
+
     section(&mut o, "LOGS");
     for log in &snap.logs {
         let state = if log.enabled { "on " } else { "off" };
