@@ -26,23 +26,26 @@ pub fn derive(input: &LaunchInput) -> (Commands, Vec<EngineError>) {
         Some(parts.join(" "))
     };
 
-    // The reconstruction spike ran on 2026-08-09 (see
-    // dev-docs/spikes/2026-08-09-reconstruction.md). Running arbitrary commands
-    // in the reconstructed environment WORKS — proven by a file written from
-    // inside the prefix. What is still untested is re-entering the Steam Linux
-    // Runtime container, because the sandbox the spike ran in blocked
-    // pressure-vessel's nested sandbox.
+    // Reconstruction is VERIFIED (spec §14.2, resolved 2026-08-09; see
+    // dev-docs/spikes/2026-08-09-reconstruction.md). Re-entering the Steam
+    // Linux Runtime container and running an arbitrary command inside the
+    // prefix works, with the recorded environment replayed verbatim — proven
+    // by a file written from inside wine.
     //
-    // So: report the remaining gap precisely, only for chains that actually go
-    // through a container. A direct-Proton chain has nothing left to verify.
+    // The one shape still not reconstructable is a chain with a third-party
+    // wrapper: rerunning it just reruns the wrapper, which then makes its own
+    // choices (spec §7.2). That is not an approximation, it is a different
+    // thing, so say so.
     if straight_proton.is_some()
-        && chain.iter().any(|l| l.role == "slr-entry-point" || l.role == "slr-shim")
+        && let Some(wrapper) = chain.iter().find(|l| l.role == "wrapper")
     {
+        let name = wrapper.path.rsplit('/').next().unwrap_or(&wrapper.path);
         errors.push(EngineError::new(
             "commands",
-            "straight_proton runs the game through the Steam Linux Runtime; re-entering \
-             that container outside Steam is untested, so treat this command as \
-             approximate",
+            format!(
+                "straight_proton reruns {name}, which selects its own Windows layer; \
+                 it does not reproduce this launch's configuration"
+            ),
         ));
     }
 
@@ -66,10 +69,9 @@ pub fn derive(input: &LaunchInput) -> (Commands, Vec<EngineError>) {
         }
     });
 
-    // Approximate only where something is genuinely unverified: a containerised
-    // chain. Direct-Proton reconstruction was demonstrated to work.
-    let approximate =
-        chain.iter().any(|l| l.role == "slr-entry-point" || l.role == "slr-shim");
+    // Container re-entry is verified, so a plain Steam chain reconstructs
+    // faithfully. Only a wrapped chain is approximate.
+    let approximate = chain.iter().any(|l| l.role == "wrapper");
 
     let commands = Commands {
         original: input.command.clone(),

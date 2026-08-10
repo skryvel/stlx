@@ -266,6 +266,26 @@ fn commands_keep_the_original_verbatim() {
 }
 
 #[test]
+fn a_plain_steam_chain_reconstructs_faithfully() {
+    // Verified 2026-08-09: re-entering the SLR container and running an
+    // arbitrary command in the prefix works, with the environment replayed
+    // verbatim. Nothing here is approximate any more.
+    let (cmds, errs) = stlx::engine::commands::derive(&load(HADES));
+    assert!(cmds.straight_proton.is_some());
+    assert!(!cmds.approximate);
+    assert!(!errs.iter().any(|e| e.stage == "commands"), "{errs:?}");
+}
+
+#[test]
+fn a_wrapped_chain_cannot_be_reconstructed() {
+    // Rerunning STL just reruns STL, which then picks its own Windows layer.
+    // That is a different thing, not an approximation of this launch.
+    let (cmds, errs) = stlx::engine::commands::derive(&load(STL));
+    assert!(cmds.approximate);
+    assert!(errs.iter().any(|e| e.message.contains("selects its own")), "{errs:?}");
+}
+
+#[test]
 fn shell_into_prefix_does_not_depend_on_the_spike() {
     // It needs only STEAM_COMPAT_DATA_PATH, so it is emitted unconditionally.
     let (cmds, _) = stlx::engine::commands::derive(&load(HADES));
