@@ -165,6 +165,42 @@ fn elide(value: &str) -> String {
     format!("{head}… ({} chars, full value in --json)", value.chars().count())
 }
 
+/// Tier-1 (spec §11): what is installed, live. Not part of any snapshot.
+pub fn render_tools(tools: &[crate::engine::compat_tools::CompatTool]) -> String {
+    let mut o = String::new();
+    let usable = tools.iter().filter(|t| t.is_windows_layer()).count();
+    let _ = writeln!(o, "{} compatibility tools, {usable} of them can run a game", tools.len());
+
+    for t in tools {
+        let _ = writeln!(o);
+        let mark = if t.is_windows_layer() { "*" } else { " " };
+        let _ = writeln!(o, "{mark} {}  ({})", t.display_name, t.source);
+        // The internal name is what Steam stores, and what a picker must
+        // write; it is only worth a line when it differs from the label.
+        if t.name != t.display_name {
+            let _ = writeln!(o, "    steam id   {}", t.name);
+        }
+        if let Some(v) = &t.version {
+            let _ = writeln!(o, "    version    {v}");
+        }
+        let layer = match (t.layer.as_deref(), t.is_windows_layer()) {
+            (Some(l), _) => l,
+            // Proton 5.0 and 6.3 really are like this: old manifests that
+            // predate the layer key. Saying how we decided beats a bare
+            // "unknown" next to a tool we have just marked usable.
+            (None, true) => "not stated; ships a proton script",
+            (None, false) => "not stated (a v1 manifest)",
+        };
+        let _ = writeln!(o, "    layer      {layer}");
+        if let Some(appid) = &t.requires_appid {
+            let _ = writeln!(o, "    needs      runtime appid {appid}");
+        }
+        let _ = writeln!(o, "    path       {}", t.path.display());
+    }
+
+    o
+}
+
 /// Tier-1 prefix contents (spec §11). A live read, not part of a snapshot.
 pub fn render_prefix(d: &crate::engine::prefix_details::PrefixDetails) -> String {
     let mut o = String::new();

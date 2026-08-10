@@ -74,6 +74,27 @@ pub fn load_all(roots: &[PathBuf], appid: u64) -> Vec<Snapshot> {
     all
 }
 
+/// The newest snapshot of every game seen, across all `roots`.
+///
+/// For questions about the machine rather than about one launch: the union of
+/// what Steam has told us over time. Only the newest per game, because this
+/// answers "where are things now", and older launches would just repeat it.
+pub fn load_every(roots: &[PathBuf]) -> Vec<Snapshot> {
+    let mut appids: Vec<u64> = Vec::new();
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(root.join("stlx").join("snapshots")) else { continue };
+        appids.extend(
+            entries
+                .filter_map(|e| e.ok())
+                .filter_map(|e| e.file_name().to_string_lossy().parse::<u64>().ok()),
+        );
+    }
+    appids.sort_unstable();
+    appids.dedup();
+
+    appids.into_iter().filter_map(|id| load_latest(roots, id)).collect()
+}
+
 /// Parse a snapshot, rejecting anything whose schema we do not speak.
 ///
 /// Old snapshots are DISCARDED, never migrated — they are derived and

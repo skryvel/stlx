@@ -1,6 +1,7 @@
 pub mod apply;
 pub mod chain;
 pub mod commands;
+pub mod compat_tools;
 pub mod env;
 pub mod filesystems;
 pub mod gate;

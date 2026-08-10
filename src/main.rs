@@ -6,7 +6,7 @@
 
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn main() {
     // args_os, never args: the String variant PANICS on non-UTF-8, and that
@@ -28,6 +28,7 @@ fn main() {
         "last" => last(parsed),
         "diff" => diff(parsed),
         "prefix" => prefix(parsed),
+        "tools" => tools(),
         other => {
             eprintln!("stlx: unknown mode '{other}'");
             usage();
@@ -377,6 +378,41 @@ fn prefix(parsed: stlx::cli::Parsed) -> ! {
     std::process::exit(0);
 }
 
+/// Tier 1 (spec §11): which compatibility tools are installed.
+///
+/// The library roots come from `STEAM_COMPAT_LIBRARY_PATHS` as recorded in
+/// snapshots, not from `libraryfolders.vdf`. Steam hands that variable to
+/// every launch, so a tool that has seen one launch already knows where the
+/// libraries are — and §4.3's "do not re-derive what the launch tells you"
+/// applies just as well to a question asked afterwards.
+fn tools() -> ! {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
+    let steam_root = home.join(".local/share/Steam");
+
+    let mut roots: Vec<PathBuf> = vec![steam_root.clone()];
+    for snap in stlx::store::load_every(&read_roots()) {
+        for var in snap.env.iter().filter(|v| v.key == "STEAM_COMPAT_LIBRARY_PATHS") {
+            // The value is `<library>/steamapps`, colon separated; `list`
+            // wants the library above it.
+            roots.extend(
+                var.value
+                    .split(':')
+                    .filter(|p| !p.is_empty())
+                    .filter_map(|p| Path::new(p).parent().map(Path::to_path_buf)),
+            );
+        }
+    }
+    roots.sort();
+    roots.dedup();
+
+    let (tools, errors) = stlx::engine::compat_tools::list(&steam_root, &roots);
+    print!("{}", stlx::render::text::render_tools(&tools));
+    for e in &errors {
+        eprintln!("stlx: [{}] {}", e.stage, e.message);
+    }
+    std::process::exit(if tools.is_empty() { 1 } else { 0 });
+}
+
 /// Host state root first, then the Flatpak sandbox's — a `snap` running inside
 /// Flatpak Steam writes where an ordinary terminal would never look (spec §8).
 /// Order matters: an earlier root wins an identical timestamp.
@@ -413,7 +449,8 @@ fn usage() {
          stlx inspect [--no-redact] %command%            same as the bare form\n  \
          stlx last <appid> [--json|--gui]                show the newest snapshot\n  \
          stlx diff <appid> [<from> <to>]                 what changed between launches\n  \
-         stlx prefix <appid>                             what is inside the wine prefix\n\n  \
+         stlx prefix <appid>                             what is inside the wine prefix\n  \
+         stlx tools                                      which compatibility tools are installed\n\n  \
          --wait-vr [SECONDS]            hold until a VR runtime is ready (default 120)\n  \
          --wait-input [SECONDS|NAME]    hold until a controller is attached"
     );
