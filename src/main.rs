@@ -58,8 +58,18 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
         // Fail-open is structural here. The gate needs a window to be visible
         // and skippable as §11.3 demands, so a window that cannot open means
         // no gate — the launch proceeds rather than being held invisibly.
+        let mut conditions = Vec::new();
+        let mut deadline = 0u64;
         if let Some(secs) = parsed.options.wait_vr {
-            gate_on_vr(&input, secs, &mut cancelled);
+            conditions.push(stlx::engine::gate::Condition::Vr);
+            deadline = deadline.max(secs);
+        }
+        if let Some((secs, ref name)) = parsed.options.wait_input {
+            conditions.push(stlx::engine::gate::Condition::Input(name.clone()));
+            deadline = deadline.max(secs);
+        }
+        if !conditions.is_empty() {
+            run_gate(&input, conditions, deadline, &mut cancelled);
             if cancelled {
                 return;
             }
@@ -104,38 +114,38 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     exec(&parsed.command)
 }
 
-/// Hold the launch until a VR runtime appears. Never fatal.
+/// Hold the launch until every requested condition is met. Never fatal.
 #[allow(unused_variables)]
-fn gate_on_vr(input: &stlx::engine::input::LaunchInput, secs: u64, cancelled: &mut bool) {
-    use stlx::engine::gate;
-
-    if gate::openxr_status(input).is_ready() {
+fn run_gate(
+    input: &stlx::engine::input::LaunchInput,
+    conditions: Vec<stlx::engine::gate::Condition>,
+    secs: u64,
+    cancelled: &mut bool,
+) {
+    let Some(unmet) = stlx::engine::gate::first_unmet(&conditions, input) else {
         return; // nothing to wait for
-    }
+    };
 
     #[cfg(feature = "gui")]
     {
         use stlx::render::gui::WaitOutcome;
-        match gui_wait(input, secs) {
+        let waited = stlx::render::gui::wait_for(
+            input,
+            conditions,
+            std::time::Duration::from_secs(secs),
+        );
+        match waited {
             Ok(WaitOutcome::Cancel) => *cancelled = true,
             Ok(WaitOutcome::TimedOut) => {
-                eprintln!("stlx: no VR runtime after {secs}s; launching anyway");
+                eprintln!("stlx: {} after {secs}s; launching anyway", unmet.describe());
             }
             Ok(_) => {}
-            Err(e) => eprintln!("stlx: could not show the VR gate, launching: {e}"),
+            Err(e) => eprintln!("stlx: could not show the gate, launching: {e}"),
         }
     }
 
     #[cfg(not(feature = "gui"))]
-    eprintln!("stlx: no VR runtime, and this build has no window to wait in; launching");
-}
-
-#[cfg(feature = "gui")]
-fn gui_wait(
-    input: &stlx::engine::input::LaunchInput,
-    secs: u64,
-) -> Result<stlx::render::gui::WaitOutcome, eframe::Error> {
-    stlx::render::gui::wait_for_vr(input, std::time::Duration::from_secs(secs))
+    eprintln!("stlx: {}, and this build has no window to wait in; launching", unmet.describe());
 }
 
 fn last(parsed: stlx::cli::Parsed) -> ! {
@@ -292,6 +302,7 @@ fn usage() {
          stlx last <appid> [--json|--gui]                show the newest snapshot\n  \
          stlx diff <appid> [<from> <to>]                 what changed between launches\n  \
          stlx prefix <appid>                             what is inside the wine prefix\n\n  \
-         --wait-vr [SECONDS]   hold the launch until a VR runtime is ready (default 120)"
+         --wait-vr [SECONDS]            hold until a VR runtime is ready (default 120)\n  \
+         --wait-input [SECONDS|NAME]    hold until a controller is attached"
     );
 }

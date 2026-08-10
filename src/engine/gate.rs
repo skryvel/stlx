@@ -15,6 +15,64 @@
 use crate::engine::input::LaunchInput;
 use std::path::PathBuf;
 
+/// Something a launch can be held on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Condition {
+    /// An OpenXR runtime is configured.
+    Vr,
+    /// A joystick-class device is attached — wheel, pedals, throttle, gamepad.
+    /// `Some(substring)` waits for one whose name matches, case-insensitively.
+    ///
+    /// Motivation: several games enumerate controllers once at startup and
+    /// never notice one plugged in afterwards.
+    Input(Option<String>),
+}
+
+impl Condition {
+    pub fn met(&self, input: &LaunchInput) -> bool {
+        match self {
+            Condition::Vr => openxr_status(input).is_ready(),
+            Condition::Input(want) => {
+                let devices = crate::engine::input_devices::detect(input);
+                match want {
+                    None => !devices.is_empty(),
+                    Some(needle) => {
+                        let needle = needle.to_lowercase();
+                        devices.iter().any(|d| d.name.to_lowercase().contains(&needle))
+                    }
+                }
+            }
+        }
+    }
+
+    /// What to tell someone who is waiting.
+    pub fn describe(&self) -> String {
+        match self {
+            Condition::Vr => "No VR runtime yet".to_string(),
+            Condition::Input(None) => "No controller attached".to_string(),
+            Condition::Input(Some(name)) => format!("Waiting for a controller matching \"{name}\""),
+        }
+    }
+
+    pub fn detail(&self) -> &'static str {
+        match self {
+            Condition::Vr => {
+                "The game will start into an unusable session if it launches now. \
+                 Connect your headset and this will continue by itself."
+            }
+            Condition::Input(_) => {
+                "Some games enumerate controllers only at startup and never notice \
+                 one connected later. Plug it in and this will continue by itself."
+            }
+        }
+    }
+}
+
+/// The first unmet condition, if any.
+pub fn first_unmet(conditions: &[Condition], input: &LaunchInput) -> Option<Condition> {
+    conditions.iter().find(|c| !c.met(input)).cloned()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VrStatus {
     Ready {

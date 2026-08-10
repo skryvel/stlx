@@ -413,52 +413,56 @@ pub enum WaitOutcome {
 /// visible because it IS a window, skippable from the first frame, opt-in
 /// because the caller only reaches this behind a flag — and fail-open because
 /// a window that cannot open returns an error, and the caller launches.
-pub fn wait_for_vr(
+pub fn wait_for(
     input: &crate::engine::input::LaunchInput,
+    conditions: Vec<crate::engine::gate::Condition>,
     deadline: std::time::Duration,
 ) -> Result<WaitOutcome, eframe::Error> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([440.0, 170.0])
             .with_resizable(false)
-            .with_title("Waiting for VR — stlx"),
+            .with_title("Waiting — stlx"),
         ..Default::default()
     };
 
     let outcome = std::rc::Rc::new(std::cell::Cell::new(WaitOutcome::TimedOut));
-    let app = VrGate {
+    let app = Gate {
         env_snapshot: input.clone_for_polling(),
+        conditions,
+        pending: None,
         deadline,
         started: std::time::Instant::now(),
         last_poll: None,
-        status: None,
         outcome: std::rc::Rc::clone(&outcome),
     };
 
-    eframe::run_native("stlx-vr-gate", options, Box::new(move |_cc| Ok(Box::new(app))))?;
+    eframe::run_native("stlx-gate", options, Box::new(move |_cc| Ok(Box::new(app))))?;
     Ok(outcome.get())
 }
 
-struct VrGate {
+struct Gate {
     env_snapshot: crate::engine::input::LaunchInput,
+    conditions: Vec<crate::engine::gate::Condition>,
+    pending: Option<crate::engine::gate::Condition>,
     deadline: std::time::Duration,
     started: std::time::Instant,
     last_poll: Option<std::time::Instant>,
-    status: Option<crate::engine::gate::VrStatus>,
     outcome: std::rc::Rc<std::cell::Cell<WaitOutcome>>,
 }
 
-impl eframe::App for VrGate {
+impl eframe::App for Gate {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // Poll twice a second; a filesystem stat is cheap but not free, and
         // this runs while someone is waiting to play.
         let now = std::time::Instant::now();
         if self.last_poll.is_none_or(|t| now.duration_since(t).as_millis() >= 500) {
-            self.status = Some(crate::engine::gate::openxr_status(&self.env_snapshot));
+            self.pending =
+                crate::engine::gate::first_unmet(&self.conditions, &self.env_snapshot);
             self.last_poll = Some(now);
         }
 
-        if self.status.as_ref().is_some_and(|s| s.is_ready()) {
+        if self.last_poll.is_some() && self.pending.is_none() {
             self.outcome.set(WaitOutcome::Ready);
             ui.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -472,12 +476,13 @@ impl eframe::App for VrGate {
 
         egui::CentralPanel::default().show(ui, |ui| {
             ui.add_space(8.0);
-            ui.heading("No VR runtime yet");
+            let (title, detail) = match &self.pending {
+                Some(c) => (c.describe(), c.detail()),
+                None => ("Ready".to_string(), ""),
+            };
+            ui.heading(title);
             ui.add_space(4.0);
-            ui.label(
-                "The game will start into an unusable session if it launches now. \
-                 Connect your headset and this will continue by itself.",
-            );
+            ui.label(detail);
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.spinner();

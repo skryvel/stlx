@@ -26,11 +26,15 @@ pub struct Options {
     /// Hold the launch until a VR runtime is ready, up to this many seconds.
     /// `None` means no gate — opt-in per game (spec §11.3).
     pub wait_vr: Option<u64>,
+    /// Hold until a joystick-class device is attached. The optional string
+    /// matches part of a device name, so one wheel can be waited on
+    /// specifically rather than any controller.
+    pub wait_input: Option<(u64, Option<String>)>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { redact: true, keep: DEFAULT_KEEP, wait_vr: None }
+        Options { redact: true, keep: DEFAULT_KEEP, wait_vr: None, wait_input: None }
     }
 }
 
@@ -107,6 +111,23 @@ pub fn parse(argv: &[OsString]) -> Result<Parsed, String> {
                     }
                     None => {
                         options.wait_vr = Some(DEFAULT_WAIT_VR_SECS);
+                        i += 1;
+                    }
+                }
+            }
+            "--wait-input" => {
+                // `--wait-input`, `--wait-input 60`, or `--wait-input Logitech`.
+                match argv.get(i + 1).map(|v| v.to_string_lossy().into_owned()) {
+                    Some(next) if next.parse::<u64>().is_ok() => {
+                        options.wait_input = Some((next.parse().unwrap(), None));
+                        i += 2;
+                    }
+                    Some(next) if !next.starts_with("--") && !next.starts_with('/') => {
+                        options.wait_input = Some((DEFAULT_WAIT_VR_SECS, Some(next)));
+                        i += 2;
+                    }
+                    _ => {
+                        options.wait_input = Some((DEFAULT_WAIT_VR_SECS, None));
                         i += 1;
                     }
                 }
@@ -223,7 +244,24 @@ mod tests {
 
     #[test]
     fn no_gate_unless_asked_for() {
-        assert_eq!(parse(&osv(&["stlx", "/bin/game"])).unwrap().options.wait_vr, None);
+        let o = parse(&osv(&["stlx", "/bin/game"])).unwrap().options;
+        assert_eq!(o.wait_vr, None);
+        assert_eq!(o.wait_input, None);
+    }
+
+    #[test]
+    fn wait_input_takes_a_duration_or_a_device_name() {
+        let any = parse(&osv(&["stlx", "--wait-input", "/bin/game"])).unwrap();
+        assert_eq!(any.options.wait_input, Some((DEFAULT_WAIT_VR_SECS, None)));
+        assert_eq!(any.command, osv(&["/bin/game"]));
+
+        let timed = parse(&osv(&["stlx", "--wait-input", "45", "/bin/game"])).unwrap();
+        assert_eq!(timed.options.wait_input, Some((45, None)));
+
+        // Waiting for one specific wheel rather than any controller.
+        let named = parse(&osv(&["stlx", "--wait-input", "Logitech", "/bin/game"])).unwrap();
+        assert_eq!(named.options.wait_input, Some((DEFAULT_WAIT_VR_SECS, Some("Logitech".into()))));
+        assert_eq!(named.command, osv(&["/bin/game"]));
     }
 
     #[test]
