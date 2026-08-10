@@ -133,3 +133,50 @@ fn elide(value: &str) -> String {
     let head: String = value.chars().take(LIMIT).collect();
     format!("{head}… ({} chars, full value in --json)", value.chars().count())
 }
+
+/// Tier-1 prefix contents (spec §11). A live read, not part of a snapshot.
+pub fn render_prefix(d: &crate::engine::prefix_details::PrefixDetails) -> String {
+    let mut o = String::new();
+    let _ = writeln!(o, "{}", d.pfx_path);
+
+    section(&mut o, "WINDOWS");
+    match (&d.windows, &d.windows_build) {
+        (Some(name), Some(build)) => {
+            let _ = writeln!(o, "  {name}  (build {build})");
+        }
+        // An unrecognised build still reports the fact we have.
+        (None, Some(build)) => {
+            let _ = writeln!(o, "  build {build}  (unrecognised version)");
+        }
+        _ => {
+            let _ = writeln!(o, "  unknown");
+        }
+    }
+
+    section(&mut o, ".NET");
+    if d.dotnet.is_empty() {
+        let _ = writeln!(o, "  none installed");
+    }
+    for v in &d.dotnet {
+        let _ = writeln!(o, "  {v}");
+    }
+
+    section(&mut o, &format!("DLL OVERRIDES ({})", d.dll_overrides.len()));
+    for (dll, setting) in &d.dll_overrides {
+        let _ = writeln!(o, "  {dll:<44} {setting}");
+    }
+
+    section(&mut o, &format!("INSTALLED ({})", d.installed.len()));
+    for p in &d.installed {
+        let _ = writeln!(o, "  {p}");
+    }
+
+    if !d.errors.is_empty() {
+        section(&mut o, "UNRESOLVED");
+        for e in &d.errors {
+            let _ = writeln!(o, "  [{}] {}", e.stage, e.message);
+        }
+    }
+
+    o
+}

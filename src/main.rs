@@ -27,6 +27,7 @@ fn main() {
         "inspect" => snap(parsed, true),
         "last" => last(parsed),
         "diff" => diff(parsed),
+        "prefix" => prefix(parsed),
         other => {
             eprintln!("stlx: unknown mode '{other}'");
             usage();
@@ -184,6 +185,36 @@ fn diff(parsed: stlx::cli::Parsed) -> ! {
     std::process::exit(0);
 }
 
+/// Tier 1 (spec §11): what is inside the prefix, read LIVE.
+///
+/// Deliberately not part of any snapshot: `snap` never leaves tier 0, and a
+/// prefix's contents change independently of the launch a snapshot records.
+fn prefix(parsed: stlx::cli::Parsed) -> ! {
+    let Some(appid) = parsed
+        .command
+        .first()
+        .and_then(|a| a.to_string_lossy().parse::<u64>().ok())
+    else {
+        eprintln!("stlx: prefix needs an appid");
+        usage();
+        std::process::exit(2);
+    };
+
+    let Some(snap) = stlx::store::load_latest(&read_roots(), appid) else {
+        eprintln!("stlx: no snapshot for appid {appid}, so the prefix path is unknown");
+        std::process::exit(1);
+    };
+
+    let Some(path) = stlx::engine::prefix_details::path_from_snapshot(&snap) else {
+        eprintln!("stlx: appid {appid} has no wine prefix (native game, or never created)");
+        std::process::exit(1);
+    };
+
+    let d = stlx::engine::prefix_details::inspect(&path);
+    print!("{}", stlx::render::text::render_prefix(&d));
+    std::process::exit(0);
+}
+
 /// Host state root first, then the Flatpak sandbox's — a `snap` running inside
 /// Flatpak Steam writes where an ordinary terminal would never look (spec §8).
 /// Order matters: an earlier root wins an identical timestamp.
@@ -212,6 +243,7 @@ fn usage() {
          stlx snap [--no-redact] [--keep N] %command%     silent: snapshot, then run\n  \
          stlx inspect [--no-redact] %command%            same as the bare form\n  \
          stlx last <appid> [--json|--gui]                show the newest snapshot\n  \
-         stlx diff <appid> [<from> <to>]                 what changed between launches"
+         stlx diff <appid> [<from> <to>]                 what changed between launches\n  \
+         stlx prefix <appid>                             what is inside the wine prefix"
     );
 }

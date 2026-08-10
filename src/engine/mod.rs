@@ -6,7 +6,9 @@ pub mod input;
 pub mod launchopts;
 pub mod logs;
 pub mod prefix;
+pub mod prefix_details;
 pub mod redact;
+pub mod registry;
 pub mod runtime;
 pub mod vulkan;
 
