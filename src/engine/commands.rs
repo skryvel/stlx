@@ -26,15 +26,23 @@ pub fn derive(input: &LaunchInput) -> (Commands, Vec<EngineError>) {
         Some(parts.join(" "))
     };
 
-    // The reconstruction spike (spec §14.2, plan Task 2) has NOT been run: it
-    // would execute inside a real game prefix, which is a side effect on the
-    // user's data. Until it has, this command is unverified — say so in the
-    // snapshot rather than implying it is known to work.
-    if straight_proton.is_some() {
+    // The reconstruction spike ran on 2026-08-09 (see
+    // dev-docs/spikes/2026-08-09-reconstruction.md). Running arbitrary commands
+    // in the reconstructed environment WORKS — proven by a file written from
+    // inside the prefix. What is still untested is re-entering the Steam Linux
+    // Runtime container, because the sandbox the spike ran in blocked
+    // pressure-vessel's nested sandbox.
+    //
+    // So: report the remaining gap precisely, only for chains that actually go
+    // through a container. A direct-Proton chain has nothing left to verify.
+    if straight_proton.is_some()
+        && chain.iter().any(|l| l.role == "slr-entry-point" || l.role == "slr-shim")
+    {
         errors.push(EngineError::new(
             "commands",
-            "straight_proton is unverified: the reconstruction spike has not been run, \
-             so re-entering the container environment is untested",
+            "straight_proton runs the game through the Steam Linux Runtime; re-entering \
+             that container outside Steam is untested, so treat this command as \
+             approximate",
         ));
     }
 
@@ -58,13 +66,16 @@ pub fn derive(input: &LaunchInput) -> (Commands, Vec<EngineError>) {
         }
     });
 
+    // Approximate only where something is genuinely unverified: a containerised
+    // chain. Direct-Proton reconstruction was demonstrated to work.
+    let approximate =
+        chain.iter().any(|l| l.role == "slr-entry-point" || l.role == "slr-shim");
+
     let commands = Commands {
         original: input.command.clone(),
         straight_proton,
         shell_into_prefix,
-        // Unverified rather than known-approximate, but the field means "do
-        // not trust this verbatim" either way.
-        approximate: true,
+        approximate,
     };
 
     (commands, errors)
