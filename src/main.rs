@@ -332,9 +332,17 @@ fn last(parsed: stlx::cli::Parsed) -> ! {
 
     let json = parsed.command.iter().any(|a| a == "--json");
     let gui = parsed.command.iter().any(|a| a == "--gui");
+    let anonymous = parsed.command.iter().any(|a| a == "--anonymous");
 
     match stlx::store::load_latest(&read_roots(), appid) {
         Some(snap) => {
+            // Render-time only. The stored file stays locally truthful; what
+            // changes is the copy on its way to a bug report.
+            let snap = if anonymous {
+                stlx::anon::Scrubber::from_snapshot(&snap).snapshot(&snap)
+            } else {
+                snap
+            };
             if json {
                 println!("{}", serde_json::to_string_pretty(&snap).unwrap_or_default());
             } else if gui {
@@ -554,7 +562,7 @@ fn usage() {
          stlx %command%                                  inspect: show it, then run\n  \
          stlx snap [--no-redact] [--keep N] %command%     silent: snapshot, then run\n  \
          stlx inspect [--no-redact] %command%            same as the bare form\n  \
-         stlx last <appid> [--json|--gui]                show the newest snapshot\n  \
+         stlx last <appid> [--json|--gui] [--anonymous]  show the newest snapshot\n  \
          stlx diff <appid> [<from> <to>]                 what changed between launches\n  \
          stlx prefix <appid>                             what is inside the wine prefix\n  \
          stlx tools                                      which compatibility tools are installed\n\n  \

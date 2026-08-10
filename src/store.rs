@@ -201,7 +201,7 @@ mod tests {
         }
         assert_eq!(count_snapshots(&root, 440), 10);
         // The oldest is the one that went.
-        assert!(load_latest(&[root.clone()], 440).is_some());
+        assert!(load_latest(std::slice::from_ref(&root), 440).is_some());
         assert_eq!(load_latest(&[root], 440).unwrap().recorded_at_unix, 1_010);
     }
 

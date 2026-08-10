@@ -209,3 +209,22 @@ fn the_report_says_what_stlx_changed_and_at_which_scope() {
     // from, so the report must not blur it.
     assert!(report.contains("game"), "{report}");
 }
+
+#[test]
+fn last_can_hide_who_and_where_you_are() {
+    // Render-time only: the same snapshot, read twice, differs only in the
+    // view. Anything else would mean the stored file had been rewritten.
+    let env = [("SteamAppId", "4243")];
+    run_stlx(&["snap", "/bin/true"], &env);
+
+    let plain = stdout(&run_stlx(&["last", "4243"], &env));
+    let anon = stdout(&run_stlx(&["last", "4243", "--anonymous"], &env));
+
+    let home = std::env::var("HOME").unwrap();
+    assert!(plain.contains(&home), "the plain report is the truthful one");
+    assert!(!anon.contains(&home), "still leaks $HOME:\n{anon}");
+    assert!(anon.contains("<home>") || anon.contains("<root>"), "{anon}");
+
+    // And reading it again plainly proves nothing on disk was touched.
+    assert!(stdout(&run_stlx(&["last", "4243"], &env)).contains(&home));
+}

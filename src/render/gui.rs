@@ -54,6 +54,19 @@ pub struct Editing {
     pub steam_choice: Option<crate::engine::compat_tools::CompatTool>,
 }
 
+/// Something the window was asked to do that is not a config edit.
+///
+/// Collected and performed after the frame is drawn rather than inside a
+/// widget closure: both variants need `&mut self` for the notice, and the
+/// closure already holds `self` for the snapshot it is rendering.
+enum Act {
+    Copy(String),
+    /// Hand a path or a URL to the desktop.
+    Open(String),
+    /// Run a reconstructed command. `Review` only — see `perform`.
+    Run(String),
+}
+
 /// What came back out of the window.
 pub struct Decision {
     pub outcome: Outcome,
@@ -95,8 +108,13 @@ pub fn show(
         snap.appid,
         editing.as_ref().map(|e| e.path.clone()).unwrap_or_default(),
     );
+    // Built once, up front. Toggling the view must not mean recomputing rules
+    // mid-frame, and the cost is one clone of a document already in memory.
+    let anon = crate::anon::Scrubber::from_snapshot(&snap).snapshot(&snap);
     let app = Inspector {
         snap,
+        anon,
+        anonymous: false,
         mode,
         editing,
         editor,
@@ -113,6 +131,11 @@ pub fn show(
 
 struct Inspector {
     snap: Snapshot,
+    /// The same snapshot with home, username and library roots replaced.
+    anon: Snapshot,
+    /// Which of the two is on screen. Off by default: the common case is
+    /// reading your own report, where `<home>` is strictly worse.
+    anonymous: bool,
     mode: Mode,
     editing: Option<Editing>,
     editor: crate::render::edit::Editor,
@@ -129,6 +152,7 @@ struct Inspector {
 impl eframe::App for Inspector {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.fit_to_monitor(ui);
+        self.escape(ui);
 
         if self.mode == Mode::Inspect {
             egui::Panel::bottom("actions").show(ui, |ui| {
@@ -157,6 +181,39 @@ impl eframe::App for Inspector {
 }
 
 impl Inspector {
+    /// What is on screen: the truth, or the version safe to paste.
+    fn view(&self) -> &Snapshot {
+        if self.anonymous { &self.anon } else { &self.snap }
+    }
+
+    /// Escape closes the window, and in `inspect` mode that means cancelling.
+    ///
+    /// Two guards, both necessary. **Nothing may have keyboard focus** — Esc
+    /// is what you press to back out of a text field, and it must not kill a
+    /// launch because someone changed their mind about a filter. And **no
+    /// popup may be open**, or dismissing a menu would take the window with
+    /// it.
+    ///
+    /// This is a deliberate exception to "closing the window is not
+    /// cancelling": a keypress with no other meaning on screen is an
+    /// instruction, where a click on the title bar's X is an ambiguity.
+    fn escape(&mut self, ui: &mut egui::Ui) {
+        let pressed = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
+        if !pressed {
+            return;
+        }
+        let busy = ui.ctx().memory(|m| m.focused().is_some())
+            || egui::Popup::is_any_open(ui.ctx());
+        if busy {
+            return;
+        }
+
+        if self.mode == Mode::Inspect {
+            self.decision.set(Outcome::Cancel);
+        }
+        ui.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
     /// Take the screen height that is actually there, once.
     ///
     /// The window is mostly a long list, so height is what it is short of. A
@@ -185,7 +242,7 @@ impl Inspector {
     }
 
     fn body(&mut self, ui: &mut egui::Ui) {
-        self.header(ui);
+        let mut act = self.header(ui);
 
         ui.horizontal(|ui| {
             ui.label("filter");
@@ -210,31 +267,63 @@ impl Inspector {
         self.windows_layer(ui);
         self.settings(ui);
         self.runtime(ui);
-        self.chain(ui);
-        self.prefix(ui);
-        self.storage(ui);
-        self.vulkan(ui);
+        act = self.chain(ui).or(act);
+        act = self.prefix(ui).or(act);
+        act = self.storage(ui).or(act);
+        act = self.vulkan(ui).or(act);
         self.input_devices(ui);
-        self.logs(ui);
-        self.commands(ui);
-        self.environment(ui);
+        act = self.logs(ui).or(act);
+        act = self.commands(ui).or(act);
+        act = self.environment(ui).or(act);
         self.unresolved(ui);
+
+        if let Some(act) = act {
+            if let Act::Copy(text) = &act {
+                ui.ctx().copy_text(text.clone());
+                self.notice = Some((true, "copied".to_string()));
+            }
+            self.perform(act);
+        }
     }
 
-    fn header(&self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.heading(self.snap.game_name.as_deref().unwrap_or("(unknown game)"));
+    fn header(&mut self, ui: &mut egui::Ui) -> Option<Act> {
+        let mut act = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.heading(self.view().game_name.as_deref().unwrap_or("(unknown game)"));
             ui.weak(format!("[{}]", self.snap.appid));
-            if self.snap.is_shortcut {
+            if self.view().is_shortcut {
                 ui.weak("non-Steam shortcut");
             }
+            // Both take an appid, so no name matching and no search page —
+            // and a shortcut has no entry on either, so it gets no link.
+            if !self.view().is_shortcut && self.snap.appid != 0 {
+                if ui.link("ProtonDB").clicked() {
+                    act = Some(Act::Open(format!(
+                        "https://www.protondb.com/app/{}",
+                        self.snap.appid
+                    )));
+                }
+                if ui.link("PCGamingWiki").clicked() {
+                    // The appid endpoint redirects to the right page; the
+                    // alternative is guessing a title slug.
+                    act = Some(Act::Open(format!(
+                        "https://www.pcgamingwiki.com/api/appid.php?appid={}",
+                        self.snap.appid
+                    )));
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.checkbox(&mut self.anonymous, "anonymous")
+                    .on_hover_text("replace your home, username and library paths, for pasting");
+            });
         });
-        if self.snap.argv_lossy {
+        if self.view().argv_lossy {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
                 "command contained non-UTF-8 bytes; shown lossily",
             );
         }
+        act
     }
 
     /// What stlx is doing to this launch, and the way to undo it.
@@ -462,6 +551,22 @@ impl Inspector {
         self.save();
     }
 
+    fn perform(&mut self, act: Act) {
+        match act {
+            Act::Copy(_) => {}
+            Act::Open(target) => self.notice = Some(open_externally(&target)),
+            // Deliberately not offered while a game is waiting: `%command%` is
+            // already about to start this title, and a second copy launched
+            // from the window that is holding the first is a footgun with no
+            // upside. In `review` there is nothing waiting.
+            Act::Run(command) => {
+                if self.mode == Mode::Review {
+                    self.notice = Some(run_detached(&command));
+                }
+            }
+        }
+    }
+
     /// stlx's own settings, editable.
     fn settings(&mut self, ui: &mut egui::Ui) {
         // Taken out and put back: the editor needs `&mut Config` while the
@@ -476,7 +581,7 @@ impl Inspector {
     }
 
     fn runtime(&self, ui: &mut egui::Ui) {
-        let rt = &self.snap.runtime;
+        let rt = &self.view().runtime;
         let mut rows = vec![(
             "container".to_string(),
             rt.container.clone().unwrap_or_else(|| "none".to_string()),
@@ -490,7 +595,7 @@ impl Inspector {
                 Some(layer) => layer.to_string(),
                 // Do not let an absence read as a fact: a wrapper in the chain
                 // means this is unknown, not "native".
-                None if self.snap.chain.iter().any(|l| l.role == "wrapper") => {
+                None if self.view().chain.iter().any(|l| l.role == "wrapper") => {
                     "unknown — a wrapper chooses it later".to_string()
                 }
                 None => "none (native binary)".to_string(),
@@ -502,7 +607,7 @@ impl Inspector {
         rows_section(ui, "Runtime", &self.filter, &rows, false);
     }
 
-    fn chain(&self, ui: &mut egui::Ui) {
+    fn chain(&self, ui: &mut egui::Ui) -> Option<Act> {
         // Decide what survives before opening the section, or the heading
         // renders over nothing — which reads as a broken filter.
         let kept: Vec<&crate::snapshot::ChainLink> = self
@@ -512,8 +617,9 @@ impl Inspector {
             .filter(|l| matches(&self.filter, &[&l.role, &l.path, &l.args.join(" ")]))
             .collect();
         if kept.is_empty() {
-            return;
+            return None;
         }
+        let mut act = None;
         section(ui, "Chain", |ui| {
             // A Grid, not horizontal+indent: a horizontal layout leaves the
             // available width unbounded so long paths never wrap, and an
@@ -531,7 +637,9 @@ impl Inspector {
                         line.push(' ');
                         line.push_str(&link.args.join(" "));
                     }
-                    mono_wrapped(ui, &line);
+                    if let Some(a) = value_menu(ui, "chain", &link.role, &line) {
+                        act = Some(a);
+                    }
                     ui.end_row();
 
                     if let Some(v) = &link.version {
@@ -542,10 +650,11 @@ impl Inspector {
                 }
             });
         });
+        act
     }
 
-    fn prefix(&self, ui: &mut egui::Ui) {
-        let rows = match &self.snap.prefix {
+    fn prefix(&self, ui: &mut egui::Ui) -> Option<Act> {
+        let rows = match &self.view().prefix {
             Some(p) if p.exists => {
                 let mut r = vec![("pfx".to_string(), p.pfx_path.clone())];
                 if let Some(v) = &p.wine_version {
@@ -559,10 +668,10 @@ impl Inspector {
             ],
             None => vec![("prefix".to_string(), "none".to_string())],
         };
-        rows_section(ui, "Prefix", &self.filter, &rows, true);
+        rows_section(ui, "Prefix", &self.filter, &rows, true)
     }
 
-    fn storage(&self, ui: &mut egui::Ui) {
+    fn storage(&self, ui: &mut egui::Ui) -> Option<Act> {
         let kept: Vec<&crate::snapshot::Filesystem> = self
             .snap
             .filesystems
@@ -575,13 +684,17 @@ impl Inspector {
             })
             .collect();
         if kept.is_empty() {
-            return;
+            return None;
         }
+        let mut act = None;
         section(ui, "Storage", |ui| {
             grid(ui, "storage", 2, |ui| {
                 for fs in kept {
                     label_cell(ui, &fs.what);
-                    mono_wrapped(ui, &format!("{} on {}", fs.fstype, fs.mount_point));
+                    let line = format!("{} on {}", fs.fstype, fs.mount_point);
+                    if let Some(a) = value_menu(ui, "storage", &fs.what, &line) {
+                        act = Some(a);
+                    }
                     ui.end_row();
                     // The concern is the reason the section exists, so it is
                     // not hidden behind a hover or an expander.
@@ -598,18 +711,19 @@ impl Inspector {
                 }
             });
         });
+        act
     }
 
-    fn vulkan(&self, ui: &mut egui::Ui) {
-        let mut rows = vec![match (&self.snap.vulkan.selected, &self.snap.vulkan.selected_via) {
+    fn vulkan(&self, ui: &mut egui::Ui) -> Option<Act> {
+        let mut rows = vec![match (&self.view().vulkan.selected, &self.view().vulkan.selected_via) {
             (Some(sel), Some(via)) => ("selected".to_string(), format!("{sel}  (via {via})")),
             (Some(sel), None) => ("selected".to_string(), sel.clone()),
             (None, _) => ("selected".to_string(), "nothing (system default)".to_string()),
         }];
-        for icd in &self.snap.vulkan.available_icds {
+        for icd in &self.view().vulkan.available_icds {
             rows.push(("available".to_string(), icd.clone()));
         }
-        rows_section(ui, "Vulkan", &self.filter, &rows, true);
+        rows_section(ui, "Vulkan", &self.filter, &rows, true)
     }
 
     fn input_devices(&self, ui: &mut egui::Ui) {
@@ -622,7 +736,7 @@ impl Inspector {
         rows_section(ui, "Input devices", &self.filter, &rows, false);
     }
 
-    fn logs(&self, ui: &mut egui::Ui) {
+    fn logs(&self, ui: &mut egui::Ui) -> Option<Act> {
         let kept: Vec<&crate::snapshot::LogTarget> = self
             .snap
             .logs
@@ -630,8 +744,9 @@ impl Inspector {
             .filter(|l| matches(&self.filter, &[&l.what, &l.path]))
             .collect();
         if kept.is_empty() {
-            return;
+            return None;
         }
+        let mut act = None;
         section(ui, "Logs", |ui| {
             for log in kept {
                 ui.horizontal(|ui| {
@@ -640,55 +755,70 @@ impl Inspector {
                     } else {
                         ("off", ui.visuals().weak_text_color())
                     };
-                    ui.add_sized([32.0, 18.0], egui::Label::new(egui::RichText::new(text).color(colour)));
+                    ui.add_sized(
+                        [32.0, 18.0],
+                        egui::Label::new(egui::RichText::new(text).color(colour)),
+                    );
                     ui.add_sized([70.0, 18.0], egui::Label::new(&log.what));
-                    ui.monospace(&log.path);
+                    if let Some(a) = value_menu(ui, "logs", &log.what, &log.path) {
+                        act = Some(a);
+                    }
                 });
             }
         });
+        act
     }
 
-    fn commands(&self, ui: &mut egui::Ui) {
+    fn commands(&self, ui: &mut egui::Ui) -> Option<Act> {
         let mut rows: Vec<(String, String)> =
-            vec![("original".to_string(), self.snap.commands.original.join(" "))];
+            vec![("original".to_string(), self.view().commands.original.join(" "))];
 
-        if let Some(sp) = &self.snap.commands.straight_proton {
-            let label = if self.snap.commands.approximate {
+        if let Some(sp) = &self.view().commands.straight_proton {
+            let label = if self.view().commands.approximate {
                 "outside steam (approximate)"
             } else {
                 "outside steam"
             };
             rows.push((label.to_string(), sp.clone()));
         }
-        if let Some(sh) = &self.snap.commands.shell_into_prefix {
+        if let Some(sh) = &self.view().commands.shell_into_prefix {
             rows.push(("into the prefix".to_string(), sh.clone()));
         }
 
         let kept: Vec<&(String, String)> =
             rows.iter().filter(|(l, v)| matches(&self.filter, &[l, v])).collect();
         if kept.is_empty() {
-            return;
+            return None;
         }
 
+        // Running a command is offered only when nothing is waiting. In
+        // `inspect` this window is holding a launch of the very same game, and
+        // starting a second copy from it has no upside.
+        let runnable = self.mode == Mode::Review;
+        let mut act = None;
         section(ui, "Commands", |ui| {
             for (label, value) in kept {
-                copyable(ui, label, value);
+                if let Some(a) = copyable(ui, label, value, runnable) {
+                    act = Some(a);
+                }
             }
         });
+        act
     }
 
-    fn environment(&mut self, ui: &mut egui::Ui) {
+    fn environment(&mut self, ui: &mut egui::Ui) -> Option<Act> {
         let needle_empty = self.filter.is_empty();
         let any = needle_empty
-            || self.snap.env.iter().any(|v| matches(&self.filter, &[&v.key, &v.value]));
+            || self.view().env.iter().any(|v| matches(&self.filter, &[&v.key, &v.value]));
         if !any {
-            return;
+            return None;
         }
-        let total = self.snap.env.len();
+        let total = self.view().env.len();
         let editable = self.editing.is_some();
         // Applied after the closure: the grid borrows `self.snap`, and taking
         // config while iterating it would be borrowing it twice.
         let mut promote: Option<(String, String)> = None;
+        let mut act: Option<Act> = None;
 
         egui::CollapsingHeader::new(format!("Environment ({total})"))
             .default_open(true)
@@ -733,7 +863,11 @@ impl Inspector {
                                     if v.redacted {
                                         ui.weak("REDACTED");
                                     } else {
-                                        mono_wrapped(ui, &v.value);
+                                        if let Some(a) =
+                                            value_menu(ui, "env", &v.key, &v.value)
+                                        {
+                                            act = Some(a);
+                                        }
                                     }
                                     // Promote-from-snapshot (spec §3): editing
                                     // the value in front of you, rather than
@@ -777,6 +911,7 @@ impl Inspector {
             }
             self.save();
         }
+        act
     }
 
     fn unresolved(&self, ui: &mut egui::Ui) {
@@ -800,6 +935,80 @@ impl Inspector {
     }
 }
 
+/// A value you can click for the things you would otherwise reach for a
+/// terminal to do.
+///
+/// **Left click, not right.** A context menu on a read-only report is
+/// undiscoverable — nobody right-clicks a label to find out whether anything
+/// happens. `Popup::menu` also distinguishes a click from a drag for free,
+/// which matters because these lines are long and selecting one is a drag.
+fn value_menu(ui: &mut egui::Ui, salt: &str, label: &str, value: &str) -> Option<Act> {
+    let response = ui.add(
+        egui::Label::new(egui::RichText::new(value).monospace())
+            .wrap()
+            .sense(egui::Sense::click()),
+    );
+
+    let mut act = None;
+    egui::Popup::menu(&response).id(egui::Id::new(("value-menu", salt, label))).show(|ui| {
+        if ui.button("copy value").clicked() {
+            act = Some(Act::Copy(value.to_string()));
+        }
+        // The whole line, because a value alone loses which field it was, and
+        // a pasted "/mnt/…/pfx" tells a bug report nothing about what it is.
+        if ui.button("copy line").clicked() {
+            act = Some(Act::Copy(format!("{label}  {value}")));
+        }
+        if let Some(dir) = folder_of(value)
+            && ui.button(format!("open {dir}")).clicked()
+        {
+            act = Some(Act::Open(dir));
+        }
+    });
+    act
+}
+
+/// The directory this value refers to, if it plainly refers to one.
+///
+/// Conservative on purpose. Only absolute paths, only the first entry of a
+/// colon-separated list (`LD_LIBRARY_PATH` is forty of them), and the value
+/// must actually exist — offering to open a directory that is not there is
+/// worse than offering nothing.
+fn folder_of(value: &str) -> Option<String> {
+    let first = value.split(':').next()?.trim();
+    if !first.starts_with('/') {
+        return None;
+    }
+    let path = std::path::Path::new(first);
+    let dir = if path.is_dir() { path } else { path.parent()? };
+    dir.is_dir().then(|| dir.to_string_lossy().into_owned())
+}
+
+/// Hand a path or URL to the desktop, and never wait for it.
+///
+/// `spawn`, not `status`: this can be called from a launch path, and a
+/// browser taking four seconds to start must not be four seconds of a game
+/// not starting. Under Flatpak `xdg-open` goes through the portal, which is
+/// the behaviour we want anyway.
+fn open_externally(target: &str) -> (bool, String) {
+    match std::process::Command::new("xdg-open").arg(target).spawn() {
+        Ok(_) => (true, format!("opened {target}")),
+        Err(e) => (false, format!("could not open {target}: {e}")),
+    }
+}
+
+/// Run a reconstructed command through a shell, detached.
+///
+/// A shell because the reconstructed strings are shell syntax — they contain
+/// `VAR=value` prefixes and quoting that only a shell resolves. That is also
+/// why this is offered on the tool's own output and nowhere else.
+fn run_detached(command: &str) -> (bool, String) {
+    match std::process::Command::new("sh").arg("-c").arg(command).spawn() {
+        Ok(child) => (true, format!("started (pid {})", child.id())),
+        Err(e) => (false, format!("could not start: {e}")),
+    }
+}
+
 pub(crate) fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
     egui::CollapsingHeader::new(title).default_open(true).show(ui, body);
 }
@@ -809,20 +1018,31 @@ pub(crate) fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egu
 ///
 /// Rendering an empty section is worse than useless: a filter matching nothing
 /// left every heading on screen, which read as "the filter did not work".
-fn rows_section(ui: &mut egui::Ui, title: &str, filter: &str, rows: &[(String, String)], mono: bool) {
+fn rows_section(
+    ui: &mut egui::Ui,
+    title: &str,
+    filter: &str,
+    rows: &[(String, String)],
+    mono: bool,
+) -> Option<Act> {
     let kept: Vec<&(String, String)> = rows
         .iter()
         .filter(|(l, v)| matches(filter, &[l, v]))
         .collect();
     if kept.is_empty() {
-        return;
+        return None;
     }
+    let mut act = None;
     section(ui, title, |ui| {
         grid(ui, title, 2, |ui| {
             for (label, value) in kept {
                 label_cell(ui, label);
                 if mono {
-                    mono_wrapped(ui, value);
+                    // The monospace sections are the ones holding paths, so
+                    // they are the ones where "open this" is worth offering.
+                    if let Some(a) = value_menu(ui, title, label, value) {
+                        act = Some(a);
+                    }
                 } else {
                     ui.add(egui::Label::new(value).wrap());
                 }
@@ -830,6 +1050,7 @@ fn rows_section(ui: &mut egui::Ui, title: &str, filter: &str, rows: &[(String, S
             }
         });
     });
+    act
 }
 
 /// Does any of `hay` match the filter? An empty filter matches everything, so
@@ -900,16 +1121,21 @@ fn indented(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
 /// ownership-based, so in `inspect` mode this process exits into the game and
 /// the copied text can evaporate unless a clipboard manager took it. The
 /// snapshot on disk is always the durable route.
-fn copyable(ui: &mut egui::Ui, label: &str, value: &str) {
+fn copyable(ui: &mut egui::Ui, label: &str, value: &str, runnable: bool) -> Option<Act> {
+    let mut act = None;
     ui.horizontal(|ui| {
         ui.add_sized([150.0, 18.0], egui::Label::new(egui::RichText::new(label).weak()));
         if ui.button("copy").clicked() {
             ui.ctx().copy_text(value.to_string());
         }
+        if runnable && ui.button("run").clicked() {
+            act = Some(Act::Run(value.to_string()));
+        }
     });
     indented(ui, |ui| {
         mono_wrapped(ui, value);
     });
+    act
 }
 
 // ------------------------------------------------------------ precondition gate
