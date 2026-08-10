@@ -113,6 +113,7 @@ impl Inspector {
         self.chain(ui);
         self.prefix(ui);
         self.vulkan(ui);
+        self.input_devices(ui);
         self.logs(ui);
         self.commands(ui);
         self.environment(ui);
@@ -136,33 +137,30 @@ impl Inspector {
     }
 
     fn runtime(&self, ui: &mut egui::Ui) {
-        section(ui, "Runtime", |ui| {
-            let rt = &self.snap.runtime;
-            field(ui, "container", rt.container.as_deref().unwrap_or("none"));
-            if let Some(shim) = &rt.container_shim {
-                field(ui, "shim", shim);
-            }
+        let rt = &self.snap.runtime;
+        let mut rows = vec![(
+            "container".to_string(),
+            rt.container.clone().unwrap_or_else(|| "none".to_string()),
+        )];
+        if let Some(shim) = &rt.container_shim {
+            rows.push(("shim".to_string(), shim.clone()));
+        }
+        rows.push((
+            "windows layer".to_string(),
             match rt.windows_layer.as_deref() {
-                Some(layer) => field(ui, "windows layer", layer),
-                None => {
-                    // Do not let an absence read as a fact: a wrapper in the
-                    // chain means this is unknown, not "native".
-                    let wrapped = self.snap.chain.iter().any(|l| l.role == "wrapper");
-                    field(
-                        ui,
-                        "windows layer",
-                        if wrapped {
-                            "unknown — a wrapper chooses it later"
-                        } else {
-                            "none (native binary)"
-                        },
-                    );
+                Some(layer) => layer.to_string(),
+                // Do not let an absence read as a fact: a wrapper in the chain
+                // means this is unknown, not "native".
+                None if self.snap.chain.iter().any(|l| l.role == "wrapper") => {
+                    "unknown — a wrapper chooses it later".to_string()
                 }
-            }
-            if rt.flatpak {
-                field(ui, "flatpak", "yes");
-            }
-        });
+                None => "none (native binary)".to_string(),
+            },
+        ));
+        if rt.flatpak {
+            rows.push(("flatpak".to_string(), "yes".to_string()));
+        }
+        rows_section(ui, "Runtime", &self.filter, &rows, false);
     }
 
     fn chain(&self, ui: &mut egui::Ui) {
@@ -205,43 +203,43 @@ impl Inspector {
     }
 
     fn prefix(&self, ui: &mut egui::Ui) {
-        section(ui, "Prefix", |ui| match &self.snap.prefix {
+        let rows = match &self.snap.prefix {
             Some(p) if p.exists => {
-                field_mono(ui, "pfx", &p.pfx_path);
+                let mut r = vec![("pfx".to_string(), p.pfx_path.clone())];
                 if let Some(v) = &p.wine_version {
-                    field(ui, "wine version", v);
+                    r.push(("wine version".to_string(), v.clone()));
                 }
+                r
             }
-            Some(p) => {
-                field_mono(ui, "compatdata", &p.compat_data_path);
-                ui.weak("no pfx inside — this launch has no wine prefix");
-            }
-            None => {
-                ui.weak("none");
-            }
-        });
+            Some(p) => vec![
+                ("compatdata".to_string(), p.compat_data_path.clone()),
+                ("note".to_string(), "no pfx inside — this launch has no wine prefix".to_string()),
+            ],
+            None => vec![("prefix".to_string(), "none".to_string())],
+        };
+        rows_section(ui, "Prefix", &self.filter, &rows, true);
     }
 
     fn vulkan(&self, ui: &mut egui::Ui) {
-        section(ui, "Vulkan", |ui| {
-            match (&self.snap.vulkan.selected, &self.snap.vulkan.selected_via) {
-                (Some(sel), via) => {
-                    field_mono(ui, "selected", sel);
-                    if let Some(v) = via {
-                        field(ui, "via", v);
-                    }
-                }
-                (None, _) => field(ui, "selected", "nothing (system default)"),
-            }
-            for icd in &self.snap.vulkan.available_icds {
-                if !matches(&self.filter, &[icd]) {
-                    continue;
-                }
-                indented(ui, |ui| {
-                    ui.monospace(icd);
-                });
-            }
-        });
+        let mut rows = vec![match (&self.snap.vulkan.selected, &self.snap.vulkan.selected_via) {
+            (Some(sel), Some(via)) => ("selected".to_string(), format!("{sel}  (via {via})")),
+            (Some(sel), None) => ("selected".to_string(), sel.clone()),
+            (None, _) => ("selected".to_string(), "nothing (system default)".to_string()),
+        }];
+        for icd in &self.snap.vulkan.available_icds {
+            rows.push(("available".to_string(), icd.clone()));
+        }
+        rows_section(ui, "Vulkan", &self.filter, &rows, true);
+    }
+
+    fn input_devices(&self, ui: &mut egui::Ui) {
+        let rows: Vec<(String, String)> = self
+            .snap
+            .input_devices
+            .iter()
+            .map(|d| (d.kind.clone(), d.name.clone()))
+            .collect();
+        rows_section(ui, "Input devices", &self.filter, &rows, false);
     }
 
     fn logs(&self, ui: &mut egui::Ui) {
@@ -265,24 +263,41 @@ impl Inspector {
     }
 
     fn commands(&self, ui: &mut egui::Ui) {
-        section(ui, "Commands", |ui| {
-            copyable(ui, "original", &self.snap.commands.original.join(" "));
+        let mut rows: Vec<(String, String)> =
+            vec![("original".to_string(), self.snap.commands.original.join(" "))];
 
-            if let Some(sp) = &self.snap.commands.straight_proton {
-                let label = if self.snap.commands.approximate {
-                    "outside steam (unverified)"
-                } else {
-                    "outside steam"
-                };
-                copyable(ui, label, sp);
-            }
-            if let Some(sh) = &self.snap.commands.shell_into_prefix {
-                copyable(ui, "into the prefix", sh);
+        if let Some(sp) = &self.snap.commands.straight_proton {
+            let label = if self.snap.commands.approximate {
+                "outside steam (approximate)"
+            } else {
+                "outside steam"
+            };
+            rows.push((label.to_string(), sp.clone()));
+        }
+        if let Some(sh) = &self.snap.commands.shell_into_prefix {
+            rows.push(("into the prefix".to_string(), sh.clone()));
+        }
+
+        let kept: Vec<&(String, String)> =
+            rows.iter().filter(|(l, v)| matches(&self.filter, &[l, v])).collect();
+        if kept.is_empty() {
+            return;
+        }
+
+        section(ui, "Commands", |ui| {
+            for (label, value) in kept {
+                copyable(ui, label, value);
             }
         });
     }
 
     fn environment(&mut self, ui: &mut egui::Ui) {
+        let needle_empty = self.filter.is_empty();
+        let any = needle_empty
+            || self.snap.env.iter().any(|v| matches(&self.filter, &[&v.key, &v.value]));
+        if !any {
+            return;
+        }
         let total = self.snap.env.len();
         egui::CollapsingHeader::new(format!("Environment ({total})"))
             .default_open(true)
@@ -332,11 +347,17 @@ impl Inspector {
     }
 
     fn unresolved(&self, ui: &mut egui::Ui) {
-        if self.snap.errors.is_empty() {
+        let kept: Vec<&crate::snapshot::EngineError> = self
+            .snap
+            .errors
+            .iter()
+            .filter(|e| matches(&self.filter, &[&e.stage, &e.message]))
+            .collect();
+        if kept.is_empty() {
             return;
         }
         section(ui, "Unresolved", |ui| {
-            for e in &self.snap.errors {
+            for e in kept {
                 ui.horizontal_wrapped(|ui| {
                     ui.add_sized([90.0, 18.0], egui::Label::new(egui::RichText::new(&e.stage).weak()));
                     ui.label(&e.message);
@@ -348,6 +369,30 @@ impl Inspector {
 
 fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
     egui::CollapsingHeader::new(title).default_open(true).show(ui, body);
+}
+
+/// A section of label/value rows that disappears entirely when the filter
+/// excludes all of them.
+///
+/// Rendering an empty section is worse than useless: a filter matching nothing
+/// left every heading on screen, which read as "the filter did not work".
+fn rows_section(ui: &mut egui::Ui, title: &str, filter: &str, rows: &[(String, String)], mono: bool) {
+    let kept: Vec<&(String, String)> = rows
+        .iter()
+        .filter(|(l, v)| matches(filter, &[l, v]))
+        .collect();
+    if kept.is_empty() {
+        return;
+    }
+    section(ui, title, |ui| {
+        for (label, value) in kept {
+            if mono {
+                field_mono(ui, label, value);
+            } else {
+                field(ui, label, value);
+            }
+        }
+    });
 }
 
 /// Does any of `hay` match the filter? An empty filter matches everything, so
@@ -533,5 +578,30 @@ impl eframe::App for Gate {
 
         // Nothing here is event-driven, so ask for the next frame explicitly.
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::matches;
+
+    #[test]
+    fn an_empty_filter_matches_everything() {
+        assert!(matches("", &["anything"]));
+        assert!(matches("", &[]));
+    }
+
+    #[test]
+    fn matching_is_case_insensitive_and_partial() {
+        assert!(matches("dxv", &["DXVK_HUD"]));
+        assert!(matches("PROTON", &["/path/to/proton"]));
+    }
+
+    #[test]
+    fn nonsense_matches_nothing() {
+        // The regression: a filter matching nothing left every section
+        // heading on screen, which read as "the filter is broken".
+        assert!(!matches("d.vjxasdlfk1", &["/usr/share/vulkan/icd.d/radeon_icd.json"]));
+        assert!(!matches("zzz", &["container", "SteamLinuxRuntime_4"]));
     }
 }
