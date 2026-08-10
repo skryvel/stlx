@@ -88,6 +88,23 @@ impl LaunchInput {
         Ok(input)
     }
 
+    /// A copy carrying only what a poller needs: env plus roots.
+    ///
+    /// The gate re-checks the filesystem twice a second while the launch is
+    /// held, and it must not borrow the original across the UI loop.
+    pub fn clone_for_polling(&self) -> Self {
+        LaunchInput {
+            command_os: Vec::new(),
+            command: Vec::new(),
+            command_lossy: false,
+            env: self.env.clone(),
+            redact: self.redact,
+            steam_root: self.steam_root.clone(),
+            state_root: self.state_root.clone(),
+            fs_root: self.fs_root.clone(),
+        }
+    }
+
     /// Reroot an ABSOLUTE path under `fs_root`.
     ///
     /// Never call this on a path derived from `steam_root` or `state_root` —

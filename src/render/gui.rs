@@ -374,3 +374,111 @@ fn copyable(ui: &mut egui::Ui, label: &str, value: &str) {
         mono_wrapped(ui, value);
     });
 }
+
+// ------------------------------------------------------------ precondition gate
+
+/// How a wait ended.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WaitOutcome {
+    /// The condition became true.
+    Ready,
+    /// The deadline passed. Spec §11.3: bounded, and expiry launches.
+    TimedOut,
+    /// The user chose not to wait.
+    ContinueAnyway,
+    Cancel,
+}
+
+/// Hold the launch until an OpenXR runtime appears, or the deadline passes.
+///
+/// Spec §11.3's constraints are all structural here: bounded by `deadline`,
+/// visible because it IS a window, skippable from the first frame, opt-in
+/// because the caller only reaches this behind a flag — and fail-open because
+/// a window that cannot open returns an error, and the caller launches.
+pub fn wait_for_vr(
+    input: &crate::engine::input::LaunchInput,
+    deadline: std::time::Duration,
+) -> Result<WaitOutcome, eframe::Error> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([440.0, 170.0])
+            .with_resizable(false)
+            .with_title("Waiting for VR — stlx"),
+        ..Default::default()
+    };
+
+    let outcome = std::rc::Rc::new(std::cell::Cell::new(WaitOutcome::TimedOut));
+    let app = VrGate {
+        env_snapshot: input.clone_for_polling(),
+        deadline,
+        started: std::time::Instant::now(),
+        last_poll: None,
+        status: None,
+        outcome: std::rc::Rc::clone(&outcome),
+    };
+
+    eframe::run_native("stlx-vr-gate", options, Box::new(move |_cc| Ok(Box::new(app))))?;
+    Ok(outcome.get())
+}
+
+struct VrGate {
+    env_snapshot: crate::engine::input::LaunchInput,
+    deadline: std::time::Duration,
+    started: std::time::Instant,
+    last_poll: Option<std::time::Instant>,
+    status: Option<crate::engine::gate::VrStatus>,
+    outcome: std::rc::Rc<std::cell::Cell<WaitOutcome>>,
+}
+
+impl eframe::App for VrGate {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Poll twice a second; a filesystem stat is cheap but not free, and
+        // this runs while someone is waiting to play.
+        let now = std::time::Instant::now();
+        if self.last_poll.is_none_or(|t| now.duration_since(t).as_millis() >= 500) {
+            self.status = Some(crate::engine::gate::openxr_status(&self.env_snapshot));
+            self.last_poll = Some(now);
+        }
+
+        if self.status.as_ref().is_some_and(|s| s.is_ready()) {
+            self.outcome.set(WaitOutcome::Ready);
+            ui.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+
+        let elapsed = now.duration_since(self.started);
+        if elapsed >= self.deadline {
+            self.outcome.set(WaitOutcome::TimedOut);
+            ui.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        let remaining = self.deadline.saturating_sub(elapsed).as_secs();
+
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.add_space(8.0);
+            ui.heading("No VR runtime yet");
+            ui.add_space(4.0);
+            ui.label(
+                "The game will start into an unusable session if it launches now. \
+                 Connect your headset and this will continue by itself.",
+            );
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(format!("continuing anyway in {remaining}s"));
+            });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.button("  Continue anyway  ").clicked() {
+                    self.outcome.set(WaitOutcome::ContinueAnyway);
+                    ui.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                if ui.button("  Cancel  ").clicked() {
+                    self.outcome.set(WaitOutcome::Cancel);
+                    ui.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+        });
+
+        // Nothing here is event-driven, so ask for the next frame explicitly.
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+    }
+}

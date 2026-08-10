@@ -12,17 +12,25 @@ use std::ffi::{OsStr, OsString};
 
 pub const DEFAULT_KEEP: usize = 10;
 
+/// Long enough to pick up a headset and put it on; short enough that a
+/// forgotten gate is an annoyance rather than a broken game (spec §11.3
+/// requires a bound).
+pub const DEFAULT_WAIT_VR_SECS: u64 = 120;
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Options {
     /// Redact secrets at capture. Cleared by `--no-redact`.
     pub redact: bool,
     /// Snapshots retained per appid.
     pub keep: usize,
+    /// Hold the launch until a VR runtime is ready, up to this many seconds.
+    /// `None` means no gate — opt-in per game (spec §11.3).
+    pub wait_vr: Option<u64>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { redact: true, keep: DEFAULT_KEEP }
+        Options { redact: true, keep: DEFAULT_KEEP, wait_vr: None }
     }
 }
 
@@ -90,6 +98,19 @@ pub fn parse(argv: &[OsString]) -> Result<Parsed, String> {
                     i += 1;
                 }
             },
+            "--wait-vr" => {
+                // Optional seconds: `--wait-vr` or `--wait-vr 180`.
+                match argv.get(i + 1).and_then(|v| v.to_string_lossy().parse::<u64>().ok()) {
+                    Some(secs) => {
+                        options.wait_vr = Some(secs);
+                        i += 2;
+                    }
+                    None => {
+                        options.wait_vr = Some(DEFAULT_WAIT_VR_SECS);
+                        i += 1;
+                    }
+                }
+            }
             other => {
                 warnings.push(format!("unrecognised flag {other}, ignored"));
                 i += 1;
@@ -187,6 +208,22 @@ mod tests {
         // game's launch permanently (spec §9).
         let err = parse(&osv(&["stlx", "isnpect", "/bin/echo"])).unwrap_err();
         assert!(err.contains("isnpect"), "{err}");
+    }
+
+    #[test]
+    fn wait_vr_takes_an_optional_duration() {
+        let bare = parse(&osv(&["stlx", "--wait-vr", "/bin/game"])).unwrap();
+        assert_eq!(bare.options.wait_vr, Some(DEFAULT_WAIT_VR_SECS));
+        assert_eq!(bare.command, osv(&["/bin/game"]));
+
+        let timed = parse(&osv(&["stlx", "--wait-vr", "30", "/bin/game"])).unwrap();
+        assert_eq!(timed.options.wait_vr, Some(30));
+        assert_eq!(timed.command, osv(&["/bin/game"]));
+    }
+
+    #[test]
+    fn no_gate_unless_asked_for() {
+        assert_eq!(parse(&osv(&["stlx", "/bin/game"])).unwrap().options.wait_vr, None);
     }
 
     #[test]

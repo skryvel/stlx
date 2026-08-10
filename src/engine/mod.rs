@@ -1,6 +1,7 @@
 pub mod chain;
 pub mod commands;
 pub mod env;
+pub mod gate;
 pub mod identity;
 pub mod input;
 pub mod launchopts;
