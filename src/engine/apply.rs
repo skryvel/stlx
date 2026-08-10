@@ -10,9 +10,9 @@
 //! bad wrapper makes the command fail the way any bad command does, and that
 //! failure belongs to the wrapper, not to stlx refusing to start.
 
-use crate::config::ResolvedSettings;
+use crate::config::{Origin, ResolvedSettings};
 use crate::engine::input::LaunchInput;
-use crate::snapshot::EngineError;
+use crate::snapshot::{Change, EngineError};
 use std::ffi::OsString;
 
 /// What config changed, so the snapshot can record it rather than presenting
@@ -20,21 +20,36 @@ use std::ffi::OsString;
 #[derive(Debug, Default)]
 pub struct Applied {
     /// Variables set by config, with the scope that set them.
+    ///
+    /// The caller must put these on the process it execs. Writing them into
+    /// `input.env` only makes the *report* say they were applied — the game
+    /// inherits this process's real environment, which nothing here touches.
     pub env_from_config: Vec<(String, String, &'static str)>,
     pub wrappers: Vec<String>,
+    /// The same story in the form the report tells it, gates included.
+    pub changes: Vec<Change>,
     pub errors: Vec<EngineError>,
+}
+
+fn scope(origin: Origin) -> &'static str {
+    match origin {
+        Origin::Default => "config-default",
+        Origin::Game => "config-game",
+    }
 }
 
 pub fn apply(input: &mut LaunchInput, settings: &ResolvedSettings) -> Applied {
     let mut applied = Applied::default();
 
     for (key, resolved) in &settings.env {
-        let origin = match resolved.origin {
-            crate::config::Origin::Default => "config-default",
-            crate::config::Origin::Game => "config-game",
-        };
+        let origin = scope(resolved.origin);
         input.env.insert(key.clone(), resolved.value.clone());
         applied.env_from_config.push((key.clone(), resolved.value.clone(), origin));
+        applied.changes.push(Change {
+            what: "env".to_string(),
+            detail: format!("{key}={}", resolved.value),
+            scope: origin.to_string(),
+        });
     }
 
     if let Some(wrappers) = &settings.wrappers {
@@ -53,11 +68,51 @@ pub fn apply(input: &mut LaunchInput, settings: &ResolvedSettings) -> Applied {
 
         if !prefixed.is_empty() {
             applied.wrappers = wrappers.value.clone();
+            applied.changes.push(Change {
+                what: "wrapper".to_string(),
+                detail: format!("run inside {}", wrappers.value.join(" ")),
+                scope: scope(wrappers.origin).to_string(),
+            });
             prefixed.extend(input.command_os.iter().cloned());
             input.command_os = prefixed;
             input.command =
                 input.command_os.iter().map(|a| a.to_string_lossy().into_owned()).collect();
         }
+    }
+
+    // Gates are acted on by the caller, not here, but they are still something
+    // config did to the launch — and holding a game for two minutes is the
+    // most conspicuous thing this tool can do. It belongs in the same list.
+    let mut gated = false;
+    if let Some(r) = &settings.wait_for_vr
+        && r.value
+    {
+        gated = true;
+        applied.changes.push(Change {
+            what: "gate".to_string(),
+            detail: "wait for a VR runtime before starting".to_string(),
+            scope: scope(r.origin).to_string(),
+        });
+    }
+    if let Some(r) = &settings.wait_for_input {
+        gated = true;
+        applied.changes.push(Change {
+            what: "gate".to_string(),
+            detail: match r.value.as_str() {
+                "" => "wait for any controller before starting".to_string(),
+                name => format!("wait for a controller matching \"{name}\""),
+            },
+            scope: scope(r.origin).to_string(),
+        });
+    }
+    if let Some(r) = &settings.gate_timeout_secs
+        && gated
+    {
+        applied.changes.push(Change {
+            what: "gate".to_string(),
+            detail: format!("give up waiting after {}s and launch anyway", r.value),
+            scope: scope(r.origin).to_string(),
+        });
     }
 
     applied
@@ -110,6 +165,36 @@ mod tests {
 
         assert_eq!(i.command_os, before, "the command must be untouched");
         assert!(!applied.errors.is_empty());
+    }
+
+    #[test]
+    fn gates_are_listed_as_changes_even_though_this_does_not_act_on_them() {
+        // Holding a game for two minutes is the most conspicuous thing stlx
+        // can do to a launch, so it must appear in the same list as the rest.
+        let mut cfg = Config::new();
+        cfg.defaults.gate_timeout_secs = Some(90);
+        cfg.games.insert(
+            "1145360".into(),
+            Settings { wait_for_vr: Some(true), ..Default::default() },
+        );
+        let mut i = input();
+        let applied = apply(&mut i, &cfg.resolve(1145360));
+
+        let gates: Vec<&Change> =
+            applied.changes.iter().filter(|c| c.what == "gate").collect();
+        assert_eq!(gates.len(), 2, "the wait and its deadline: {:?}", applied.changes);
+        assert_eq!(gates[0].scope, "config-game");
+        assert_eq!(gates[1].scope, "config-default");
+    }
+
+    #[test]
+    fn a_timeout_with_nothing_to_wait_for_is_not_a_change() {
+        // A deadline on its own changes nothing about the launch, and listing
+        // it would claim stlx did something when it did not.
+        let mut cfg = Config::new();
+        cfg.defaults.gate_timeout_secs = Some(90);
+        let mut i = input();
+        assert!(apply(&mut i, &cfg.resolve(1145360)).changes.is_empty());
     }
 
     #[test]

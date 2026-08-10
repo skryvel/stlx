@@ -15,6 +15,17 @@ pub fn render(snap: &Snapshot) -> String {
         let _ = writeln!(o, "  ! command contained non-UTF-8 bytes; shown lossily");
     }
 
+    // First, because "what did stlx itself do here" is the question a reader
+    // of someone else's pasted report needs answered before anything below
+    // can be trusted as Steam's doing.
+    if !snap.applied.is_empty() {
+        section(&mut o, &format!("CHANGED BY STLX ({})", snap.applied.len()));
+        for c in &snap.applied {
+            let scope = c.scope.strip_prefix("config-").unwrap_or(&c.scope);
+            let _ = writeln!(o, "  {:<8} {:<8} {}", c.what, scope, c.detail);
+        }
+    }
+
     section(&mut o, "RUNTIME");
     let rt = &snap.runtime;
     let _ = writeln!(o, "  container      {}", rt.container.as_deref().unwrap_or("none"));

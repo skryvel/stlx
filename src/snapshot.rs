@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever the document shape changes. Old snapshots are DISCARDED,
 /// never migrated — they are derived and disposable (spec §5.1).
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -21,6 +21,11 @@ pub struct Snapshot {
     pub recorded_at_unix: u64,
 
     // ---- resolved context ----
+    /// What stlx's own config did to this launch. Empty when stlx is only
+    /// looking — which is the normal case, and the reason it is worth saying
+    /// out loud when it is not.
+    pub applied: Vec<Change>,
+
     pub chain: Vec<ChainLink>,
     pub runtime: Runtime,
     pub prefix: Option<Prefix>,
@@ -84,6 +89,21 @@ pub struct Prefix {
     pub pfx_path: String,
     pub exists: bool,
     pub wine_version: Option<String>,
+}
+
+/// One thing stlx's config did to this launch.
+///
+/// Recorded so the difference between "Steam launched it this way" and "stlx
+/// made it that way" survives into a pasted bug report. Without this the tool
+/// would quietly take credit — or quietly take blame — for the other's work.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Change {
+    /// "env" | "wrapper" | "gate"
+    pub what: String,
+    pub detail: String,
+    /// "config-default" | "config-game" — the answer to "am I setting this
+    /// just for this game, or globally?"
+    pub scope: String,
 }
 
 /// Where one of the launch's directories lives, and whether that is a problem.
@@ -164,6 +184,7 @@ impl Snapshot {
             game_name: None,
             is_shortcut: false,
             recorded_at_unix: 0,
+            applied: Vec::new(),
             chain: Vec::new(),
             runtime: Runtime::default(),
             prefix: None,

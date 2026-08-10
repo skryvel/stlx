@@ -1,11 +1,20 @@
 //! The inspector window.
 //!
-//! A pure function of a `Snapshot` — it renders, and in `inspect` mode it
-//! answers one question: continue, or not. It holds no state the engine cares
-//! about and never touches the filesystem.
+//! Mostly a function of a `Snapshot`: it renders, and in `inspect` mode it
+//! answers one question — continue, or not.
+//!
+//! The one thing it may write is stlx's own config, and only when a button is
+//! pressed. That was originally forbidden here, and the prohibition was worth
+//! having for as long as this was an inspector; editing is the point at which
+//! it stops paying for itself, because the alternative is a second window or a
+//! round trip through `main` for every widget. So the rule is narrower now:
+//! **the config file, on explicit action, and nothing else.** A failed write
+//! is shown in the window rather than propagated — nothing about editing may
+//! reach the launch path (spec §9).
 
 use crate::snapshot::{EnvVar, Snapshot};
 use eframe::egui;
+use std::path::PathBuf;
 
 /// What the window is for.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -27,7 +36,18 @@ pub enum Outcome {
     Cancel,
 }
 
-pub fn show(snap: Snapshot, mode: Mode) -> Result<Outcome, eframe::Error> {
+/// What the window needs in order to edit settings, or `None` for a read-only
+/// view.
+pub struct Editing {
+    pub path: PathBuf,
+    pub config: crate::config::Config,
+}
+
+pub fn show(
+    snap: Snapshot,
+    mode: Mode,
+    editing: Option<Editing>,
+) -> Result<Outcome, eframe::Error> {
     let title = match snap.game_name.as_deref() {
         Some(name) => format!("{name} — stlx"),
         None => format!("appid {} — stlx", snap.appid),
@@ -48,6 +68,8 @@ pub fn show(snap: Snapshot, mode: Mode) -> Result<Outcome, eframe::Error> {
     let app = Inspector {
         snap,
         mode,
+        editing,
+        notice: None,
         filter: String::new(),
         decision: std::rc::Rc::clone(&decision),
     };
@@ -59,6 +81,10 @@ pub fn show(snap: Snapshot, mode: Mode) -> Result<Outcome, eframe::Error> {
 struct Inspector {
     snap: Snapshot,
     mode: Mode,
+    editing: Option<Editing>,
+    /// The result of the last edit, good or bad. Shown where the edit was
+    /// made, because a silent save is indistinguishable from a broken button.
+    notice: Option<(bool, String)>,
     filter: String,
     decision: std::rc::Rc<std::cell::Cell<Outcome>>,
 }
@@ -109,6 +135,7 @@ impl Inspector {
         });
         ui.separator();
 
+        self.applied(ui);
         self.runtime(ui);
         self.chain(ui);
         self.prefix(ui);
@@ -135,6 +162,101 @@ impl Inspector {
                 "command contained non-UTF-8 bytes; shown lossily",
             );
         }
+    }
+
+    /// What stlx did to this launch, and the way to undo it.
+    ///
+    /// Reset is offered next to the list of what it discards rather than in a
+    /// settings screen somewhere else: what makes it safe is that you can see
+    /// exactly what is about to go.
+    fn applied(&mut self, ui: &mut egui::Ui) {
+        let key = self.snap.appid.to_string();
+        let has_game_settings =
+            self.editing.as_ref().is_some_and(|e| e.config.games.contains_key(&key));
+
+        let kept: Vec<(String, String, String)> = self
+            .snap
+            .applied
+            .iter()
+            .filter(|c| matches(&self.filter, &[&c.what, &c.scope, &c.detail]))
+            .map(|c| {
+                (
+                    c.what.clone(),
+                    c.scope.strip_prefix("config-").unwrap_or(&c.scope).to_string(),
+                    c.detail.clone(),
+                )
+            })
+            .collect();
+
+        // Nothing changed and nothing to undo: a pure inspection says so by
+        // saying nothing.
+        if kept.is_empty() && !has_game_settings {
+            return;
+        }
+        if kept.is_empty() && !self.filter.is_empty() {
+            return;
+        }
+
+        let mut reset = false;
+        egui::CollapsingHeader::new(format!("Changed by stlx ({})", self.snap.applied.len()))
+            .default_open(true)
+            .show(ui, |ui| {
+                egui::Grid::new("applied")
+                    .num_columns(3)
+                    .spacing([12.0, 4.0])
+                    .min_col_width(70.0)
+                    .show(ui, |ui| {
+                        for (what, scope, detail) in &kept {
+                            ui.label(egui::RichText::new(what).weak());
+                            // "game" versus "default" is the question that
+                            // started this whole project. It gets a colour.
+                            let colour = if scope == "game" {
+                                ui.visuals().warn_fg_color
+                            } else {
+                                ui.visuals().weak_text_color()
+                            };
+                            ui.label(egui::RichText::new(scope).color(colour));
+                            mono_wrapped(ui, detail);
+                            ui.end_row();
+                        }
+                    });
+
+                if has_game_settings {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Reset this game").clicked() {
+                            reset = true;
+                        }
+                        ui.weak("discards this game's own settings; defaults are untouched");
+                    });
+                }
+                if let Some((ok, message)) = &self.notice {
+                    let colour = if *ok {
+                        ui.visuals().weak_text_color()
+                    } else {
+                        ui.visuals().error_fg_color
+                    };
+                    ui.colored_label(colour, message);
+                }
+            });
+
+        if reset {
+            self.reset_game(&key);
+        }
+    }
+
+    fn reset_game(&mut self, key: &str) {
+        let Some(editing) = self.editing.as_mut() else { return };
+        editing.config.games.remove(key);
+
+        self.notice = Some(match crate::config::save(&editing.path, &editing.config) {
+            // Deliberately not "reset" alone: this launch already had the
+            // settings applied to it, and a message implying otherwise would
+            // send someone hunting for a variable that is still there. The
+            // pipeline reorder is what makes this immediate.
+            Ok(()) => (true, "reset — takes effect at the next launch".to_string()),
+            Err(e) => (false, format!("could not write {}: {e}", editing.path.display())),
+        });
     }
 
     fn runtime(&self, ui: &mut egui::Ui) {
@@ -370,7 +492,15 @@ impl Inspector {
                     // this game?" — the whole reason §7.1 reads localconfig.
                     let open = !matches!(origin, "inherited" | "unknown")
                         || !self.filter.is_empty();
-                    egui::CollapsingHeader::new(format!("{origin} ({})", group.len()))
+                    // Ours are marked, so the two questions "who set this"
+                    // and "did I set this" have different answers on screen.
+                    let heading = egui::RichText::new(format!("{origin} ({})", group.len()));
+                    let heading = if origin.starts_with("config-") {
+                        heading.color(ui.visuals().warn_fg_color)
+                    } else {
+                        heading
+                    };
+                    egui::CollapsingHeader::new(heading)
                         .id_salt(origin)
                         .default_open(open)
                         .show(ui, |ui| {

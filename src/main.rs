@@ -49,6 +49,11 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     // necessarily the one we were given. It has to come back out of the
     // closure, or the snapshot records a wrapper that never ran.
     let mut final_command: Option<Vec<OsString>> = None;
+    // Likewise the environment. `apply` puts config variables into the
+    // engine's view of the launch, which is what makes the REPORT say they
+    // were applied — but the game inherits this process's real environment,
+    // so unless they are handed to exec they were only ever described.
+    let mut final_env: Vec<(String, String)> = Vec::new();
 
     // Everything before the exec is best-effort and cannot abort it.
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -75,6 +80,11 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
         let settings = cfg.resolve(appid_hint);
         let applied = stlx::engine::apply::apply(&mut input, &settings);
         final_command = Some(input.command_os.clone());
+        final_env = applied
+            .env_from_config
+            .iter()
+            .map(|(k, v, _)| (k.clone(), v.clone()))
+            .collect();
         // Precondition gate (spec §11.3), before anything else: if the game
         // cannot usefully start yet, holding it is the whole point.
         //
@@ -115,6 +125,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
 
         // Record what config did, so the snapshot does not present configured
         // values as though Steam had supplied them.
+        snap.applied = applied.changes.clone();
         for (key, _value, origin) in &applied.env_from_config {
             if let Some(v) = snap.env.iter_mut().find(|v| &v.key == key) {
                 v.origin = (*origin).to_string();
@@ -150,7 +161,11 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
             // SSH — must not hold the game hostage. Report and fall through
             // to the exec (spec §9).
             #[cfg(feature = "gui")]
-            match stlx::render::gui::show(snap, stlx::render::gui::Mode::Inspect) {
+            match stlx::render::gui::show(
+                snap,
+                stlx::render::gui::Mode::Inspect,
+                Some(stlx::render::gui::Editing { path: cfg_path, config: cfg }),
+            ) {
                 Ok(stlx::render::gui::Outcome::Cancel) => cancelled = true,
                 Ok(stlx::render::gui::Outcome::Continue) => {}
                 Err(e) => eprintln!("stlx: could not open the inspector, continuing: {e}"),
@@ -172,7 +187,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     // The wrapped command when config supplied wrappers, the original
     // otherwise — and the original if anything above panicked, since the
     // cardinal rule outranks applying settings.
-    exec(final_command.as_deref().unwrap_or(&parsed.command))
+    exec(final_command.as_deref().unwrap_or(&parsed.command), &final_env)
 }
 
 /// Hold the launch until every requested condition is met. Never fatal.
@@ -232,7 +247,9 @@ fn last(parsed: stlx::cli::Parsed) -> ! {
                 // this process, so it can hold the selection for as long as
                 // the window is open.
                 #[cfg(feature = "gui")]
-                if let Err(e) = stlx::render::gui::show(snap, stlx::render::gui::Mode::Review) {
+                if let Err(e) =
+                    stlx::render::gui::show(snap, stlx::render::gui::Mode::Review, editing())
+                {
                     eprintln!("stlx: could not open the inspector: {e}");
                     std::process::exit(1);
                 }
@@ -255,6 +272,33 @@ fn last(parsed: stlx::cli::Parsed) -> ! {
             std::process::exit(1);
         }
     }
+}
+
+/// Config for a window opened outside a launch.
+///
+/// Loading it here means `stlx last <appid> --gui` can edit settings with no
+/// game waiting, which is the calmer place to do it. An unparseable file is
+/// moved aside exactly as it is on the launch path — the same rule, not a
+/// second one.
+#[cfg(feature = "gui")]
+fn editing() -> Option<stlx::render::gui::Editing> {
+    let env: std::collections::BTreeMap<String, String> = std::env::vars_os()
+        .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
+        .collect();
+    let path = stlx::config::path(&env);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let (config, outcome) = stlx::config::load(&path, now);
+    if let stlx::config::LoadOutcome::MovedAside { moved_to, error } = &outcome {
+        eprintln!(
+            "stlx: config could not be parsed and was moved to {}: {error}",
+            moved_to.display()
+        );
+    }
+    Some(stlx::render::gui::Editing { path, config })
 }
 
 fn diff(parsed: stlx::cli::Parsed) -> ! {
@@ -347,8 +391,15 @@ fn read_roots() -> Vec<PathBuf> {
 }
 
 /// Replaces this process, so the game's exit status reaches Steam directly.
-fn exec(command: &[OsString]) -> ! {
-    let err = std::process::Command::new(&command[0]).args(&command[1..]).exec();
+///
+/// `env` ADDS to the inherited environment rather than replacing it: Steam's
+/// hundreds of variables are most of what makes a launch work, and `env_clear`
+/// here would be the most spectacular possible violation of spec §9.
+fn exec(command: &[OsString], env: &[(String, String)]) -> ! {
+    let err = std::process::Command::new(&command[0])
+        .args(&command[1..])
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .exec();
     // Only reachable if exec itself failed.
     eprintln!("stlx: exec failed: {err}");
     std::process::exit(127);

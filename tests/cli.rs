@@ -169,3 +169,43 @@ fn an_unparseable_config_is_loud_and_still_launches() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("moved to"), "the move-aside must be reported: {err}");
 }
+
+/// A config directory containing exactly one `stlx/config.toml`.
+fn config_dir(name: &str, toml: &str) -> std::path::PathBuf {
+    let tmp = std::env::temp_dir().join(format!("stlx-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("stlx")).unwrap();
+    std::fs::write(tmp.join("stlx").join("config.toml"), toml).unwrap();
+    tmp
+}
+
+#[test]
+fn a_configured_variable_reaches_the_game_and_not_only_the_report() {
+    // The regression this is here for: `apply` wrote config variables into
+    // the engine's view of the launch, which made the SNAPSHOT say they had
+    // been applied — while the game inherited this process's untouched
+    // environment and never saw them. Exactly the shape of the earlier
+    // wrapper bug, and invisible from the report, which was the one place
+    // anyone would have looked.
+    let cfg = config_dir("cfgenv", "version = 1\n\n[defaults.env]\nSTLX_E2E = \"applied\"\n");
+    let out = run_stlx(
+        &["snap", "/bin/sh", "-c", "echo ${STLX_E2E:-missing}"],
+        &[("XDG_CONFIG_HOME", cfg.to_str().unwrap())],
+    );
+    assert_eq!(stdout(&out), "applied", "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn the_report_says_what_stlx_changed_and_at_which_scope() {
+    let cfg = config_dir("cfgscope", "version = 1\n\n[games.4242.env]\nSTLX_E2E = \"1\"\n");
+    let env = [("XDG_CONFIG_HOME", cfg.to_str().unwrap()), ("SteamAppId", "4242")];
+
+    run_stlx(&["snap", "/bin/true"], &env);
+    let report = stdout(&run_stlx(&["last", "4242"], &env));
+
+    assert!(report.contains("CHANGED BY STLX"), "{report}");
+    assert!(report.contains("STLX_E2E=1"), "{report}");
+    // Set for this game, not globally — the question the whole tool started
+    // from, so the report must not blur it.
+    assert!(report.contains("game"), "{report}");
+}
