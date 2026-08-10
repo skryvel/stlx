@@ -165,8 +165,9 @@ fn exec(command: &[OsString]) -> ! {
 fn usage() {
     eprintln!(
         "usage:\n  \
-         stlx snap [--no-redact] [--keep N] %command%     snapshot, then run the game\n  \
-         stlx inspect [--no-redact] %command%            snapshot, show it, then run\n  \
+         stlx %command%                                  inspect: show it, then run\n  \
+         stlx snap [--no-redact] [--keep N] %command%     silent: snapshot, then run\n  \
+         stlx inspect [--no-redact] %command%            same as the bare form\n  \
          stlx last <appid> [--json|--gui]                show the newest snapshot"
     );
 }

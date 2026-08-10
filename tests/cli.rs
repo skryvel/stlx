@@ -80,3 +80,18 @@ fn snap_then_last_round_trips() {
     assert!(text.contains("7777"), "{text}");
     assert!(text.contains("COMMANDS"), "{text}");
 }
+
+#[test]
+fn a_bare_command_is_inspect_and_still_launches_without_a_display() {
+    // No display here, so the window cannot open — and the game must run
+    // anyway (spec §9).
+    let out = run_stlx(&["/bin/echo", "PLAYED"], &[("WAYLAND_DISPLAY", ""), ("DISPLAY", "")]);
+    assert_eq!(stdout(&out), "PLAYED");
+}
+
+#[test]
+fn a_misspelled_mode_never_becomes_an_executable() {
+    let out = run_stlx(&["isnpect", "/bin/echo", "PLAYED"], &[]);
+    assert_eq!(out.status.code(), Some(2), "should be a usage error");
+    assert!(!stdout(&out).contains("PLAYED"));
+}

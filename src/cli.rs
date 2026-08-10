@@ -46,14 +46,29 @@ pub struct Parsed {
 /// saved launch options must not permanently prevent a game from starting.
 /// `Err` is reserved for the case where no game was going to start anyway.
 pub fn parse(argv: &[OsString]) -> Result<Parsed, String> {
-    let mode = match argv.get(1) {
+    let first = match argv.get(1) {
         Some(m) => m.to_string_lossy().into_owned(),
         None => return Err("no mode given".to_string()),
     };
 
+    // `stlx %command%` means inspect: it is the shortest thing to paste into
+    // launch options and the one people reach for first.
+    //
+    // Bare mode requires the argument to LOOK like a command — an absolute or
+    // relative path, or one of our flags. Accepting anything unrecognised
+    // would turn `stlx isnpect %command%` into an attempt to exec `isnpect`,
+    // and a typo saved in launch options would permanently stop that game
+    // from starting (spec §9). A bad mode name stays a usage error.
+    let (mode, mut i) = if MODES.contains(&first.as_str()) {
+        (first, 2)
+    } else if looks_like_command(&first) {
+        ("inspect".to_string(), 1)
+    } else {
+        return Err(format!("unknown mode '{first}'"));
+    };
+
     let mut options = Options::default();
     let mut warnings = Vec::new();
-    let mut i = 2;
 
     while i < argv.len() {
         let arg = argv[i].as_os_str();
@@ -87,6 +102,17 @@ pub fn parse(argv: &[OsString]) -> Result<Parsed, String> {
 
 fn starts_with_dashdash(arg: &OsStr) -> bool {
     arg.as_encoded_bytes().starts_with(b"--")
+}
+
+pub const MODES: &[&str] = &["snap", "inspect", "last", "diff"];
+
+/// Does this argument look like the start of a command rather than a typo?
+///
+/// `%command%` always expands to an absolute path, so requiring a path (or one
+/// of our own flags) costs real users nothing and keeps a misspelled mode from
+/// being run as an executable.
+fn looks_like_command(arg: &str) -> bool {
+    arg.starts_with('/') || arg.starts_with("./") || arg.starts_with("--")
 }
 
 #[cfg(test)]
@@ -136,5 +162,36 @@ mod tests {
     #[test]
     fn no_mode_argument_is_an_error_not_a_panic() {
         assert!(parse(&osv(&["stlx"])).is_err());
+    }
+
+    #[test]
+    fn a_bare_command_means_inspect() {
+        // The shortest thing to paste into launch options.
+        let p = parse(&osv(&["stlx", "/bin/echo", "hi"])).unwrap();
+        assert_eq!(p.mode, "inspect");
+        assert_eq!(p.command, osv(&["/bin/echo", "hi"]));
+    }
+
+    #[test]
+    fn a_bare_command_may_be_preceded_by_flags() {
+        let p = parse(&osv(&["stlx", "--no-redact", "/bin/echo", "hi"])).unwrap();
+        assert_eq!(p.mode, "inspect");
+        assert!(!p.options.redact);
+        assert_eq!(p.command, osv(&["/bin/echo", "hi"]));
+    }
+
+    #[test]
+    fn a_misspelled_mode_is_an_error_not_an_executable() {
+        // The dangerous case: treating this as a bare command would try to
+        // exec `isnpect`, and a typo saved in launch options would break that
+        // game's launch permanently (spec §9).
+        let err = parse(&osv(&["stlx", "isnpect", "/bin/echo"])).unwrap_err();
+        assert!(err.contains("isnpect"), "{err}");
+    }
+
+    #[test]
+    fn a_relative_path_also_counts_as_a_bare_command() {
+        let p = parse(&osv(&["stlx", "./game.sh"])).unwrap();
+        assert_eq!(p.mode, "inspect");
     }
 }
