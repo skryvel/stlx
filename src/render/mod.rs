@@ -14,23 +14,49 @@ use crate::snapshot::Filesystem;
 /// making a reader check whether the two are actually different. Merging keeps
 /// the fact that matters (which of them is where) and drops the repetition, so
 /// two rows now mean two filesystems.
-pub fn storage_rows(filesystems: &[Filesystem]) -> Vec<(String, String, Option<String>)> {
-    let mut rows: Vec<(String, String, Option<String>)> = Vec::new();
+pub fn storage_rows(filesystems: &[Filesystem]) -> Vec<StorageRow> {
+    let mut rows: Vec<StorageRow> = Vec::new();
 
     for fs in filesystems {
-        let where_ = format!("{} on {}", fs.fstype, fs.mount_point);
-        match rows.iter_mut().find(|(_, w, c)| *w == where_ && *c == fs.concern) {
+        match rows
+            .iter_mut()
+            .find(|r| r.fstype == fs.fstype && r.mount_point == fs.mount_point && r.concern == fs.concern)
+        {
             // Order of first appearance, so the prefix stays first — it is the
             // one whose filesystem actually decides whether wine works.
-            Some((what, _, _)) => {
-                what.push_str(", ");
-                what.push_str(&fs.what);
+            Some(row) => {
+                row.what.push_str(", ");
+                row.what.push_str(&fs.what);
             }
-            None => rows.push((fs.what.clone(), where_, fs.concern.clone())),
+            None => rows.push(StorageRow {
+                what: fs.what.clone(),
+                fstype: fs.fstype.clone(),
+                mount_point: fs.mount_point.clone(),
+                concern: fs.concern.clone(),
+            }),
         }
     }
 
     rows
+}
+
+/// A storage line, with the mount kept as its own field.
+///
+/// Not a pre-formatted string: the renderer needs `"btrfs on /mnt/games"` to
+/// show, and the mount ALONE to act on. Formatting the two together and
+/// splitting them apart again is the same re-derivation this refactor exists
+/// to remove, just in miniature.
+pub struct StorageRow {
+    pub what: String,
+    pub fstype: String,
+    pub mount_point: String,
+    pub concern: Option<String>,
+}
+
+impl StorageRow {
+    pub fn where_(&self) -> String {
+        format!("{} on {}", self.fstype, self.mount_point)
+    }
 }
 
 #[cfg(test)]
@@ -51,8 +77,8 @@ mod tests {
     fn one_filesystem_is_one_row() {
         let rows = storage_rows(&[fs("prefix", "/mnt/games"), fs("game", "/mnt/games")]);
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].0, "prefix, game");
-        assert_eq!(rows[0].1, "btrfs on /mnt/games");
+        assert_eq!(rows[0].what, "prefix, game");
+        assert_eq!(rows[0].where_(), "btrfs on /mnt/games");
     }
 
     #[test]
@@ -61,8 +87,8 @@ mod tests {
         // drives. Merging these would hide exactly the thing worth seeing.
         let rows = storage_rows(&[fs("prefix", "/mnt/fast"), fs("game", "/mnt/slow")]);
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].0, "prefix");
-        assert_eq!(rows[1].0, "game");
+        assert_eq!(rows[0].what, "prefix");
+        assert_eq!(rows[1].what, "game");
     }
 
     #[test]
@@ -73,6 +99,6 @@ mod tests {
 
         let rows = storage_rows(&[fs("prefix", "/mnt/games"), ntfs]);
         assert_eq!(rows.len(), 2, "different filesystems, however they are labelled");
-        assert!(rows[1].2.is_some());
+        assert!(rows[1].concern.is_some());
     }
 }

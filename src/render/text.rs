@@ -71,9 +71,9 @@ pub fn render(snap: &Snapshot) -> String {
 
     if !snap.filesystems.is_empty() {
         section(&mut o, "STORAGE");
-        for (what, where_, concern) in crate::render::storage_rows(&snap.filesystems) {
-            let _ = writeln!(o, "  {what:<14} {where_}");
-            if let Some(c) = concern {
+        for r in crate::render::storage_rows(&snap.filesystems) {
+            let _ = writeln!(o, "  {:<14} {}", r.what, r.where_());
+            if let Some(c) = r.concern {
                 let _ = writeln!(o, "  {:<14} ! {c}", "");
             }
         }

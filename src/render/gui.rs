@@ -250,6 +250,18 @@ impl eframe::App for Inspector {
 }
 
 impl Inspector {
+    /// The truthful and the displayed halves of one list, in step.
+    ///
+    /// `anon` is a clone of `truth`, so the two are the same length and order
+    /// by construction. A section builds each row from both: the display from
+    /// the view, the value from the truth.
+    fn pairs<'a, T: 'a>(
+        &'a self,
+        f: impl Fn(&'a Snapshot) -> &'a Vec<T>,
+    ) -> impl Iterator<Item = (&'a T, &'a T)> {
+        f(&self.truth).iter().zip(f(self.view()).iter())
+    }
+
     /// What is on screen: the truth, or the version safe to paste.
     fn view(&self) -> &Snapshot {
         if self.anonymous { &self.anon } else { &self.truth }
@@ -704,15 +716,15 @@ impl Inspector {
 
     fn runtime(&self, ui: &mut egui::Ui) {
         let rt = &self.view().runtime;
-        let mut rows = vec![(
-            "container".to_string(),
+        let mut rows = vec![Row::text(
+            "container",
             rt.container.clone().unwrap_or_else(|| "none".to_string()),
         )];
         if let Some(shim) = &rt.container_shim {
-            rows.push(("shim".to_string(), shim.clone()));
+            rows.push(Row::text("shim", shim.clone()));
         }
-        rows.push((
-            "windows layer".to_string(),
+        rows.push(Row::text(
+            "windows layer",
             match rt.windows_layer.as_deref() {
                 Some(layer) => layer.to_string(),
                 // Do not let an absence read as a fact: a wrapper in the chain
@@ -724,7 +736,7 @@ impl Inspector {
             },
         ));
         if rt.flatpak {
-            rows.push(("flatpak".to_string(), "yes".to_string()));
+            rows.push(Row::text("flatpak", "yes"));
         }
         rows_section(ui, "Runtime", &self.filter, &rows, false);
     }
@@ -732,10 +744,9 @@ impl Inspector {
     fn chain(&self, ui: &mut egui::Ui) -> Option<Act> {
         // Decide what survives before opening the section, or the heading
         // renders over nothing — which reads as a broken filter.
-        let kept: Vec<&crate::snapshot::ChainLink> = self.view()
-            .chain
-            .iter()
-            .filter(|l| matches(&self.filter, &[&l.role, &l.path, &l.args.join(" ")]))
+        let kept: Vec<(&crate::snapshot::ChainLink, &crate::snapshot::ChainLink)> = self
+            .pairs(|s| &s.chain)
+            .filter(|(_, l)| matches(&self.filter, &[&l.role, &l.path, &l.args.join(" ")]))
             .collect();
         if kept.is_empty() {
             return None;
@@ -748,7 +759,7 @@ impl Inspector {
             // value. A grid is the only one of the three that gives aligned
             // columns AND wrapping.
             grid(ui, "chain", 2, |ui| {
-                for (row, link) in kept.iter().enumerate() {
+                for (row, (truth, link)) in kept.iter().enumerate() {
                     ui.label(egui::RichText::new(&link.role).strong());
                     // Args belong WITH the command, not below its version:
                     // `proton waitforexitandrun` is one thought, and splitting
@@ -758,7 +769,8 @@ impl Inspector {
                         line.push(' ');
                         line.push_str(&link.args.join(" "));
                     }
-                    if let Some(a) = value_menu(ui, "chain", row, &link.role, &line, Settable::No) {
+                    let r = Row::path(&link.role, &line, &truth.path);
+                    if let Some(a) = value_menu(ui, "chain", row, &r) {
                         act = Some(a);
                     }
                     ui.end_row();
@@ -775,19 +787,19 @@ impl Inspector {
     }
 
     fn prefix(&self, ui: &mut egui::Ui) -> Option<Act> {
-        let rows = match &self.view().prefix {
-            Some(p) if p.exists => {
-                let mut r = vec![("pfx".to_string(), p.pfx_path.clone())];
+        let rows = match (&self.truth.prefix, &self.view().prefix) {
+            (Some(t), Some(p)) if p.exists => {
+                let mut r = vec![Row::path("pfx", &p.pfx_path, &t.pfx_path)];
                 if let Some(v) = &p.wine_version {
-                    r.push(("wine version".to_string(), v.clone()));
+                    r.push(Row::text("wine version", v.clone()));
                 }
                 r
             }
-            Some(p) => vec![
-                ("compatdata".to_string(), p.compat_data_path.clone()),
-                ("note".to_string(), "no pfx inside — this launch has no wine prefix".to_string()),
+            (Some(t), Some(p)) => vec![
+                Row::path("compatdata", &p.compat_data_path, &t.compat_data_path),
+                Row::text("note", "no pfx inside — this launch has no wine prefix"),
             ],
-            None => vec![("prefix".to_string(), "none".to_string())],
+            _ => vec![Row::text("prefix", "none")],
         };
         rows_section(ui, "Prefix", &self.filter, &rows, true)
     }
@@ -796,11 +808,16 @@ impl Inspector {
         // Merged before filtering: the prefix and the game are almost always
         // on one drive, and saying so twice only makes a reader check whether
         // the two lines differ. Two rows now mean two filesystems.
-        let kept: Vec<(String, String, Option<String>)> =
+        let truth = crate::render::storage_rows(&self.truth.filesystems);
+        let kept: Vec<(crate::render::StorageRow, String)> =
             crate::render::storage_rows(&self.view().filesystems)
                 .into_iter()
-                .filter(|(what, where_, concern)| {
-                    matches(&self.filter, &[what, where_, concern.as_deref().unwrap_or("")])
+                .zip(truth.into_iter().map(|r| r.mount_point))
+                .filter(|(r, _)| {
+                    matches(
+                        &self.filter,
+                        &[&r.what, &r.where_(), r.concern.as_deref().unwrap_or("")],
+                    )
                 })
                 .collect();
         if kept.is_empty() {
@@ -809,15 +826,18 @@ impl Inspector {
         let mut act = None;
         section(ui, "Storage", |ui| {
             grid(ui, "storage", 2, |ui| {
-                for (row, (what, where_, concern)) in kept.iter().enumerate() {
-                    label_cell(ui, what);
-                    if let Some(a) = value_menu(ui, "storage", row, what, where_, Settable::No) {
+                for (row, (shown, mount)) in kept.iter().enumerate() {
+                    label_cell(ui, &shown.what);
+                    // The mount arrives as its own field, so nothing has to be
+                    // split back out of the formatted line.
+                    let r = Row::path(&shown.what, shown.where_(), mount);
+                    if let Some(a) = value_menu(ui, "storage", row, &r) {
                         act = Some(a);
                     }
                     ui.end_row();
                     // The concern is the reason the section exists, so it is
                     // not hidden behind a hover or an expander.
-                    if let Some(c) = concern {
+                    if let Some(c) = &shown.concern {
                         ui.label("");
                         ui.add(
                             egui::Label::new(
@@ -836,14 +856,14 @@ impl Inspector {
     /// Which GPU this launch gets, and whether anything is steering it.
     fn gpu(&self, ui: &mut egui::Ui) -> Option<Act> {
         let g = &self.view().graphics;
-        let mut rows: Vec<(String, String)> = g
+        let mut rows: Vec<Row> = g
             .cards
             .iter()
             .map(|c| {
                 let name = c.name.as_deref().unwrap_or("(not in pci.ids)");
                 let driver = c.driver.as_deref().unwrap_or("no driver bound");
                 let id = c.pci_id.as_deref().unwrap_or("?");
-                (c.card.clone(), format!("{name}  [{driver}, {id}]"))
+                Row::text(&c.card, format!("{name}  [{driver}, {id}]"))
             })
             .collect();
 
@@ -852,11 +872,11 @@ impl Inspector {
         // otherwise.
         for key in crate::engine::gpu::OVERRIDES {
             if let Some(v) = self.view().env.iter().find(|v| &v.key == key) {
-                rows.push(("override".to_string(), format!("{}={}", v.key, v.value)));
+                rows.push(Row::text("override", format!("{}={}", v.key, v.value)));
             }
         }
-        for f in &g.mesa_workarounds {
-            rows.push(("mesa".to_string(), format!("this executable is named in {f}")));
+        for (truth, shown) in self.pairs(|s| &s.graphics.mesa_workarounds) {
+            rows.push(Row::path("mesa", format!("this executable is named in {shown}"), truth));
         }
 
         rows_section(ui, "GPU", &self.filter, &rows, true)
@@ -864,12 +884,12 @@ impl Inspector {
 
     fn vulkan(&self, ui: &mut egui::Ui) -> Option<Act> {
         let mut rows = vec![match (&self.view().vulkan.selected, &self.view().vulkan.selected_via) {
-            (Some(sel), Some(via)) => ("selected".to_string(), format!("{sel}  (via {via})")),
-            (Some(sel), None) => ("selected".to_string(), sel.clone()),
-            (None, _) => ("selected".to_string(), "nothing (system default)".to_string()),
+            (Some(sel), Some(via)) => Row::text("selected", format!("{sel}  (via {via})")),
+            (Some(sel), None) => Row::text("selected", sel.clone()),
+            (None, _) => Row::text("selected", "nothing (system default)"),
         }];
-        for icd in &self.view().vulkan.available_icds {
-            rows.push(("available".to_string(), icd.clone()));
+        for (truth, shown) in self.pairs(|s| &s.vulkan.available_icds) {
+            rows.push(Row::path("available", shown, truth));
         }
         rows_section(ui, "Vulkan", &self.filter, &rows, true)
     }
@@ -892,9 +912,8 @@ impl Inspector {
             grid(ui, "kernel", 2, |ui| {
                 for (row, f) in kept.iter().enumerate() {
                     label_cell(ui, &f.what);
-                    if let Some(a) =
-                        value_menu(ui, "kernel", row, &f.what, &f.detail, Settable::No)
-                    {
+                    let r = Row::text(&f.what, &f.detail);
+                    if let Some(a) = value_menu(ui, "kernel", row, &r) {
                         act = Some(a);
                     }
                     ui.end_row();
@@ -930,11 +949,11 @@ impl Inspector {
         if facts.is_empty() {
             return None;
         }
-        let mut rows: Vec<(String, String)> =
-            facts.iter().map(|f| (f.what.clone(), f.detail.clone())).collect();
+        let mut rows: Vec<Row> =
+            facts.iter().map(|f| Row::text(&f.what, &f.detail)).collect();
         for key in overrides {
             if let Some(v) = self.view().env.iter().find(|v| &v.key == key) {
-                rows.push(("override".to_string(), format!("{}={}", v.key, v.value)));
+                rows.push(Row::text("override", format!("{}={}", v.key, v.value)));
             }
         }
 
@@ -959,29 +978,29 @@ impl Inspector {
         // The driver beside the name: `hid-generic` on a wheel is the answer
         // to "why has this no force feedback", and it is invisible anywhere
         // else without digging through sysfs.
-        let rows: Vec<(String, String)> = self.view()
+        let rows: Vec<Row> = self
+            .view()
             .input_devices
             .iter()
             .map(|d| {
                 let driver = d.driver.as_deref().unwrap_or("driver unknown");
-                (d.kind.clone(), format!("{}  [{driver}]", d.name))
+                Row::text(&d.kind, format!("{}  [{driver}]", d.name))
             })
             .collect();
         rows_section(ui, "Input devices", &self.filter, &rows, false);
     }
 
     fn logs(&self, ui: &mut egui::Ui) -> Option<Act> {
-        let kept: Vec<&crate::snapshot::LogTarget> = self.view()
-            .logs
-            .iter()
-            .filter(|l| matches(&self.filter, &[&l.what, &l.path]))
+        let kept: Vec<(&crate::snapshot::LogTarget, &crate::snapshot::LogTarget)> = self
+            .pairs(|s| &s.logs)
+            .filter(|(_, l)| matches(&self.filter, &[&l.what, &l.path]))
             .collect();
         if kept.is_empty() {
             return None;
         }
         let mut act = None;
         section(ui, "Logs", |ui| {
-            for (row, log) in kept.iter().enumerate() {
+            for (row, (truth, log)) in kept.iter().enumerate() {
                 ui.horizontal(|ui| {
                     let (text, colour) = if log.enabled {
                         ("on", ui.visuals().text_color())
@@ -993,7 +1012,8 @@ impl Inspector {
                         egui::Label::new(egui::RichText::new(text).color(colour)),
                     );
                     ui.add_sized([70.0, 18.0], egui::Label::new(&log.what));
-                    if let Some(a) = value_menu(ui, "logs", row, &log.what, &log.path, Settable::No) {
+                    let r = Row::path(&log.what, &log.path, &truth.path);
+                    if let Some(a) = value_menu(ui, "logs", row, &r) {
                         act = Some(a);
                     }
                 });
@@ -1056,11 +1076,10 @@ impl Inspector {
                 let needle = self.filter.to_ascii_lowercase();
                 for origin in crate::snapshot::ENV_ORIGINS {
                     let origin = *origin;
-                    let group: Vec<&EnvVar> = self.view()
-                        .env
-                        .iter()
-                        .filter(|v| v.origin == origin)
-                        .filter(|v| {
+                    let group: Vec<(&EnvVar, &EnvVar)> = self
+                        .pairs(|s| &s.env)
+                        .filter(|(_, v)| v.origin == origin)
+                        .filter(|(_, v)| {
                             needle.is_empty()
                                 || v.key.to_ascii_lowercase().contains(&needle)
                                 || v.value.to_ascii_lowercase().contains(&needle)
@@ -1087,7 +1106,7 @@ impl Inspector {
                         .default_open(open)
                         .show(ui, |ui| {
                             grid(ui, &format!("env-{origin}"), 2, |ui| {
-                                for (row, v) in group.iter().enumerate() {
+                                for (row, (truth, v)) in group.iter().enumerate() {
                                     ui.monospace(&v.key);
                                     if v.redacted {
                                         // A secret must never be promotable:
@@ -1112,9 +1131,17 @@ impl Inspector {
                                             }
                                             (true, _) => Settable::Theirs,
                                         };
-                                        if let Some(a) =
-                                            value_menu(ui, "env", row, &v.key, &v.value, settable)
-                                        {
+                                        // The DISPLAYED value, with the truthful
+                                        // one behind it, so "keep in settings"
+                                        // stores what the variable really is
+                                        // rather than `<root1>/…`.
+                                        let r = Row::var(
+                                            &v.key,
+                                            &v.value,
+                                            &truth.value,
+                                            settable,
+                                        );
+                                        if let Some(a) = value_menu(ui, "env", row, &r) {
                                             act = Some(a);
                                         }
                                     }
@@ -1155,6 +1182,67 @@ impl Inspector {
 /// undiscoverable — nobody right-clicks a label to find out whether anything
 /// happens. `Popup::menu` also distinguishes a click from a drag for free,
 /// which matters because these lines are long and selecting one is a drag.
+/// A row: what it says, and what it *is*.
+///
+/// **The display string and the value are not the same thing**, and keeping
+/// them apart is the whole point. A section knows it is showing a path; the
+/// menu should offer to open it because the value IS a path, not because the
+/// string starts with a slash. The alternative — which this replaces — was
+/// `folder_of`/`file_of` re-deriving from rendered text what the engine had
+/// known for certain and thrown away at `format!`: split on colons, take the
+/// first whitespace token, hope.
+///
+/// It also fixes anonymising. `display` is what you see and what "copy" puts
+/// on the clipboard, so a report stays scrubbed; `value` is the truth, so
+/// "open" still works when the row reads `<root1>/steam/…`. Under the old
+/// scheme the menu offered to open a path that did not exist.
+struct Row {
+    label: String,
+    display: String,
+    value: Value,
+}
+
+enum Value {
+    /// Nothing to do but copy it.
+    Text,
+    /// Somewhere on this filesystem, truthfully — never the anonymised form.
+    Path(std::path::PathBuf),
+    /// An environment variable, and what may be done about it.
+    Var { key: String, value: String, settable: Settable },
+}
+
+impl Row {
+    fn text(label: impl Into<String>, display: impl Into<String>) -> Self {
+        Row { label: label.into(), display: display.into(), value: Value::Text }
+    }
+
+    /// A row whose value is a real path. `display` may be anonymised; `path`
+    /// must not be, or the actions operate on a place that does not exist.
+    fn path(
+        label: impl Into<String>,
+        display: impl Into<String>,
+        path: impl Into<std::path::PathBuf>,
+    ) -> Self {
+        Row { label: label.into(), display: display.into(), value: Value::Path(path.into()) }
+    }
+
+    fn var(key: &str, display: impl Into<String>, value: &str, settable: Settable) -> Self {
+        Row {
+            label: key.to_string(),
+            display: display.into(),
+            value: Value::Var {
+                key: key.to_string(),
+                value: value.to_string(),
+                settable,
+            },
+        }
+    }
+
+    fn matches(&self, filter: &str) -> bool {
+        matches(filter, &[&self.label, &self.display])
+    }
+}
+
 /// What a row lets you do to settings, if anything.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Settable {
@@ -1166,110 +1254,85 @@ enum Settable {
     Ours(crate::render::edit::Scope),
 }
 
-fn value_menu(
-    ui: &mut egui::Ui,
-    salt: &str,
-    row: usize,
-    label: &str,
-    value: &str,
-    settable: Settable,
-) -> Option<Act> {
+fn value_menu(ui: &mut egui::Ui, salt: &str, index: usize, row: &Row) -> Option<Act> {
     // No explicit wrap: the value follows the window's setting. Read back off
     // the style rather than threaded through, so adding a call site cannot
     // forget it.
     let cut = ui.style().wrap_mode == Some(egui::TextWrapMode::Truncate);
     let response = ui.add(
-        egui::Label::new(egui::RichText::new(value).monospace()).sense(egui::Sense::click()),
+        egui::Label::new(egui::RichText::new(&row.display).monospace())
+            .sense(egui::Sense::click()),
     );
     // Nothing is lost to truncation: the whole value is a hover away, and the
     // menu below can copy it.
-    let response = if cut { response.on_hover_text(value) } else { response };
+    let response = if cut { response.on_hover_text(&row.display) } else { response };
 
     let mut act = None;
     // Keyed on the ROW, not the label. Labels repeat within a section — VR
     // lists three rows called `installed` — and identical ids make egui paint
     // "First use of widget ID …" in red across the data.
-    egui::Popup::menu(&response).id(egui::Id::new(("value-menu", salt, row))).show(|ui| {
+    egui::Popup::menu(&response).id(egui::Id::new(("value-menu", salt, index))).show(|ui| {
+        // Copying takes what is ON SCREEN, so an anonymised report stays
+        // anonymised on the clipboard. Opening takes the real value below.
         if ui.button("copy value").clicked() {
-            act = Some(Act::Copy(value.to_string()));
+            act = Some(Act::Copy(row.display.clone()));
         }
         // The whole line, because a value alone loses which field it was, and
         // a pasted "/mnt/…/pfx" tells a bug report nothing about what it is.
         if ui.button("copy line").clicked() {
-            act = Some(Act::Copy(format!("{label}  {value}")));
+            act = Some(Act::Copy(format!("{}  {}", row.label, row.display)));
         }
-        // The file itself first. On a log row "open the folder it is in" is
-        // one step short of the thing you wanted, which was to read the log.
-        if let Some(file) = file_of(value)
-            && ui.button("open this file").clicked()
-        {
-            act = Some(Act::Open(file));
-        }
-        if let Some(dir) = folder_of(value) {
-            if ui.button(format!("open {dir}")).clicked() {
-                act = Some(Act::Open(dir.clone()));
-            }
-            // Same reason as the links: handing a path to the desktop can fail
-            // where copying it cannot.
-            if ui.button("copy folder path").clicked() {
-                act = Some(Act::Copy(dir));
-            }
-        }
-        // Editing lives in here rather than in a column of its own. A third
-        // column was cut off at the right edge whenever a variable name ran
-        // long — a grid sizes its first column to content, so the button's
-        // share was whatever happened to be left, and often that was nothing.
-        //
-        // The two entries are the same gesture in both directions: the row
-        // you clicked is the one that changes, so a variable you set is
-        // removed from where you are looking at it rather than from a list
-        // somewhere else.
-        match settable {
-            Settable::No => {}
-            Settable::Theirs => {
-                if ui.button("keep in settings").clicked() {
-                    act = Some(Act::Promote(label.to_string(), value.to_string()));
+
+        match &row.value {
+            Value::Text => {}
+            Value::Path(path) => {
+                // Still a filesystem check, but of a path we were GIVEN
+                // rather than one recovered from rendered text.
+                if path.is_file() && ui.button("open this file").clicked() {
+                    act = Some(Act::Open(path.display().to_string()));
+                }
+                if let Some(dir) = folder_of(path) {
+                    if ui.button(format!("open {dir}")).clicked() {
+                        act = Some(Act::Open(dir.clone()));
+                    }
+                    // Same reason as the links: handing a path to the desktop
+                    // can fail where copying it cannot.
+                    if ui.button("copy folder path").clicked() {
+                        act = Some(Act::Copy(dir));
+                    }
                 }
             }
-            Settable::Ours(scope) => {
-                if ui.button(format!("remove from settings ({})", scope.label())).clicked() {
-                    act = Some(Act::Unset(label.to_string(), scope));
+            // Editing lives in here rather than in a column of its own. A
+            // third column was cut off at the right edge whenever a variable
+            // name ran long — a grid sizes its first column to content, so
+            // the button's share was whatever happened to be left.
+            //
+            // The two entries are the same gesture in both directions: the
+            // row you clicked is the one that changes.
+            Value::Var { key, value, settable } => match settable {
+                Settable::No => {}
+                Settable::Theirs => {
+                    if ui.button("keep in settings").clicked() {
+                        act = Some(Act::Promote(key.clone(), value.clone()));
+                    }
                 }
-            }
+                Settable::Ours(scope) => {
+                    if ui.button(format!("remove from settings ({})", scope.label())).clicked() {
+                        act = Some(Act::Unset(key.clone(), *scope));
+                    }
+                }
+            },
         }
     });
     act
 }
 
-/// The file this value refers to, if it is one that exists.
+/// The directory a path lives in, if it is there.
 ///
-/// Two candidates, in order: the whole value, because a log path may contain
-/// spaces; then its first word, because a chain row is `path arg arg`. Both
-/// must exist on disk — offering to open a file that is not there is worse
-/// than offering nothing, and log rows legitimately hold `(stderr)` and
-/// `(next to the executable)`, which are descriptions rather than paths.
-fn file_of(value: &str) -> Option<String> {
-    let whole = value.trim();
-    for candidate in [whole, whole.split_whitespace().next().unwrap_or("")] {
-        if candidate.starts_with('/') && std::path::Path::new(candidate).is_file() {
-            return Some(candidate.to_string());
-        }
-    }
-    None
-}
-
-/// The directory this value refers to, if it plainly refers to one.
-///
-/// Conservative on purpose. Only absolute paths, only the first entry of a
-/// colon-separated list (`LD_LIBRARY_PATH` is forty of them), and the value
-/// must actually exist — offering to open a directory that is not there is
-/// worse than offering nothing.
-fn folder_of(value: &str) -> Option<String> {
-    let first = value.split(':').next()?.trim();
-    if !first.starts_with('/') {
-        return None;
-    }
-    let path = std::path::Path::new(first);
+/// Now takes a `Path` rather than a rendered string, so the guessing is gone:
+/// no colon-splitting for `LD_LIBRARY_PATH`, no "does it start with a slash",
+/// no first-whitespace-token for a chain row. The caller said it was a path.
+fn folder_of(path: &std::path::Path) -> Option<String> {
     let dir = if path.is_dir() { path } else { path.parent()? };
     dir.is_dir().then(|| dir.to_string_lossy().into_owned())
 }
@@ -1338,29 +1401,24 @@ fn rows_section(
     ui: &mut egui::Ui,
     title: &str,
     filter: &str,
-    rows: &[(String, String)],
+    rows: &[Row],
     mono: bool,
 ) -> Option<Act> {
-    let kept: Vec<&(String, String)> = rows
-        .iter()
-        .filter(|(l, v)| matches(filter, &[l, v]))
-        .collect();
+    let kept: Vec<&Row> = rows.iter().filter(|r| r.matches(filter)).collect();
     if kept.is_empty() {
         return None;
     }
     let mut act = None;
     section(ui, title, |ui| {
         grid(ui, title, 2, |ui| {
-            for (row, (label, value)) in kept.iter().enumerate() {
-                label_cell(ui, label);
+            for (index, row) in kept.iter().enumerate() {
+                label_cell(ui, &row.label);
                 if mono {
-                    // The monospace sections are the ones holding paths, so
-                    // they are the ones where "open this" is worth offering.
-                    if let Some(a) = value_menu(ui, title, row, label, value, Settable::No) {
+                    if let Some(a) = value_menu(ui, title, index, row) {
                         act = Some(a);
                     }
                 } else {
-                    ui.add(egui::Label::new(value));
+                    ui.add(egui::Label::new(&row.display));
                 }
                 ui.end_row();
             }
