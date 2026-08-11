@@ -334,6 +334,7 @@ impl Inspector {
         act = self.gpu(ui).or(act);
         act = self.vulkan(ui).or(act);
         act = self.kernel(ui).or(act);
+        act = self.vr(ui).or(act);
         self.input_devices(ui);
         act = self.logs(ui).or(act);
         act = self.commands(ui).or(act);
@@ -872,7 +873,7 @@ impl Inspector {
 
     /// What the kernel offers, and what it does not.
     fn kernel(&self, ui: &mut egui::Ui) -> Option<Act> {
-        let kept: Vec<&crate::snapshot::KernelFact> = self
+        let kept: Vec<&crate::snapshot::Fact> = self
             .view()
             .kernel
             .iter()
@@ -905,6 +906,43 @@ impl Inspector {
                 }
             });
         });
+        act
+    }
+
+    /// OpenXR and OpenVR. Absent entirely on a machine with no VR.
+    fn vr(&self, ui: &mut egui::Ui) -> Option<Act> {
+        if self.view().vr.is_empty() {
+            return None;
+        }
+        let mut rows: Vec<(String, String)> = self
+            .view()
+            .vr
+            .iter()
+            .map(|f| (f.what.clone(), f.detail.clone()))
+            .collect();
+        for key in crate::engine::vr::OVERRIDES {
+            if let Some(v) = self.view().env.iter().find(|v| &v.key == key) {
+                rows.push(("override".to_string(), format!("{}={}", v.key, v.value)));
+            }
+        }
+
+        let concerns: Vec<&str> =
+            self.view().vr.iter().filter_map(|f| f.concern.as_deref()).collect();
+        let act = rows_section(ui, "VR", &self.filter, &rows, true);
+        // Concerns under the rows rather than beside them: they are sentences,
+        // and a sentence in a value column is unreadable at any width.
+        if !concerns.is_empty() && matches(&self.filter, &["vr", "openxr", "openvr"]) {
+            for c in concerns {
+                indented(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(c).color(ui.visuals().warn_fg_color),
+                        )
+                        .wrap(),
+                    );
+                });
+            }
+        }
         act
     }
 

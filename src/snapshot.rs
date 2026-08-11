@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever the document shape changes. Old snapshots are DISCARDED,
 /// never migrated — they are derived and disposable (spec §5.1).
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 6;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -43,7 +43,10 @@ pub struct Snapshot {
     /// Kernel features a Windows game depends on. A property of the machine,
     /// not of the launch, but it decides whether Proton's synchronisation
     /// works — and a silent fallback shows up as stutter, not as an error.
-    pub kernel: Vec<KernelFact>,
+    pub kernel: Vec<Fact>,
+    /// OpenXR and OpenVR: what is active, what is merely installed, and what
+    /// is about to be layered on top. Empty on a machine with no VR at all.
+    pub vr: Vec<Fact>,
     pub logs: Vec<LogTarget>,
     pub commands: Commands,
 
@@ -134,20 +137,23 @@ pub struct GraphicsCard {
     pub name: Option<String>,
 }
 
-/// One thing the kernel does or does not offer.
+/// One observation with an optional consequence.
+///
+/// Shared by the kernel and VR sections because they are the same shape —
+/// a label, what was found, and text only where the finding has a known
+/// consequence. Two identical structs would have drifted.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct KernelFact {
-    /// "kernel" | "fsync" | "ntsync" | "open files"
+pub struct Fact {
     pub what: String,
     pub detail: String,
     /// Set only where the absence has a known consequence.
     pub concern: Option<String>,
 }
 
-impl KernelFact {
+impl Fact {
     /// A fact with no opinion attached, which is most of them.
     pub fn plain(what: &str, detail: impl Into<String>) -> Self {
-        KernelFact { what: what.to_string(), detail: detail.into(), concern: None }
+        Fact { what: what.to_string(), detail: detail.into(), concern: None }
     }
 }
 
@@ -239,6 +245,7 @@ impl Snapshot {
             graphics: Graphics::default(),
             input_devices: Vec::new(),
             kernel: Vec::new(),
+            vr: Vec::new(),
             logs: Vec::new(),
             commands: Commands::default(),
             argv_lossy: false,

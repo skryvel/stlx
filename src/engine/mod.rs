@@ -17,6 +17,7 @@ pub mod prefix_details;
 pub mod redact;
 pub mod registry;
 pub mod runtime;
+pub mod vr;
 pub mod vulkan;
 
 use crate::snapshot::Snapshot;
@@ -81,6 +82,8 @@ pub fn build_snapshot(input: &LaunchInput) -> Snapshot {
     let (cards, workarounds, errs) = gpu::inspect(input, &snap.chain);
     snap.graphics = crate::snapshot::Graphics { cards, mesa_workarounds: workarounds };
     snap.errors.extend(errs);
+
+    snap.vr = vr::inspect(input);
 
     let (vulkan, errs) = vulkan::inspect(input);
     snap.vulkan = vulkan;

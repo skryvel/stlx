@@ -11,7 +11,7 @@
 //! else is reported plainly with no opinion attached.
 
 use crate::engine::input::LaunchInput;
-use crate::snapshot::{EngineError, KernelFact};
+use crate::snapshot::{EngineError, Fact};
 
 /// `futex_waitv` landed in 5.16, and it is what modern Proton's fsync uses.
 ///
@@ -22,19 +22,19 @@ use crate::snapshot::{EngineError, KernelFact};
 /// patched kernels.
 const FUTEX_WAITV_SINCE: (u32, u32) = (5, 16);
 
-pub fn inspect(input: &LaunchInput) -> (Vec<KernelFact>, Vec<EngineError>) {
+pub fn inspect(input: &LaunchInput) -> (Vec<Fact>, Vec<EngineError>) {
     let mut out = Vec::new();
     let mut errors = Vec::new();
 
     let release = read_trimmed(input, "/proc/sys/kernel/osrelease");
     match &release {
-        Some(r) => out.push(KernelFact::plain("kernel", r)),
+        Some(r) => out.push(Fact::plain("kernel", r)),
         None => errors.push(EngineError::new("kernel", "no /proc/sys/kernel/osrelease")),
     }
 
     if let Some(version) = release.as_deref().and_then(parse_version) {
         let ok = version >= FUTEX_WAITV_SINCE;
-        out.push(KernelFact {
+        out.push(Fact {
             what: "fsync".to_string(),
             detail: if ok {
                 "futex_waitv is available".to_string()
@@ -64,15 +64,15 @@ pub fn inspect(input: &LaunchInput) -> (Vec<KernelFact>, Vec<EngineError>) {
 /// Presence is not enough: the node ships root-only on some setups, and a
 /// device wine cannot open is the same as no device — except that everything
 /// says you have it. So this reports access, not existence.
-fn ntsync(input: &LaunchInput) -> KernelFact {
+fn ntsync(input: &LaunchInput) -> Fact {
     let path = input.resolve("/dev/ntsync");
     if !path.exists() {
-        return KernelFact::plain("ntsync", "absent (kernel 6.14+, and optional)");
+        return Fact::plain("ntsync", "absent (kernel 6.14+, and optional)");
     }
 
     match std::fs::OpenOptions::new().read(true).write(true).open(&path) {
-        Ok(_) => KernelFact::plain("ntsync", "present and usable"),
-        Err(e) => KernelFact {
+        Ok(_) => Fact::plain("ntsync", "present and usable"),
+        Err(e) => Fact {
             what: "ntsync".to_string(),
             detail: format!("present but not openable: {e}"),
             concern: Some(
@@ -90,7 +90,7 @@ fn ntsync(input: &LaunchInput) -> KernelFact {
 /// A game can want tens of thousands. The old 4096 default is a documented way
 /// to make esync fail, and it fails as a crash partway into a level rather
 /// than as anything that names a limit.
-fn open_files(input: &LaunchInput) -> Option<KernelFact> {
+fn open_files(input: &LaunchInput) -> Option<Fact> {
     let text = std::fs::read_to_string(input.resolve("/proc/self/limits")).ok()?;
     let line = text.lines().find(|l| l.starts_with("Max open files"))?;
     let mut fields = line.split_whitespace().skip(3);
@@ -98,7 +98,7 @@ fn open_files(input: &LaunchInput) -> Option<KernelFact> {
     let hard = fields.next()?.to_string();
 
     let low = hard.parse::<u64>().is_ok_and(|h| h < 4096);
-    Some(KernelFact {
+    Some(Fact {
         what: "open files".to_string(),
         detail: format!("{soft} soft, {hard} hard"),
         concern: low.then(|| {

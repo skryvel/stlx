@@ -139,7 +139,7 @@ fn candidate_paths(input: &LaunchInput) -> Vec<PathBuf> {
 /// The file is small and its shape is `{"runtime": {"name": …, "library_path": …}}`,
 /// but nothing here depends on it parsing — an unreadable file that exists
 /// still means a runtime is configured.
-fn runtime_name(path: &PathBuf) -> Option<String> {
+pub(crate) fn runtime_name(path: &PathBuf) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
     let value: serde_json::Value = serde_json::from_str(&text).ok()?;
     let runtime = value.get("runtime")?;
