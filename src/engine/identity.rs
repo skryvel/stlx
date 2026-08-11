@@ -55,7 +55,10 @@ pub fn resolve(input: &LaunchInput) -> (Identity, Vec<EngineError>) {
     let is_shortcut = appid >= SHORTCUT_THRESHOLD;
 
     let game_name = match appid {
-        0 => None,
+        // Outside Steam there is no appmanifest, but a launcher may have said
+        // so outright — Lutris exports GAME_NAME. Reading it beats reporting
+        // "(unknown game)" for everything that is not a Steam title.
+        0 => input.env.get("GAME_NAME").filter(|n| !n.trim().is_empty()).cloned(),
         id => read_game_name(input, id, &mut errors),
     };
 

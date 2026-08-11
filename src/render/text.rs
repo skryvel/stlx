@@ -241,6 +241,31 @@ fn elide(value: &str) -> String {
     format!("{head}… ({} chars, full value in --json)", value.chars().count())
 }
 
+/// What has been seen, and what to pass to `last`.
+///
+/// Needed because keys stopped being appids: a Lutris game is filed under its
+/// name, so "what can I ask about?" is no longer a thing you can guess.
+pub fn render_games(games: &[Snapshot]) -> String {
+    let mut o = String::new();
+    if games.is_empty() {
+        return "Nothing recorded yet. Launch a game once with stlx in its \
+                launch options.\n"
+            .to_string();
+    }
+
+    let _ = writeln!(o, "{} game(s) recorded\n", games.len());
+    for g in games {
+        let name = g.game_name.as_deref().unwrap_or("(unknown game)");
+        let _ = writeln!(o, "  {:<28} {name}", g.key);
+        // The chain's tail says more about a non-Steam game than its key does.
+        if let Some(exe) = g.chain.iter().find(|l| l.role == "game") {
+            let _ = writeln!(o, "  {:<28}   {}", "", exe.path);
+        }
+    }
+    let _ = writeln!(o, "\nstlx last <key>   stlx diff <key>   stlx prefix <key>");
+    o
+}
+
 /// Tier-1 (spec §11): what is installed, live. Not part of any snapshot.
 pub fn render_tools(tools: &[crate::engine::compat_tools::CompatTool]) -> String {
     let mut o = String::new();

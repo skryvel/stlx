@@ -96,6 +96,11 @@ fn classify(arg: &str) -> Option<&'static str> {
         "_v2-entry-point" => "slr-entry-point",
         n if n.starts_with("scout-on-soldier") => "slr-shim",
         "proton" => "proton",
+        // wine is a Windows layer, structurally the same as proton: the game
+        // is what it RUNS. Without this the chain stops at wine and every
+        // per-executable lookup — MangoHud's config, Mesa's workarounds —
+        // asks about wine rather than the game.
+        "wine" | "wine64" | "wine-preloader" => "wine",
         n if is_wrapper(n) => "wrapper",
         _ => "game",
     })
@@ -194,5 +199,19 @@ mod wrapper_tests {
     fn an_actual_game_is_still_the_game() {
         assert_eq!(classify("/games/AoE2DE/AoE2DE_s.exe"), Some("game"));
         assert_eq!(classify("/games/native-binary"), Some("game"));
+    }
+}
+
+#[cfg(test)]
+mod wine_tests {
+    use super::*;
+
+    #[test]
+    fn wine_is_a_windows_layer_and_the_exe_after_it_is_the_game() {
+        // Lutris runs `wine Game.exe`. Treating wine as the game hid the
+        // executable and pointed every per-game lookup at wine.
+        assert_eq!(classify("/usr/bin/wine"), Some("wine"));
+        assert_eq!(classify("/usr/bin/wine64"), Some("wine"));
+        assert_eq!(classify("/games/dx/DeusEx.exe"), Some("game"));
     }
 }

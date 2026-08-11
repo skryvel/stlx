@@ -29,6 +29,7 @@ fn main() {
         "diff" => diff(parsed),
         "prefix" => prefix(parsed),
         "tools" => tools(),
+        "games" => games(),
         other => {
             eprintln!("stlx: unknown mode '{other}'");
             usage();
@@ -600,6 +601,14 @@ fn tools() -> ! {
     std::process::exit(if tools.is_empty() { 1 } else { 0 });
 }
 
+/// What has been recorded, and under what key.
+fn games() -> ! {
+    let mut all = stlx::store::load_every(&read_roots());
+    all.sort_by(|a, b| a.key.cmp(&b.key));
+    print!("{}", stlx::render::text::render_games(&all));
+    std::process::exit(if all.is_empty() { 1 } else { 0 });
+}
+
 /// Compat tools, for a command run outside a launch.
 ///
 /// The library roots come from `STEAM_COMPAT_LIBRARY_PATHS` as recorded in
@@ -663,7 +672,8 @@ fn usage() {
          stlx last <appid> [--json|--gui] [--anonymous]  show the newest snapshot\n  \
          stlx diff <appid> [<from> <to>]                 what changed between launches\n  \
          stlx prefix <appid>                             what is inside the wine prefix\n  \
-         stlx tools                                      which compatibility tools are installed\n\n  \
+         stlx tools                                      which compatibility tools are installed\n  \
+         stlx games                                      what has been recorded, and its key\n\n  \
          --wait-vr [SECONDS]            hold until a VR runtime is ready (default 120)\n  \
          --wait-input [SECONDS|NAME]    hold until a controller is attached"
     );
