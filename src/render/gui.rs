@@ -148,6 +148,7 @@ pub fn show(
         editing,
         editor,
         notice: None,
+        undo: Vec::new(),
         state: std::rc::Rc::clone(&final_state),
         filter: ui_state.filter.clone(),
         decision: std::rc::Rc::clone(&decision),
@@ -201,6 +202,17 @@ struct Inspector {
     mode: Mode,
     editing: Option<Editing>,
     editor: crate::render::edit::Editor,
+    /// Configs as they were before each edit, most recent last.
+    ///
+    /// Cheap only because of decisions already made: config is one value we
+    /// own (spec §3), edits go through a handful of functions that take
+    /// `&mut Config`, and `save` already writes the whole file — so putting a
+    /// value back is symmetric with saving one. The launch is recomputed from
+    /// config, so an undo un-applies to the pending launch for nothing extra.
+    ///
+    /// Session-only. Undo that survived a restart would be a surprise, not a
+    /// convenience.
+    undo: Vec<crate::config::Config>,
     /// The result of the last edit, good or bad. Shown where the edit was
     /// made, because a silent save is indistinguishable from a broken button.
     notice: Option<(bool, String)>,
@@ -339,10 +351,28 @@ impl Inspector {
             }
             r
         });
-        if let Some((ok, message)) = &self.notice {
-            let colour =
-                if *ok { ui.visuals().weak_text_color() } else { ui.visuals().error_fg_color };
-            ui.colored_label(colour, message);
+        let mut undo = false;
+        ui.horizontal(|ui| {
+            if !self.undo.is_empty() {
+                // Scoped honestly: Open and Run have already happened outside
+                // this process and cannot be taken back, so this says what it
+                // covers rather than promising a general undo.
+                undo = ui
+                    .button("undo last settings change")
+                    .on_hover_text("settings only — copying, opening and running are not undone")
+                    .clicked();
+            }
+            if let Some((ok, message)) = &self.notice {
+                let colour = if *ok {
+                    ui.visuals().weak_text_color()
+                } else {
+                    ui.visuals().error_fg_color
+                };
+                ui.colored_label(colour, message);
+            }
+        });
+        if undo {
+            self.undo();
         }
         ui.separator();
 
@@ -533,10 +563,43 @@ impl Inspector {
     }
 
     fn reset_game(&mut self, key: &str) {
+        self.checkpoint();
         if let Some(editing) = self.editing.as_mut() {
             editing.config.games.remove(key);
         }
         self.save();
+    }
+
+    /// Remember the config as it is, before something changes it.
+    ///
+    /// **Coalesced**, or undo is unusable: a text field fires on every
+    /// keystroke, so a naive stack would need six presses to take back
+    /// `mangohud`. Consecutive states that differ only from the previous
+    /// push are collapsed by discarding a push identical to the last one.
+    fn checkpoint(&mut self) {
+        let Some(editing) = self.editing.as_ref() else { return };
+        if self.undo.last() == Some(&editing.config) {
+            return;
+        }
+        self.undo.push(editing.config.clone());
+        // A depth, not a history. Enough to take back a session's mistakes
+        // without holding every keystroke of one.
+        if self.undo.len() > 50 {
+            self.undo.remove(0);
+        }
+    }
+
+    /// Put the last remembered config back.
+    fn undo(&mut self) {
+        let Some(previous) = self.undo.pop() else { return };
+        if let Some(editing) = self.editing.as_mut() {
+            editing.config = previous;
+        }
+        self.save();
+        // `save` pushes nothing, but it does set a notice; say what happened.
+        if let Some((true, message)) = &mut self.notice {
+            *message = "undone".to_string();
+        }
     }
 
     /// Persist, and hand the config back so the caller can recompute.
@@ -668,6 +731,7 @@ impl Inspector {
     }
 
     fn set_compat_tool(&mut self, key: &str, choice: Option<String>) {
+        self.checkpoint();
         if let Some(editing) = self.editing.as_mut() {
             // Per game, always. A default Proton for every title is a thing
             // somebody might want and a thing nobody would expect from a
@@ -681,6 +745,7 @@ impl Inspector {
         match act {
             Act::Copy(_) => {}
             Act::Unset(key, scope) => {
+                self.checkpoint();
                 if let Some(editing) = self.editing.as_mut() {
                     crate::render::edit::unset_env(
                         &mut editing.config,
@@ -692,6 +757,7 @@ impl Inspector {
                 self.save();
             }
             Act::Promote(key, value) => {
+                self.checkpoint();
                 let scope = self.editor.scope;
                 if let Some(editing) = self.editing.as_mut() {
                     crate::render::edit::set_env(
@@ -721,6 +787,11 @@ impl Inspector {
     fn settings(&mut self, ui: &mut egui::Ui) {
         // Taken out and put back: the editor needs `&mut Config` while the
         // window needs `&mut self` for the save that follows.
+        // Checkpointed BEFORE the editor runs, so the remembered state is the
+        // one before this frame's edit. Pushing afterwards would remember the
+        // change itself and undo would do nothing.
+        self.checkpoint();
+
         let Some(mut editing) = self.editing.take() else { return };
         let scrub = self.anonymous.then_some(&self.scrubber);
         let changed = self.editor.show(ui, &mut editing.config, &self.filter, scrub);
@@ -728,6 +799,10 @@ impl Inspector {
 
         if changed {
             self.save();
+        } else {
+            // Nothing happened, so the checkpoint above is noise. Dropping it
+            // keeps one press of undo equal to one edit.
+            self.undo.pop();
         }
     }
 
