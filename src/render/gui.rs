@@ -129,7 +129,7 @@ pub fn show(
     let final_state = std::rc::Rc::new(std::cell::RefCell::new(ui_state.clone()));
 
     let editor = crate::render::edit::Editor::new(
-        snap.appid,
+        snap.key.clone(),
         editing.as_ref().map(|e| e.path.clone()).unwrap_or_default(),
     );
     // Built once, up front. Toggling the view must not mean recomputing rules
@@ -137,6 +137,7 @@ pub fn show(
     let anon = crate::anon::Scrubber::from_snapshot(&snap).snapshot(&snap);
     let app = Inspector {
         appid: snap.appid,
+        key: snap.key.clone(),
         truth: snap,
         anon,
         anonymous: ui_state.anonymous,
@@ -177,8 +178,11 @@ struct Inspector {
     truth: Snapshot,
     /// The same snapshot with home, username and library roots replaced.
     anon: Snapshot,
-    /// Identity, never a view: config keys and lookup links use the real id.
+    /// Identity, never a view: lookup links use the real appid, and config and
+    /// snapshots are filed under `key` — which is the appid for a Steam launch
+    /// and something stable for anything else.
     appid: u64,
+    key: String,
     /// Which of the two is on screen. Off by default: the common case is
     /// reading your own report, where `<home>` is strictly worse.
     anonymous: bool,
@@ -445,11 +449,11 @@ impl Inspector {
     /// just made reads as a broken tool. `describe` is the intention;
     /// `main` recomputes the launch itself when the window closes.
     fn applied(&mut self, ui: &mut egui::Ui) {
-        let key = self.appid.to_string();
+        let key = self.key.clone();
         let (changes, has_game_settings) = match &self.editing {
             Some(e) => (
                 crate::engine::apply::describe(
-                    &e.config.resolve(self.appid),
+                    &e.config.resolve(&self.key),
                     e.steam_choice.as_ref().map(|t| t.name.as_str()),
                 ),
                 e.config.games.contains_key(&key),
@@ -573,7 +577,7 @@ impl Inspector {
             None => "Steam's choice".to_string(),
         };
 
-        let key = self.appid.to_string();
+        let key = self.key.clone();
         let current: Option<String> = editing
             .config
             .games
@@ -668,7 +672,7 @@ impl Inspector {
                 if let Some(editing) = self.editing.as_mut() {
                     crate::render::edit::unset_env(
                         &mut editing.config,
-                        self.appid,
+                        &self.key,
                         scope,
                         &key,
                     );
@@ -680,7 +684,7 @@ impl Inspector {
                 if let Some(editing) = self.editing.as_mut() {
                     crate::render::edit::set_env(
                         &mut editing.config,
-                        self.appid,
+                        &self.key,
                         scope,
                         &key,
                         &value,

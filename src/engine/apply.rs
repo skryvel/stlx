@@ -286,7 +286,7 @@ mod tests {
         let mut cfg = Config::new();
         cfg.defaults.env.insert("MANGOHUD".into(), "1".into());
         let mut i = input();
-        let applied = apply(&mut i, &cfg.resolve(1145360), &[]);
+        let applied = apply(&mut i, &cfg.resolve("1145360"), &[]);
 
         assert_eq!(i.env.get("MANGOHUD").map(String::as_str), Some("1"));
         assert_eq!(applied.env_from_config.len(), 1);
@@ -302,7 +302,7 @@ mod tests {
         );
         let mut i = input();
         let original_len = i.command_os.len();
-        apply(&mut i, &cfg.resolve(1145360), &[]);
+        apply(&mut i, &cfg.resolve("1145360"), &[]);
 
         assert_eq!(i.command[0], "gamemoderun");
         assert_eq!(i.command[1], "mangohud");
@@ -315,7 +315,7 @@ mod tests {
         cfg.defaults.wrappers = vec!["".into()];
         let mut i = input();
         let before = i.command_os.clone();
-        let applied = apply(&mut i, &cfg.resolve(1145360), &[]);
+        let applied = apply(&mut i, &cfg.resolve("1145360"), &[]);
 
         assert_eq!(i.command_os, before, "the command must be untouched");
         assert!(!applied.errors.is_empty());
@@ -378,7 +378,7 @@ mod tests {
 
         let mut i = input_running(&current);
         let before = i.command_os.len();
-        let applied = apply(&mut i, &cfg.resolve(1145360), &tools);
+        let applied = apply(&mut i, &cfg.resolve("1145360"), &tools);
 
         assert!(i.command.iter().any(|a| a.ends_with("proton-other/proton")));
         assert!(!i.command.iter().any(|a| a.ends_with("proton-current/proton")));
@@ -397,7 +397,7 @@ mod tests {
 
         let mut i = input_running(&current);
         let before = i.command_os.clone();
-        let applied = apply(&mut i, &cfg.resolve(1145360), &tools);
+        let applied = apply(&mut i, &cfg.resolve("1145360"), &tools);
 
         assert_eq!(i.command_os, before);
         assert!(applied.errors.iter().any(|e| e.message.contains("is installed")));
@@ -413,7 +413,7 @@ mod tests {
         cfg.defaults.compat_tool = Some("proton-other".into());
         let mut i = input_running(&current);
         let before = i.command_os.clone();
-        let applied = apply(&mut i, &cfg.resolve(1145360), &tools);
+        let applied = apply(&mut i, &cfg.resolve("1145360"), &tools);
 
         assert_eq!(i.command_os, before);
         assert!(applied.errors.iter().any(|e| e.message.contains("not a Windows layer")));
@@ -431,7 +431,7 @@ mod tests {
         let mut cfg = Config::new();
         cfg.defaults.compat_tool = Some("proton-other".into());
         let mut i = input_running(&current);
-        let applied = apply(&mut i, &cfg.resolve(1145360), &tools);
+        let applied = apply(&mut i, &cfg.resolve("1145360"), &tools);
 
         assert!(i.command.iter().any(|a| a.ends_with("proton-other/proton")), "still swapped");
         assert!(applied.errors.iter().any(|e| e.message.contains("1628350")));
@@ -445,7 +445,7 @@ mod tests {
 
         let mut i = input_running(&current);
         let before = i.command_os.clone();
-        let applied = apply(&mut i, &cfg.resolve(1145360), &tools);
+        let applied = apply(&mut i, &cfg.resolve("1145360"), &tools);
 
         assert_eq!(i.command_os, before);
         assert!(applied.changes.is_empty(), "nothing was changed, so nothing is claimed");
@@ -461,7 +461,7 @@ mod tests {
         // The fixture's own Proton, which is not one of ours.
         let mut i = input();
         let before = i.command_os.clone();
-        let applied = apply(&mut i, &cfg.resolve(1145360), &tools);
+        let applied = apply(&mut i, &cfg.resolve("1145360"), &tools);
 
         assert_eq!(i.command_os, before);
         assert!(applied.errors.iter().any(|e| e.message.contains("no Proton in this command")));
@@ -488,7 +488,7 @@ mod tests {
             },
         );
 
-        let settings = cfg.resolve(1145360);
+        let settings = cfg.resolve("1145360");
         let mut i = input_running(&current);
         let applied = apply(&mut i, &settings, &tools);
         let described = describe(&settings, Some("proton-current"));
@@ -510,8 +510,8 @@ mod tests {
         cfg.defaults.wrappers = vec!["gamemoderun".into()];
 
         let mut i = input();
-        apply(&mut i, &cfg.resolve(1145360), &[]);
-        apply(&mut i, &cfg.resolve(1145360), &[]);
+        apply(&mut i, &cfg.resolve("1145360"), &[]);
+        apply(&mut i, &cfg.resolve("1145360"), &[]);
 
         assert_eq!(i.command[0], "gamemoderun");
         assert_eq!(i.command[1], "gamemoderun", "stacked, as it must be assumed to");
@@ -528,7 +528,7 @@ mod tests {
             Settings { wait_for_vr: Some(true), ..Default::default() },
         );
         let mut i = input();
-        let applied = apply(&mut i, &cfg.resolve(1145360), &[]);
+        let applied = apply(&mut i, &cfg.resolve("1145360"), &[]);
 
         let gates: Vec<&Change> =
             applied.changes.iter().filter(|c| c.what == "gate").collect();
@@ -544,7 +544,7 @@ mod tests {
         let mut cfg = Config::new();
         cfg.defaults.gate_timeout_secs = Some(90);
         let mut i = input();
-        assert!(apply(&mut i, &cfg.resolve(1145360), &[]).changes.is_empty());
+        assert!(apply(&mut i, &cfg.resolve("1145360"), &[]).changes.is_empty());
     }
 
     #[test]
@@ -553,7 +553,7 @@ mod tests {
         let mut i = input();
         let before_cmd = i.command_os.clone();
         let before_env = i.env.clone();
-        let applied = apply(&mut i, &cfg.resolve(1145360), &[]);
+        let applied = apply(&mut i, &cfg.resolve("1145360"), &[]);
 
         assert_eq!(i.command_os, before_cmd);
         assert_eq!(i.env, before_env);

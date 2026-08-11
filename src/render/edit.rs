@@ -53,27 +53,27 @@ pub enum Moved {
 // The config mutations live outside the widgets so they can be tested without
 // a window, and so a misplaced click cannot mean a subtly wrong config.
 
-fn scoped(config: &mut Config, appid: u64, scope: Scope) -> &mut Settings {
+fn scoped<'a>(config: &'a mut Config, key: &str, scope: Scope) -> &'a mut Settings {
     match scope {
         Scope::Default => &mut config.defaults,
-        Scope::Game => config.games.entry(appid.to_string()).or_default(),
+        Scope::Game => config.games.entry(key.to_string()).or_default(),
     }
 }
 
-pub fn get(config: &Config, appid: u64, scope: Scope) -> Option<&Settings> {
+pub fn get<'a>(config: &'a Config, key: &str, scope: Scope) -> Option<&'a Settings> {
     match scope {
         Scope::Default => Some(&config.defaults),
-        Scope::Game => config.games.get(&appid.to_string()),
+        Scope::Game => config.games.get(key),
     }
 }
 
-pub fn set_env(config: &mut Config, appid: u64, scope: Scope, key: &str, value: &str) {
-    scoped(config, appid, scope).env.insert(key.to_string(), value.to_string());
+pub fn set_env(config: &mut Config, game: &str, scope: Scope, key: &str, value: &str) {
+    scoped(config, game, scope).env.insert(key.to_string(), value.to_string());
 }
 
-pub fn unset_env(config: &mut Config, appid: u64, scope: Scope, key: &str) {
-    scoped(config, appid, scope).env.remove(key);
-    prune(config, appid);
+pub fn unset_env(config: &mut Config, game: &str, scope: Scope, key: &str) {
+    scoped(config, game, scope).env.remove(key);
+    prune(config, game);
 }
 
 /// Move a variable between scopes, keeping its value.
@@ -81,25 +81,25 @@ pub fn unset_env(config: &mut Config, appid: u64, scope: Scope, key: &str) {
 /// Not a remove plus an add at the call site: doing it in one place is what
 /// guarantees the value survives, and losing a value while "just changing the
 /// scope" is exactly the kind of quiet damage this tool exists to prevent.
-pub fn move_env(config: &mut Config, appid: u64, from: Scope, key: &str) -> Moved {
+pub fn move_env(config: &mut Config, game: &str, from: Scope, key: &str) -> Moved {
     let to = from.other();
 
-    let Some(value) = get(config, appid, from).and_then(|s| s.env.get(key)).cloned() else {
+    let Some(value) = get(config, game, from).and_then(|s| s.env.get(key)).cloned() else {
         return Moved::Nothing;
     };
 
     // Checked BEFORE removing anything. A move that finds a different value
     // waiting has two decisions in front of it and no way to know which one
     // was meant, so it makes neither.
-    if let Some(existing) = get(config, appid, to).and_then(|s| s.env.get(key))
+    if let Some(existing) = get(config, game, to).and_then(|s| s.env.get(key))
         && *existing != value
     {
         return Moved::Blocked { existing: existing.clone() };
     }
 
-    scoped(config, appid, from).env.remove(key);
-    scoped(config, appid, to).env.insert(key.to_string(), value);
-    prune(config, appid);
+    scoped(config, game, from).env.remove(key);
+    scoped(config, game, to).env.insert(key.to_string(), value);
+    prune(config, game);
     Moved::Ok
 }
 
@@ -107,10 +107,9 @@ pub fn move_env(config: &mut Config, appid: u64, from: Scope, key: &str) -> Move
 ///
 /// An empty `[games.440]` is harmless but it is also a lie: it says somebody
 /// configured this game. Removing the last setting should leave no trace.
-fn prune(config: &mut Config, appid: u64) {
-    let key = appid.to_string();
-    if config.games.get(&key).is_some_and(|s| *s == Settings::default()) {
-        config.games.remove(&key);
+fn prune(config: &mut Config, game: &str) {
+    if config.games.get(game).is_some_and(|s| *s == Settings::default()) {
+        config.games.remove(game);
     }
 }
 
@@ -131,7 +130,7 @@ pub fn is_on(value: &str) -> bool {
 // ------------------------------------------------------------------ widgets
 
 pub struct Editor {
-    pub appid: u64,
+    pub key: String,
     /// Shown in the section header.
     ///
     /// "Set for every game" implies a file somewhere, and a UI that offers the
@@ -150,9 +149,9 @@ pub struct Editor {
 }
 
 impl Editor {
-    pub fn new(appid: u64, config_path: std::path::PathBuf) -> Self {
+    pub fn new(key: String, config_path: std::path::PathBuf) -> Self {
         Editor {
-            appid,
+            key,
             config_path,
             scope: Scope::Game,
             adding: None,
@@ -170,7 +169,7 @@ impl Editor {
         // first because it is the one being looked at.
         let mut rows: Vec<(Scope, String, String)> = Vec::new();
         for scope in [Scope::Game, Scope::Default] {
-            if let Some(s) = get(config, self.appid, scope) {
+            if let Some(s) = get(config, self.key.as_str(), scope) {
                 rows.extend(s.env.iter().map(|(k, v)| (scope, k.clone(), v.clone())));
             }
         }
@@ -186,8 +185,8 @@ impl Editor {
         // Counted up front: the closure below needs `config` mutably, so
         // anything read from it has to be read first.
         let counts = [
-            (Scope::Game, get(config, self.appid, Scope::Game).map_or(0, |s| s.env.len())),
-            (Scope::Default, get(config, self.appid, Scope::Default).map_or(0, |s| s.env.len())),
+            (Scope::Game, get(config, self.key.as_str(), Scope::Game).map_or(0, |s| s.env.len())),
+            (Scope::Default, get(config, self.key.as_str(), Scope::Default).map_or(0, |s| s.env.len())),
         ];
 
         section(ui, &format!("Settings ({})", rows.len()), |ui| {
@@ -304,10 +303,10 @@ impl Editor {
         for action in pending {
             changed = true;
             match action {
-                Action::Set(scope, key, value) => set_env(config, self.appid, scope, &key, &value),
-                Action::Unset(scope, key) => unset_env(config, self.appid, scope, &key),
+                Action::Set(scope, key, value) => set_env(config, self.key.as_str(), scope, &key, &value),
+                Action::Unset(scope, key) => unset_env(config, self.key.as_str(), scope, &key),
                 Action::Move(scope, key) => {
-                    if let Moved::Blocked { existing } = move_env(config, self.appid, scope, &key)
+                    if let Moved::Blocked { existing } = move_env(config, self.key.as_str(), scope, &key)
                     {
                         self.refused = Some(format!(
                             "{key} is already set to \"{existing}\" for {} — remove one of the \
@@ -364,7 +363,7 @@ impl Editor {
             ui.label("     ");
             value_widget(ui, "add-value", hint.map(|h| &h.kind), &mut self.add_value);
             if ui.button(format!("set for {}", self.scope.label())).clicked() {
-                set_env(config, self.appid, self.scope, &name, &self.add_value);
+                set_env(config, self.key.as_str(), self.scope, &name, &self.add_value);
                 self.adding = None;
                 self.add_value.clear();
                 changed = true;
@@ -511,8 +510,8 @@ mod tests {
     #[test]
     fn an_edit_lands_in_the_scope_it_was_made_in() {
         let mut c = Config::new();
-        set_env(&mut c, 440, Scope::Game, "PROTON_LOG", "1");
-        set_env(&mut c, 440, Scope::Default, "MANGOHUD", "1");
+        set_env(&mut c, "440", Scope::Game, "PROTON_LOG", "1");
+        set_env(&mut c, "440", Scope::Default, "MANGOHUD", "1");
 
         assert_eq!(c.games["440"].env["PROTON_LOG"], "1");
         assert_eq!(c.defaults.env["MANGOHUD"], "1");
@@ -526,10 +525,10 @@ mod tests {
         // PROTON_LOG=0 that was already there. Two values are two decisions,
         // and nothing here can know which was meant.
         let mut c = Config::new();
-        set_env(&mut c, 440, Scope::Game, "PROTON_LOG", "1");
-        set_env(&mut c, 440, Scope::Default, "PROTON_LOG", "0");
+        set_env(&mut c, "440", Scope::Game, "PROTON_LOG", "1");
+        set_env(&mut c, "440", Scope::Default, "PROTON_LOG", "0");
 
-        let outcome = move_env(&mut c, 440, Scope::Game, "PROTON_LOG");
+        let outcome = move_env(&mut c, "440", Scope::Game, "PROTON_LOG");
         assert_eq!(outcome, Moved::Blocked { existing: "0".to_string() });
         // Both survive, untouched.
         assert_eq!(c.games["440"].env["PROTON_LOG"], "1");
@@ -540,10 +539,10 @@ mod tests {
     fn moving_onto_an_identical_value_is_allowed() {
         // Nothing is lost, so refusing would be pedantry.
         let mut c = Config::new();
-        set_env(&mut c, 440, Scope::Game, "MANGOHUD", "1");
-        set_env(&mut c, 440, Scope::Default, "MANGOHUD", "1");
+        set_env(&mut c, "440", Scope::Game, "MANGOHUD", "1");
+        set_env(&mut c, "440", Scope::Default, "MANGOHUD", "1");
 
-        assert_eq!(move_env(&mut c, 440, Scope::Game, "MANGOHUD"), Moved::Ok);
+        assert_eq!(move_env(&mut c, "440", Scope::Game, "MANGOHUD"), Moved::Ok);
         assert!(!c.games.contains_key("440"));
         assert_eq!(c.defaults.env["MANGOHUD"], "1");
     }
@@ -551,7 +550,7 @@ mod tests {
     #[test]
     fn moving_something_that_is_not_there_says_so() {
         let mut c = Config::new();
-        assert_eq!(move_env(&mut c, 440, Scope::Game, "NOPE"), Moved::Nothing);
+        assert_eq!(move_env(&mut c, "440", Scope::Game, "NOPE"), Moved::Nothing);
     }
 
     #[test]
@@ -559,8 +558,8 @@ mod tests {
         // The whole point of one function rather than a remove and an add at
         // the call site.
         let mut c = Config::new();
-        set_env(&mut c, 440, Scope::Game, "DXVK_HUD", "fps,compiler");
-        assert_eq!(move_env(&mut c, 440, Scope::Game, "DXVK_HUD"), Moved::Ok);
+        set_env(&mut c, "440", Scope::Game, "DXVK_HUD", "fps,compiler");
+        assert_eq!(move_env(&mut c, "440", Scope::Game, "DXVK_HUD"), Moved::Ok);
 
         assert_eq!(c.defaults.env["DXVK_HUD"], "fps,compiler");
         assert!(!c.games.contains_key("440"), "and the emptied game section goes");
@@ -570,17 +569,17 @@ mod tests {
     fn removing_the_last_setting_leaves_no_trace() {
         // An empty [games.440] claims somebody configured this game.
         let mut c = Config::new();
-        set_env(&mut c, 440, Scope::Game, "PROTON_LOG", "1");
-        unset_env(&mut c, 440, Scope::Game, "PROTON_LOG");
+        set_env(&mut c, "440", Scope::Game, "PROTON_LOG", "1");
+        unset_env(&mut c, "440", Scope::Game, "PROTON_LOG");
         assert!(c.games.is_empty());
     }
 
     #[test]
     fn a_game_section_with_other_settings_survives_its_last_variable() {
         let mut c = Config::new();
-        set_env(&mut c, 440, Scope::Game, "PROTON_LOG", "1");
+        set_env(&mut c, "440", Scope::Game, "PROTON_LOG", "1");
         c.games.get_mut("440").unwrap().compat_tool = Some("Proton 8.0".into());
-        unset_env(&mut c, 440, Scope::Game, "PROTON_LOG");
+        unset_env(&mut c, "440", Scope::Game, "PROTON_LOG");
 
         assert_eq!(c.games["440"].compat_tool.as_deref(), Some("Proton 8.0"));
     }

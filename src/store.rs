@@ -7,9 +7,12 @@
 use crate::snapshot::{SCHEMA_VERSION, Snapshot};
 use std::path::{Path, PathBuf};
 
-/// `<state_root>/stlx/snapshots/<appid>/`
-pub fn snapshot_dir(state_root: &Path, appid: u64) -> PathBuf {
-    state_root.join("stlx").join("snapshots").join(appid.to_string())
+/// `<state_root>/stlx/snapshots/<key>/`
+///
+/// Keyed on the snapshot's `key`, not its appid: outside Steam every launch
+/// had appid 0 and they all shared one directory.
+pub fn snapshot_dir(state_root: &Path, key: &str) -> PathBuf {
+    state_root.join("stlx").join("snapshots").join(key)
 }
 
 /// The Flatpak Steam sandbox's state root, where a `snap` running inside the
@@ -24,7 +27,7 @@ pub fn flatpak_state_root(home: &Path) -> PathBuf {
 /// Pruning touches ONLY this root: a `snap` inside the Flatpak sandbox must
 /// never delete host-side history it cannot properly see.
 pub fn write(state_root: &Path, snap: &Snapshot, keep: usize) -> std::io::Result<PathBuf> {
-    let dir = snapshot_dir(state_root, snap.appid);
+    let dir = snapshot_dir(state_root, &snap.key);
     std::fs::create_dir_all(&dir)?;
 
     let path = unique_path(&dir, snap.recorded_at_unix);
@@ -39,11 +42,11 @@ pub fn write(state_root: &Path, snap: &Snapshot, keep: usize) -> std::io::Result
 ///
 /// Roots are searched in order and an earlier root wins an identical
 /// timestamp, so callers pass the host root before the Flatpak one.
-pub fn load_latest(roots: &[PathBuf], appid: u64) -> Option<Snapshot> {
+pub fn load_latest(roots: &[PathBuf], key: &str) -> Option<Snapshot> {
     let mut best: Option<Snapshot> = None;
 
     for root in roots {
-        let dir = snapshot_dir(root, appid);
+        let dir = snapshot_dir(root, key);
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
 
         for entry in entries.filter_map(|e| e.ok()) {
@@ -62,11 +65,11 @@ pub fn load_latest(roots: &[PathBuf], appid: u64) -> Option<Snapshot> {
 ///
 /// Roots are merged into one sequence, because under Flatpak Steam a game's
 /// history can legitimately be split across both (spec §8).
-pub fn load_all(roots: &[PathBuf], appid: u64) -> Vec<Snapshot> {
+pub fn load_all(roots: &[PathBuf], key: &str) -> Vec<Snapshot> {
     let mut all: Vec<Snapshot> = Vec::new();
 
     for root in roots {
-        let Ok(entries) = std::fs::read_dir(snapshot_dir(root, appid)) else { continue };
+        let Ok(entries) = std::fs::read_dir(snapshot_dir(root, key)) else { continue };
         all.extend(entries.filter_map(|e| e.ok()).filter_map(|e| read_valid(&e.path())));
     }
 
@@ -80,19 +83,15 @@ pub fn load_all(roots: &[PathBuf], appid: u64) -> Vec<Snapshot> {
 /// what Steam has told us over time. Only the newest per game, because this
 /// answers "where are things now", and older launches would just repeat it.
 pub fn load_every(roots: &[PathBuf]) -> Vec<Snapshot> {
-    let mut appids: Vec<u64> = Vec::new();
+    let mut keys: Vec<String> = Vec::new();
     for root in roots {
         let Ok(entries) = std::fs::read_dir(root.join("stlx").join("snapshots")) else { continue };
-        appids.extend(
-            entries
-                .filter_map(|e| e.ok())
-                .filter_map(|e| e.file_name().to_string_lossy().parse::<u64>().ok()),
-        );
+        keys.extend(entries.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()));
     }
-    appids.sort_unstable();
-    appids.dedup();
+    keys.sort();
+    keys.dedup();
 
-    appids.into_iter().filter_map(|id| load_latest(roots, id)).collect()
+    keys.iter().filter_map(|k| load_latest(roots, k)).collect()
 }
 
 /// Parse a snapshot, rejecting anything whose schema we do not speak.
@@ -199,10 +198,10 @@ mod tests {
         for ts in 1_000..1_011 {
             write(&root, &snap_at(440, ts), 10).unwrap();
         }
-        assert_eq!(count_snapshots(&root, 440), 10);
+        assert_eq!(count_snapshots(&root, "440"), 10);
         // The oldest is the one that went.
-        assert!(load_latest(std::slice::from_ref(&root), 440).is_some());
-        assert_eq!(load_latest(&[root], 440).unwrap().recorded_at_unix, 1_010);
+        assert!(load_latest(std::slice::from_ref(&root), "440").is_some());
+        assert_eq!(load_latest(&[root], "440").unwrap().recorded_at_unix, 1_010);
     }
 
     #[test]
@@ -217,8 +216,8 @@ mod tests {
         for ts in 2_000..2_005 {
             write(&host, &snap_at(440, ts), 2).unwrap();
         }
-        assert_eq!(count_snapshots(&flatpak, 440), 1);
-        assert_eq!(count_snapshots(&host, 440), 2);
+        assert_eq!(count_snapshots(&flatpak, "440"), 1);
+        assert_eq!(count_snapshots(&host, "440"), 2);
     }
 
     #[test]
@@ -227,7 +226,7 @@ mod tests {
         let flatpak = tmpdir("newest-flatpak");
         write(&host, &snap_at(440, 1_000), 10).unwrap();
         write(&flatpak, &snap_at(440, 2_000), 10).unwrap();
-        let got = load_latest(&[host, flatpak], 440).unwrap();
+        let got = load_latest(&[host, flatpak], "440").unwrap();
         assert_eq!(got.recorded_at_unix, 2_000);
     }
 
@@ -236,7 +235,7 @@ mod tests {
         let host = tmpdir("only-host");
         let flatpak = tmpdir("only-flatpak");
         write(&flatpak, &snap_at(440, 1_234), 10).unwrap();
-        let got = load_latest(&[host, flatpak], 440).unwrap();
+        let got = load_latest(&[host, flatpak], "440").unwrap();
         assert_eq!(got.recorded_at_unix, 1_234);
     }
 
@@ -250,7 +249,7 @@ mod tests {
         b.game_name = Some("flatpak".into());
         write(&host, &a, 10).unwrap();
         write(&flatpak, &b, 10).unwrap();
-        let got = load_latest(&[host, flatpak], 440).unwrap();
+        let got = load_latest(&[host, flatpak], "440").unwrap();
         assert_eq!(got.game_name.as_deref(), Some("host"));
     }
 
@@ -258,10 +257,10 @@ mod tests {
     fn a_foreign_schema_is_skipped_not_an_error() {
         let root = tmpdir("schema");
         write(&root, &snap_at(440, 1_000), 10).unwrap();
-        let dir = snapshot_dir(&root, 440);
+        let dir = snapshot_dir(&root, "440");
         std::fs::write(dir.join("2000.json"), r#"{"schema":0,"appid":440}"#).unwrap();
         // The unreadable future/past snapshot is ignored, not fatal.
-        let got = load_latest(&[root], 440).unwrap();
+        let got = load_latest(&[root], "440").unwrap();
         assert_eq!(got.recorded_at_unix, 1_000);
     }
 
@@ -270,11 +269,11 @@ mod tests {
         let root = tmpdir("collide");
         write(&root, &snap_at(440, 7_000), 10).unwrap();
         write(&root, &snap_at(440, 7_000), 10).unwrap();
-        assert_eq!(count_snapshots(&root, 440), 2);
+        assert_eq!(count_snapshots(&root, "440"), 2);
     }
 
-    fn count_snapshots(root: &std::path::Path, appid: u64) -> usize {
-        std::fs::read_dir(snapshot_dir(root, appid))
+    fn count_snapshots(root: &std::path::Path, key: &str) -> usize {
+        std::fs::read_dir(snapshot_dir(root, key))
             .map(|d| d.filter_map(|e| e.ok()).count())
             .unwrap_or(0)
     }

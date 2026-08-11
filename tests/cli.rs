@@ -373,3 +373,71 @@ fn a_relocated_report_still_describes_the_whole_chain() {
     // And stlx's own plumbing never reaches the report.
     assert!(!report.contains("STLX_HEAD"), "internal variable leaked:\n{report}");
 }
+
+#[test]
+fn non_steam_games_are_filed_apart_rather_than_all_under_zero() {
+    // Measured before the fix: two different Lutris games both landed in
+    // `snapshots/0`, because everything identity-related keyed off SteamAppId
+    // and outside Steam there is none. Per-game settings could never match
+    // either — one section, every game.
+    let tmp = std::env::temp_dir().join(format!("stlx-lutris-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    for name in ["Some RPG", "Another Game"] {
+        run_stlx(
+            &["snap", "/bin/true"],
+            &[
+                ("XDG_STATE_HOME", tmp.to_str().unwrap()),
+                ("GAME_NAME", name),
+                // Lutris sets this per LAUNCH, not per game — see below.
+                ("LUTRIS_GAME_UUID", "0d2c4f6a-1111-2222-3333-444455556666"),
+            ],
+        );
+    }
+
+    let dirs = tmp.join("stlx").join("snapshots");
+    let mut found: Vec<String> = std::fs::read_dir(&dirs)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    found.sort();
+    assert_eq!(found, ["lutris-another-game", "lutris-some-rpg"]);
+}
+
+#[test]
+fn one_lutris_game_stays_one_game_across_launches() {
+    // The trap: LUTRIS_GAME_UUID looks like the obvious identity and is a
+    // fresh uuid4() every launch (monitored_command.py:135), so keying on it
+    // would file every single run separately. GAME_NAME is the stable one.
+    let tmp = std::env::temp_dir().join(format!("stlx-lutris1-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    for uuid in ["aaaa-1", "bbbb-2", "cccc-3"] {
+        run_stlx(
+            &["snap", "/bin/true"],
+            &[
+                ("XDG_STATE_HOME", tmp.to_str().unwrap()),
+                ("GAME_NAME", "Some RPG"),
+                ("LUTRIS_GAME_UUID", uuid),
+            ],
+        );
+    }
+
+    let dirs = tmp.join("stlx").join("snapshots");
+    assert_eq!(std::fs::read_dir(&dirs).unwrap().count(), 1, "one game, one directory");
+}
+
+#[test]
+fn a_steam_game_is_still_filed_under_its_appid() {
+    // Nothing existing may move: snapshots already on disk and `[games.813780]`
+    // in someone's config have to keep working.
+    let tmp = std::env::temp_dir().join(format!("stlx-steamkey-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    run_stlx(
+        &["snap", "/bin/true"],
+        &[("XDG_STATE_HOME", tmp.to_str().unwrap()), ("SteamAppId", "813780")],
+    );
+    assert!(tmp.join("stlx").join("snapshots").join("813780").is_dir());
+}

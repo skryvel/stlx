@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever the document shape changes. Old snapshots are DISCARDED,
 /// never migrated — they are derived and disposable (spec §5.1).
-pub const SCHEMA_VERSION: u32 = 7;
+pub const SCHEMA_VERSION: u32 = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -15,6 +15,9 @@ pub struct Snapshot {
 
     // ---- identity (Task 7) ----
     pub appid: u64,
+    /// What this game is filed under — see `engine::identity::key`. Equal to
+    /// `appid` for a Steam launch, so nothing existing moves.
+    pub key: String,
     pub game_name: Option<String>,
     pub is_shortcut: bool,
     /// Unix epoch seconds. Sorts correctly; needs no formatting dependency.
@@ -235,6 +238,7 @@ impl Snapshot {
         Snapshot {
             schema: SCHEMA_VERSION,
             appid,
+            key: appid.to_string(),
             game_name: None,
             is_shortcut: false,
             recorded_at_unix: 0,

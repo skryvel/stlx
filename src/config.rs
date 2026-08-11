@@ -91,8 +91,8 @@ impl Config {
     ///
     /// Environment variables merge key by key rather than wholesale, so a game
     /// that sets one variable does not discard the defaults' others.
-    pub fn resolve(&self, appid: u64) -> ResolvedSettings {
-        let game = self.games.get(&appid.to_string());
+    pub fn resolve(&self, key: &str) -> ResolvedSettings {
+        let game = self.games.get(key);
 
         let mut env: BTreeMap<String, Resolved<String>> = self
             .defaults
@@ -285,7 +285,7 @@ mod tests {
         game.wait_for_vr = Some(true);
         cfg.games.insert("611670".into(), game);
 
-        let r = cfg.resolve(611670);
+        let r = cfg.resolve("611670");
 
         // Overridden by the game…
         assert_eq!(r.env["PROTON_LOG"].value, "1");
@@ -301,7 +301,7 @@ mod tests {
     fn a_game_with_no_entry_gets_the_defaults() {
         let mut cfg = Config::new();
         cfg.defaults.env.insert("MANGOHUD".into(), "1".into());
-        let r = cfg.resolve(999);
+        let r = cfg.resolve("999");
         assert_eq!(r.env["MANGOHUD"].origin, Origin::Default);
     }
 

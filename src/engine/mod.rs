@@ -41,6 +41,7 @@ pub fn build_snapshot(input: &LaunchInput) -> Snapshot {
 
     let (identity, identity_errors) = identity::resolve(input);
     let mut snap = Snapshot::empty(identity.appid);
+    snap.key = identity.key;
     snap.game_name = identity.game_name;
     snap.is_shortcut = identity.is_shortcut;
     snap.recorded_at_unix = identity.recorded_at_unix;

@@ -52,7 +52,7 @@ fn resolve_launch(
     command: &[OsString],
     redact: bool,
     cfg: &stlx::config::Config,
-    appid: u64,
+    key: &str,
     tools: &[stlx::engine::compat_tools::CompatTool],
     extra_errors: &[stlx::snapshot::EngineError],
 ) -> (
@@ -64,7 +64,7 @@ fn resolve_launch(
     let mut input =
         stlx::engine::input::LaunchInput::from_process(command.to_vec(), redact);
 
-    let settings = cfg.resolve(appid);
+    let settings = cfg.resolve(key);
     let applied = stlx::engine::apply::apply(&mut input, &settings, tools);
 
     // The environment the game will actually inherit. `apply` only writes into
@@ -191,11 +191,9 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
         let (mut cfg, load_outcome) = stlx::config::load(&cfg_path, now);
         let mut save = parsed.options.save;
 
-        let appid = probe
-            .env
-            .get("SteamAppId")
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(0);
+        // The same key the snapshot will carry: config has to be resolved
+        // before `apply`, which is before the snapshot exists.
+        let key = stlx::engine::identity::game_key(&probe);
 
         // Errors that belong to this run rather than to the launch, so they
         // survive a recompute instead of being re-derived from nothing.
@@ -227,7 +225,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
         // Enumerated only when something needs them: a configured Windows
         // layer, or a window that offers to change it. Otherwise this is a
         // handful of pointless directory reads in front of a waiting game.
-        let tools = if cfg.resolve(appid).compat_tool.is_some() || show_window {
+        let tools = if cfg.resolve(&key).compat_tool.is_some() || show_window {
             let roots =
                 stlx::engine::compat_tools::library_roots(&probe.env, &probe.steam_root);
             stlx::engine::compat_tools::list(&probe.steam_root, &roots).0
@@ -239,7 +237,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
             &command,
             parsed.options.redact,
             &cfg,
-            appid,
+            &key,
             &tools,
             &extra,
         );
@@ -326,7 +324,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
                             &command,
                             parsed.options.redact,
                             &cfg,
-                            appid,
+                            &key,
                             &tools,
                             &extra,
                         );
@@ -418,12 +416,10 @@ fn run_gate(
 }
 
 fn last(parsed: stlx::cli::Parsed) -> ! {
-    let Some(appid) = parsed
-        .command
-        .first()
-        .and_then(|a| a.to_string_lossy().parse::<u64>().ok())
+    // Any key, not just an appid: a Lutris game is filed under its name.
+    let Some(key) = parsed.command.first().map(|a| a.to_string_lossy().into_owned())
     else {
-        eprintln!("stlx: last needs an appid");
+        eprintln!("stlx: last needs a game key (an appid, or what `stlx games` lists)");
         usage();
         std::process::exit(2);
     };
@@ -432,7 +428,7 @@ fn last(parsed: stlx::cli::Parsed) -> ! {
     let gui = parsed.command.iter().any(|a| a == "--gui");
     let anonymous = parsed.command.iter().any(|a| a == "--anonymous");
 
-    match stlx::store::load_latest(&read_roots(), appid) {
+    match stlx::store::load_latest(&read_roots(), &key) {
         Some(snap) => {
             // Render-time only. The stored file stays locally truthful; what
             // changes is the copy on its way to a bug report.
@@ -474,7 +470,7 @@ fn last(parsed: stlx::cli::Parsed) -> ! {
         }
         None => {
             eprintln!(
-                "stlx: no snapshot for appid {appid} — it has never launched under stlx.\n\
+                "stlx: nothing filed under {key} — it has never launched under stlx.\n\
                  Add this to its Steam launch options and start it once:\n\
                  \n    stlx snap %command%\n"
             );
@@ -520,16 +516,16 @@ fn diff(parsed: stlx::cli::Parsed) -> ! {
     let args: Vec<String> =
         parsed.command.iter().map(|a| a.to_string_lossy().into_owned()).collect();
 
-    let Some(appid) = args.first().and_then(|a| a.parse::<u64>().ok()) else {
-        eprintln!("stlx: diff needs an appid");
+    let Some(key) = args.first().cloned() else {
+        eprintln!("stlx: diff needs a game key");
         usage();
         std::process::exit(2);
     };
 
-    let all = stlx::store::load_all(&read_roots(), appid);
+    let all = stlx::store::load_all(&read_roots(), &key);
     if all.len() < 2 {
         eprintln!(
-            "stlx: appid {appid} has {} snapshot(s); diff needs two.\n\
+            "stlx: {key} has {} snapshot(s); diff needs two.\n\
              Launch it again under stlx and there will be something to compare.",
             all.len()
         );
@@ -567,23 +563,19 @@ fn diff(parsed: stlx::cli::Parsed) -> ! {
 /// Deliberately not part of any snapshot: `snap` never leaves tier 0, and a
 /// prefix's contents change independently of the launch a snapshot records.
 fn prefix(parsed: stlx::cli::Parsed) -> ! {
-    let Some(appid) = parsed
-        .command
-        .first()
-        .and_then(|a| a.to_string_lossy().parse::<u64>().ok())
-    else {
-        eprintln!("stlx: prefix needs an appid");
+    let Some(key) = parsed.command.first().map(|a| a.to_string_lossy().into_owned()) else {
+        eprintln!("stlx: prefix needs a game key");
         usage();
         std::process::exit(2);
     };
 
-    let Some(snap) = stlx::store::load_latest(&read_roots(), appid) else {
-        eprintln!("stlx: no snapshot for appid {appid}, so the prefix path is unknown");
+    let Some(snap) = stlx::store::load_latest(&read_roots(), &key) else {
+        eprintln!("stlx: nothing filed under {key}, so the prefix path is unknown");
         std::process::exit(1);
     };
 
     let Some(path) = stlx::engine::prefix_details::path_from_snapshot(&snap) else {
-        eprintln!("stlx: appid {appid} has no wine prefix (native game, or never created)");
+        eprintln!("stlx: {key} has no wine prefix (native game, or never created)");
         std::process::exit(1);
     };
 
