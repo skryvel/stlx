@@ -25,3 +25,10 @@ lto = true
 # Deliberately NOT panic = "abort", despite it being a natural size win here:
 # catch_unwind (Task 19) requires unwinding, and it is what keeps a panicking
 # engine from aborting a game launch. See spec §9.
+
+[profile.dev]
+# Debuginfo is most of what a debug link has to chew through, and this crate
+# links five binaries per `cargo test`. Line tables keep backtraces pointing at
+# real lines, which is the whole debugging surface here — the alternative to a
+# backtrace in this project is a fixture, not a debugger.
+debug = "line-tables-only"

@@ -1,11 +1,57 @@
 # Building
 
+## Faster iteration (optional)
+
+Nothing here changes the shipped artifact, and none of it is required.
+
+The default linker is GNU `ld`, and this crate links **five** binaries on every
+`cargo test` — the lib's tests, the bin's, and one per file under `tests/` —
+each against the whole eframe dependency tree. Linking, not compiling, is what
+the edit-test loop is spent on.
+
+Measured here, touching `src/lib.rs` and running `cargo test --no-run`:
+
+| | time |
+| --- | --- |
+| default (GNU `ld`) | 7.9 s |
+| mold | 3.4 s |
+| mold + `line-tables-only` | 1.3 s |
+
+`line-tables-only` is already in `Cargo.toml`: it needs no tools and keeps
+`file:line` in backtraces, which is the whole debugging surface here — the
+alternative to a backtrace in this project is a fixture, not a debugger.
+
+mold is opt-in per machine, because a clone that fails to build for want of a
+linker is a bad first five minutes. Install `mold`, then:
+
+```sh
+mkdir -p .cargo && cat > .cargo/config.toml <<'EOF'
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-Clink-arg=-fuse-ld=mold"]
+EOF
+```
+
+`.cargo/` is gitignored. gcc drives mold directly, so clang is not needed.
+
+**With that file present, prefix release builds with `RUSTFLAGS=`** (below). zig
+ships its own linker and ignores `-fuse-ld`, so the flag does no harm to the
+artifact — verified, the glibc floor is unchanged — but it prints `argument
+unused during compilation`, which is noise in the one build whose warnings you
+actually want to read. An empty `RUSTFLAGS` overrides the config file and
+silences it.
+
+(A `warning: linker stderr: ignoring deprecated linker optimization setting '1'`
+from zig is unrelated to any of this and appears either way.)
+
 ## The artifact to ship
 
 ```sh
 cargo install cargo-zigbuild            # once; needs zig on PATH
-cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.28
+RUSTFLAGS= cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.28
 ```
+
+(`RUSTFLAGS=` matters only if you opted into mold above; it is harmless
+otherwise.)
 
 Produces `target/x86_64-unknown-linux-gnu/release/stlx` — ~17 MB, GUI included,
 requiring **glibc 2.28 or newer** (Debian 10, RHEL 8, Ubuntu 18.10, SteamOS).
