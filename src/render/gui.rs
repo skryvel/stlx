@@ -748,7 +748,7 @@ impl Inspector {
             // value. A grid is the only one of the three that gives aligned
             // columns AND wrapping.
             grid(ui, "chain", 2, |ui| {
-                for link in kept {
+                for (row, link) in kept.iter().enumerate() {
                     ui.label(egui::RichText::new(&link.role).strong());
                     // Args belong WITH the command, not below its version:
                     // `proton waitforexitandrun` is one thought, and splitting
@@ -758,7 +758,7 @@ impl Inspector {
                         line.push(' ');
                         line.push_str(&link.args.join(" "));
                     }
-                    if let Some(a) = value_menu(ui, "chain", &link.role, &line, Settable::No) {
+                    if let Some(a) = value_menu(ui, "chain", row, &link.role, &line, Settable::No) {
                         act = Some(a);
                     }
                     ui.end_row();
@@ -809,9 +809,9 @@ impl Inspector {
         let mut act = None;
         section(ui, "Storage", |ui| {
             grid(ui, "storage", 2, |ui| {
-                for (what, where_, concern) in &kept {
+                for (row, (what, where_, concern)) in kept.iter().enumerate() {
                     label_cell(ui, what);
-                    if let Some(a) = value_menu(ui, "storage", what, where_, Settable::No) {
+                    if let Some(a) = value_menu(ui, "storage", row, what, where_, Settable::No) {
                         act = Some(a);
                     }
                     ui.end_row();
@@ -890,9 +890,11 @@ impl Inspector {
         let mut act = None;
         section(ui, "Kernel", |ui| {
             grid(ui, "kernel", 2, |ui| {
-                for f in kept {
+                for (row, f) in kept.iter().enumerate() {
                     label_cell(ui, &f.what);
-                    if let Some(a) = value_menu(ui, "kernel", &f.what, &f.detail, Settable::No) {
+                    if let Some(a) =
+                        value_menu(ui, "kernel", row, &f.what, &f.detail, Settable::No)
+                    {
                         act = Some(a);
                     }
                     ui.end_row();
@@ -979,7 +981,7 @@ impl Inspector {
         }
         let mut act = None;
         section(ui, "Logs", |ui| {
-            for log in kept {
+            for (row, log) in kept.iter().enumerate() {
                 ui.horizontal(|ui| {
                     let (text, colour) = if log.enabled {
                         ("on", ui.visuals().text_color())
@@ -991,7 +993,7 @@ impl Inspector {
                         egui::Label::new(egui::RichText::new(text).color(colour)),
                     );
                     ui.add_sized([70.0, 18.0], egui::Label::new(&log.what));
-                    if let Some(a) = value_menu(ui, "logs", &log.what, &log.path, Settable::No) {
+                    if let Some(a) = value_menu(ui, "logs", row, &log.what, &log.path, Settable::No) {
                         act = Some(a);
                     }
                 });
@@ -1085,7 +1087,7 @@ impl Inspector {
                         .default_open(open)
                         .show(ui, |ui| {
                             grid(ui, &format!("env-{origin}"), 2, |ui| {
-                                for v in group {
+                                for (row, v) in group.iter().enumerate() {
                                     ui.monospace(&v.key);
                                     if v.redacted {
                                         // A secret must never be promotable:
@@ -1111,7 +1113,7 @@ impl Inspector {
                                             (true, _) => Settable::Theirs,
                                         };
                                         if let Some(a) =
-                                            value_menu(ui, "env", &v.key, &v.value, settable)
+                                            value_menu(ui, "env", row, &v.key, &v.value, settable)
                                         {
                                             act = Some(a);
                                         }
@@ -1167,6 +1169,7 @@ enum Settable {
 fn value_menu(
     ui: &mut egui::Ui,
     salt: &str,
+    row: usize,
     label: &str,
     value: &str,
     settable: Settable,
@@ -1183,7 +1186,10 @@ fn value_menu(
     let response = if cut { response.on_hover_text(value) } else { response };
 
     let mut act = None;
-    egui::Popup::menu(&response).id(egui::Id::new(("value-menu", salt, label))).show(|ui| {
+    // Keyed on the ROW, not the label. Labels repeat within a section — VR
+    // lists three rows called `installed` — and identical ids make egui paint
+    // "First use of widget ID …" in red across the data.
+    egui::Popup::menu(&response).id(egui::Id::new(("value-menu", salt, row))).show(|ui| {
         if ui.button("copy value").clicked() {
             act = Some(Act::Copy(value.to_string()));
         }
@@ -1345,12 +1351,12 @@ fn rows_section(
     let mut act = None;
     section(ui, title, |ui| {
         grid(ui, title, 2, |ui| {
-            for (label, value) in kept {
+            for (row, (label, value)) in kept.iter().enumerate() {
                 label_cell(ui, label);
                 if mono {
                     // The monospace sections are the ones holding paths, so
                     // they are the ones where "open this" is worth offering.
-                    if let Some(a) = value_menu(ui, title, label, value, Settable::No) {
+                    if let Some(a) = value_menu(ui, title, row, label, value, Settable::No) {
                         act = Some(a);
                     }
                 } else {
