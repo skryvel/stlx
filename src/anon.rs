@@ -14,9 +14,29 @@ use crate::snapshot::Snapshot;
 
 pub struct Scrubber {
     /// Literal → placeholder, longest literal first.
-    paths: Vec<(String, &'static str)>,
+    paths: Vec<(String, String)>,
     /// Replaced only on word boundaries. See `replace_word`.
-    words: Vec<(String, &'static str)>,
+    words: Vec<(String, String)>,
+}
+
+/// Add a place worth hiding, numbered so two of them never look like one.
+///
+/// **Numbering is not decoration.** A game on one drive and its prefix on
+/// another rendered as `<mount>` twice, which reads as one location and is the
+/// opposite of what the report is for. Distinct places get distinct names.
+///
+/// A path already present keeps the placeholder it already has. That is what
+/// ties the sections together: a library's anchor and the mount it sits on are
+/// usually the same directory, so the second caller finds the first's name and
+/// `<root1>` appears in both the prefix path and the storage row.
+fn add(list: &mut Vec<(String, String)>, path: String, kind: &str) {
+    // `/` would turn every path in the report into a placeholder, and it hides
+    // nothing anyway.
+    if path.len() <= 1 || path == "/" || list.iter().any(|(p, _)| *p == path) {
+        return;
+    }
+    let n = list.iter().filter(|(_, ph)| ph.starts_with(&format!("<{kind}"))).count() + 1;
+    list.push((path, format!("<{kind}{n}>")));
 }
 
 impl Scrubber {
@@ -28,53 +48,56 @@ impl Scrubber {
     pub fn from_snapshot(snap: &Snapshot) -> Self {
         let get = |key: &str| snap.env.iter().find(|v| v.key == key).map(|v| v.value.clone());
 
-        let mut paths: Vec<(String, &'static str)> = Vec::new();
+        let mut paths: Vec<(String, String)> = Vec::new();
 
-        // Library roots first only in intent; ordering is fixed below by
-        // length, which is what actually matters.
+        // The anchor is the directory ABOVE the library, not the library
+        // itself. `/mnt/games/steam/steamapps` anchors at `/mnt/games`, so the
+        // report keeps `<root1>/steam/steamapps/…` — the layout survives and
+        // only the location goes. It is also, on the usual setup, exactly the
+        // mount point, which is what makes storage and paths line up.
         if let Some(libs) = get("STEAM_COMPAT_LIBRARY_PATHS") {
             for lib in libs.split(':').filter(|p| !p.is_empty()) {
-                // The value names `<root>/steamapps`; the root is one up, and
-                // it is the root someone would recognise as theirs.
-                if let Some(root) = std::path::Path::new(lib).parent() {
-                    paths.push((root.to_string_lossy().into_owned(), "<root>"));
+                if let Some(anchor) = std::path::Path::new(lib).parent().and_then(|p| p.parent()) {
+                    add(&mut paths, anchor.to_string_lossy().into_owned(), "root");
                 }
             }
         }
         for key in ["STEAM_COMPAT_CLIENT_INSTALL_PATH", "STEAM_BASE_FOLDER"] {
-            if let Some(v) = get(key) {
-                paths.push((v, "<root>"));
+            if let Some(dir) = get(key)
+                && let Some(anchor) = std::path::Path::new(&dir).parent()
+            {
+                add(&mut paths, anchor.to_string_lossy().into_owned(), "root");
             }
         }
-        if let Some(home) = get("HOME") {
-            paths.push((home, "<home>"));
-        }
 
-        // Mount points last, so a mount that IS the home directory keeps the
-        // more informative `<home>` when the two rules tie on length.
-        //
-        // These need their own rule because a mount point is a PARENT of the
-        // library root — `/mnt/games` above `/mnt/games/steam` — so no rule
-        // derived from the library path can ever match it. Storage was the one
-        // section still naming the machine in anonymous mode.
+        // Mount points need their own rule because a mount is a PARENT of what
+        // it holds, so nothing derived from a library path reaches it. Added
+        // after the anchors, so a mount that IS an anchor keeps `<rootN>` and
+        // the two sections agree.
         for fs in &snap.filesystems {
-            paths.push((fs.mount_point.clone(), "<mount>"));
+            add(&mut paths, fs.mount_point.clone(), "mount");
         }
 
-        paths.retain(|(from, _)| from.len() > 1 && from != "/");
-        // Longest first, or `/home/you` eats the front of
-        // `/home/you/.local/share/Steam` and the longer rule never fires.
-        paths.sort_by_key(|(from, _)| std::cmp::Reverse(from.len()));
-        paths.dedup_by(|a, b| a.0 == b.0);
+        if let Some(home) = get("HOME")
+            && home.len() > 1
+            && !paths.iter().any(|(p, _)| *p == home)
+        {
+            paths.push((home, "<home>".to_string()));
+        }
 
-        let mut words: Vec<(String, &'static str)> = Vec::new();
+        // Longest first, or `/home/you` eats the front of
+        // `/home/you/.local/share` and the longer rule never fires.
+        paths.sort_by_key(|(from, _)| std::cmp::Reverse(from.len()));
+
+        let mut words: Vec<(String, String)> = Vec::new();
         for key in ["USER", "LOGNAME", "USERNAME"] {
-            if let Some(v) = get(key).filter(|v| v.len() > 1) {
-                words.push((v, "<user>"));
+            if let Some(v) = get(key).filter(|v| v.len() > 1)
+                && !words.iter().any(|(w, _)| *w == v)
+            {
+                words.push((v, "<user>".to_string()));
             }
         }
         words.sort_by_key(|(from, _)| std::cmp::Reverse(from.len()));
-        words.dedup_by(|a, b| a.0 == b.0);
 
         Scrubber { paths, words }
     }
@@ -83,7 +106,7 @@ impl Scrubber {
         let mut out = s.to_string();
         for (from, to) in &self.paths {
             if out.contains(from.as_str()) {
-                out = out.replace(from.as_str(), to);
+                out = out.replace(from.as_str(), to.as_str());
             }
         }
         for (from, to) in &self.words {
@@ -187,6 +210,16 @@ mod tests {
         s
     }
 
+    fn fs_on(mount: &str) -> crate::snapshot::Filesystem {
+        crate::snapshot::Filesystem {
+            what: "prefix".to_string(),
+            path: format!("{mount}/somewhere"),
+            mount_point: mount.to_string(),
+            fstype: "btrfs".to_string(),
+            concern: None,
+        }
+    }
+
     fn scrubber() -> Scrubber {
         Scrubber::from_snapshot(&snap_with(&[
             ("HOME", "/home/user"),
@@ -197,25 +230,77 @@ mod tests {
     }
 
     #[test]
-    fn library_roots_and_home_become_placeholders() {
+    fn a_library_keeps_its_layout_and_loses_only_its_location() {
+        // The anchor is the directory ABOVE the library, so the shape of the
+        // install survives — which is most of what makes a report readable.
         let s = scrubber();
         assert_eq!(
             s.text("/mnt/games/steam/steamapps/common/Hades/Hades.exe"),
-            "<root>/steamapps/common/Hades/Hades.exe"
+            "<root1>/steam/steamapps/common/Hades/Hades.exe"
         );
-        assert_eq!(s.text("/home/user/Documents"), "<home>/Documents");
+    }
+
+    #[test]
+    fn a_path_and_the_drive_it_is_on_get_the_same_name() {
+        // The point of the whole exercise. `<root1>` in a path and `<mount1>`
+        // in the storage row are two names for one place, and a reader cannot
+        // tell they are the same — so the mount reuses the anchor's name when
+        // they are the same directory.
+        let mut snap = snap_with(&[(
+            "STEAM_COMPAT_LIBRARY_PATHS",
+            "/mnt/games/steam/steamapps",
+        )]);
+        snap.filesystems = vec![fs_on("/mnt/games")];
+
+        let out = Scrubber::from_snapshot(&snap).snapshot(&snap);
+        assert_eq!(out.filesystems[0].mount_point, "<root1>");
+
+        let s = Scrubber::from_snapshot(&snap);
+        assert_eq!(
+            s.text("/mnt/games/steam/steamapps/compatdata/1/pfx"),
+            "<root1>/steam/steamapps/compatdata/1/pfx",
+            "the same <root1> as the storage row, so the two correlate"
+        );
+    }
+
+    #[test]
+    fn two_drives_never_look_like_one() {
+        // A game on one drive with its prefix on another rendered as <mount>
+        // twice, which reads as a single location — the opposite of what a
+        // storage section is for.
+        let mut snap = snap_with(&[]);
+        snap.filesystems = vec![fs_on("/mnt/fast"), fs_on("/mnt/slow")];
+
+        let out = Scrubber::from_snapshot(&snap).snapshot(&snap);
+        assert_eq!(out.filesystems[0].mount_point, "<mount1>");
+        assert_eq!(out.filesystems[1].mount_point, "<mount2>");
+    }
+
+    #[test]
+    fn a_mount_unrelated_to_any_library_gets_its_own_name() {
+        let mut snap = snap_with(&[(
+            "STEAM_COMPAT_LIBRARY_PATHS",
+            "/mnt/games/steam/steamapps",
+        )]);
+        // The library anchors at /mnt/games; the filesystem is mounted higher.
+        snap.filesystems = vec![fs_on("/mnt")];
+
+        let out = Scrubber::from_snapshot(&snap).snapshot(&snap);
+        assert_eq!(out.filesystems[0].mount_point, "<mount1>");
+        assert_eq!(Scrubber::from_snapshot(&snap).text("/mnt/games/steam/x"), "<root1>/steam/x");
     }
 
     #[test]
     fn the_longest_rule_wins() {
-        // /home/user is a prefix of the Steam install path. Replacing it first
-        // would leave `<home>/.local/share/Steam`, and the longer rule that
-        // was supposed to produce `<root>` could then never match.
+        // /home/user is a prefix of the Steam client path's anchor. Replacing
+        // it first would leave `<home>/.local/share`, and the longer rule that
+        // was supposed to fire could then never match.
         let s = scrubber();
         assert_eq!(
             s.text("/home/user/.local/share/Steam/ubuntu12_32/reaper"),
-            "<root>/ubuntu12_32/reaper"
+            "<root2>/Steam/ubuntu12_32/reaper"
         );
+        assert_eq!(s.text("/home/user/Documents"), "<home>/Documents");
     }
 
     #[test]
@@ -242,41 +327,10 @@ mod tests {
     }
 
     #[test]
-    fn a_mount_point_above_the_library_is_scrubbed_too() {
-        // The leak: STEAM_COMPAT_LIBRARY_PATHS gives `/mnt/games/steam`,
-        // so `<root>` never matches the `/mnt/games` the Storage
-        // section actually prints.
-        let mut snap = snap_with(&[
-            ("HOME", "/home/user"),
-            ("STEAM_COMPAT_LIBRARY_PATHS", "/mnt/games/steam/steamapps"),
-        ]);
-        snap.filesystems = vec![crate::snapshot::Filesystem {
-            what: "prefix".to_string(),
-            path: "/mnt/games/steam/steamapps/compatdata/1".to_string(),
-            mount_point: "/mnt/games".to_string(),
-            fstype: "btrfs".to_string(),
-            concern: None,
-        }];
-
-        let out = Scrubber::from_snapshot(&snap).snapshot(&snap);
-        assert_eq!(out.filesystems[0].mount_point, "<mount>");
-        // And the longer rule still wins where it applies.
-        assert_eq!(out.filesystems[0].path, "<root>/steamapps/compatdata/1");
-    }
-
-    #[test]
-    fn a_mount_that_is_home_keeps_the_more_informative_name() {
-        let mut snap = snap_with(&[("HOME", "/home/user")]);
-        snap.filesystems = vec![crate::snapshot::Filesystem {
-            what: "prefix".to_string(),
-            path: "/home/user/x".to_string(),
-            mount_point: "/home/user".to_string(),
-            fstype: "ext4".to_string(),
-            concern: None,
-        }];
-
-        let out = Scrubber::from_snapshot(&snap).snapshot(&snap);
-        assert_eq!(out.filesystems[0].mount_point, "<home>");
+    fn a_root_of_slash_is_ignored() {
+        // HOME=/ would otherwise turn every path in the report into <home>.
+        let s = Scrubber::from_snapshot(&snap_with(&[("HOME", "/")]));
+        assert_eq!(s.text("/usr/bin/proton"), "/usr/bin/proton");
     }
 
     #[test]
@@ -292,13 +346,7 @@ mod tests {
             ("STEAM_COMPAT_LIBRARY_PATHS", "/mnt/games/steam/steamapps"),
         ]);
         snap.game_name = Some("A Game".to_string());
-        snap.filesystems = vec![crate::snapshot::Filesystem {
-            what: "prefix".to_string(),
-            path: "/mnt/games/steam/steamapps/compatdata/1".to_string(),
-            mount_point: "/mnt/games".to_string(),
-            fstype: "btrfs".to_string(),
-            concern: None,
-        }];
+        snap.filesystems = vec![fs_on("/mnt/games")];
         snap.chain = vec![crate::snapshot::ChainLink {
             role: "game".to_string(),
             path: "/mnt/games/steam/steamapps/common/G/g.exe".to_string(),
@@ -322,17 +370,11 @@ mod tests {
         for leak in ["/home/user", "/mnt/games"] {
             assert!(!json.contains(leak), "{leak} survived into:\n{json}");
         }
-        // The variable NAMES are not identifying and must survive, or the
-        // report stops being a report.
+        // Variable NAMES are not identifying and must survive, or the report
+        // stops being a report.
         assert!(json.contains("STEAM_COMPAT_LIBRARY_PATHS"));
         assert!(json.contains("btrfs"));
-    }
-
-    #[test]
-    fn a_root_of_slash_is_ignored() {
-        // HOME=/ would otherwise turn every path in the report into <home>…
-        let s = Scrubber::from_snapshot(&snap_with(&[("HOME", "/")]));
-        assert_eq!(s.text("/usr/bin/proton"), "/usr/bin/proton");
+        assert!(json.contains("steamapps"), "the layout is the useful part");
     }
 
     #[test]
