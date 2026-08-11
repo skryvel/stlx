@@ -8,12 +8,30 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+/// How the outer stlx hands the already-run part of the launch to the inner
+/// one.
+///
+/// Separated by ASCII Unit Separator, NOT by NUL: an environment value IS a
+/// NUL-terminated string, so a NUL cannot appear inside one — `set_var`
+/// rejects it outright. Spaces and newlines are both legal in argv, which
+/// rules out the obvious separators; 0x1f is the character the encoding was
+/// invented for.
+pub const HEAD_VAR: &str = "STLX_HEAD";
+pub const HEAD_SEP: char = '\u{1f}';
+
 pub struct LaunchInput {
     /// The game's command, already stripped of stlx's own mode and flags by
     /// `cli::parse`. Original bytes — used for exec, never lossily converted.
     pub command_os: Vec<OsString>,
     /// Lossy display form, used for the snapshot.
     pub command: Vec<String>,
+    /// The part of the launch that ran BEFORE us, when stlx has relocated
+    /// itself behind Steam's reaper (see `main::relocate`). Empty otherwise.
+    ///
+    /// Kept separate because the two halves are used for different things:
+    /// `command_os` is what gets `exec`d, and `head ++ command` is what the
+    /// report describes. Merging them would exec the head a second time.
+    pub head: Vec<String>,
     pub command_lossy: bool,
     pub env: BTreeMap<String, String>,
     /// Whether to redact secrets at capture. From `--no-redact`.
@@ -39,13 +57,22 @@ impl LaunchInput {
             command_os.iter().map(|a| a.to_string_lossy().into_owned()).collect();
         let command_lossy = command_os.iter().any(|a| a.to_str().is_none());
 
-        let env: BTreeMap<String, String> = std::env::vars_os()
+        let mut env: BTreeMap<String, String> = std::env::vars_os()
             .map(|(k, v)| {
                 (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())
             })
             .collect();
 
+        // Taken OUT of the environment: it is stlx talking to itself, not part
+        // of the launch, and leaving it in would put our own plumbing in every
+        // report and in every pasted bug report.
+        let head = env
+            .remove(HEAD_VAR)
+            .map(|v| v.split(HEAD_SEP).filter(|s| !s.is_empty()).map(str::to_string).collect())
+            .unwrap_or_default();
+
         LaunchInput {
+            head,
             steam_root: default_steam_root(&env),
             state_root: default_state_root(&env),
             fs_root: PathBuf::from("/"),
@@ -71,6 +98,7 @@ impl LaunchInput {
         let mut input = LaunchInput {
             command_os: command.iter().map(OsString::from).collect(),
             command,
+            head: Vec::new(),
             command_lossy: false,
             redact: true,
             // Placeholder: rerooted below, once `resolve` has an fs_root to work with.
@@ -96,6 +124,7 @@ impl LaunchInput {
         LaunchInput {
             command_os: Vec::new(),
             command: Vec::new(),
+            head: Vec::new(),
             command_lossy: false,
             env: self.env.clone(),
             redact: self.redact,
@@ -103,6 +132,16 @@ impl LaunchInput {
             state_root: self.state_root.clone(),
             fs_root: self.fs_root.clone(),
         }
+    }
+
+    /// The whole launch as the report should describe it.
+    ///
+    /// Anything answering "what did Steam run" uses this; anything that runs
+    /// or edits the command uses `command_os`. The distinction only matters
+    /// after a relocation, but getting it backwards there would exec the
+    /// scaffolding twice.
+    pub fn full_command(&self) -> Vec<String> {
+        self.head.iter().chain(self.command.iter()).cloned().collect()
     }
 
     /// Reroot an ABSOLUTE path under `fs_root`.

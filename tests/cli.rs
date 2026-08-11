@@ -12,6 +12,13 @@ fn run_stlx(args: &[&str], env: &[(&str, &str)]) -> Output {
     cmd.args(args);
     // Never write into the developer's real state directory.
     cmd.env("XDG_STATE_HOME", &tmp);
+    // And never open a window. `inspect` blocks until someone closes one, so a
+    // test that reaches it on a machine WITH a display hangs the suite and
+    // puts windows on the developer's screen — which is exactly what happened
+    // when this was left to each test to remember. Overridable below, but no
+    // test has wanted to.
+    cmd.env("DISPLAY", "");
+    cmd.env("WAYLAND_DISPLAY", "");
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -267,6 +274,9 @@ fn installing_signal_handlers_does_not_disturb_the_cardinal_rule() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_stlx"))
         .args(["inspect", "/bin/touch", marker.to_str().unwrap()])
         .env("XDG_STATE_HOME", &tmp)
+        // This one builds its own Command, so it does not inherit the
+        // harness's blanking and has to do it itself — `inspect` on a machine
+        // with a display opens a window and waits for a human.
         .env("DISPLAY", "")
         .env("WAYLAND_DISPLAY", "")
         .stderr(Stdio::piped())
@@ -288,4 +298,78 @@ fn signals_are_not_caught_on_the_silent_path() {
     // Steam believed it had stopped it.
     let out = run_stlx(&["snap", "/bin/echo", "PLAYED"], &[]);
     assert_eq!(stdout(&out), "PLAYED");
+}
+
+/// A stand-in for Valve's reaper: runs whatever follows the `--`.
+fn fake_reaper(dir: &std::path::Path) -> std::path::PathBuf {
+    let path = dir.join("reaper");
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(
+        &path,
+        "#!/bin/sh\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\nexec \"$@\"\n",
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&path).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+    std::fs::set_permissions(&path, perms).unwrap();
+    path
+}
+
+#[test]
+fn relocating_behind_the_reaper_still_launches_the_game() {
+    // The whole point of the rewrite is that Steam's Stop can reach the
+    // window — but the thing that must not break is the launch. This runs the
+    // real relocation through a stand-in reaper and checks the game started.
+    let tmp = std::env::temp_dir().join(format!("stlx-reloc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let reaper = fake_reaper(&tmp);
+    let marker = tmp.join("LAUNCHED");
+
+    let out = run_stlx(
+        &[
+            "inspect",
+            reaper.to_str().unwrap(),
+            "SteamLaunch",
+            "AppId=4245",
+            "--",
+            "/bin/touch",
+            marker.to_str().unwrap(),
+        ],
+        &[("XDG_STATE_HOME", tmp.to_str().unwrap())],
+    );
+
+    assert!(
+        marker.exists(),
+        "the game must still start after relocation: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn a_launch_with_no_reaper_is_left_completely_alone() {
+    // Lutris, non-Steam shortcuts, anything hand-rolled. An unrecognised
+    // shape must take the untouched path rather than a best guess.
+    let out = run_stlx(&["inspect", "/bin/echo", "PLAYED"], &[]);
+    assert_eq!(stdout(&out), "PLAYED");
+}
+
+#[test]
+fn a_relocated_report_still_describes_the_whole_chain() {
+    // The inner stlx receives only the tail, so without the head it would
+    // report a launch that appears to begin at the game.
+    let tmp = std::env::temp_dir().join(format!("stlx-relochain-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let reaper = fake_reaper(&tmp);
+    let env = [("XDG_STATE_HOME", tmp.to_str().unwrap()), ("SteamAppId", "4246")];
+
+    run_stlx(
+        &["inspect", reaper.to_str().unwrap(), "SteamLaunch", "AppId=4246", "--", "/bin/true"],
+        &env,
+    );
+    let report = stdout(&run_stlx(&["last", "4246"], &env));
+
+    assert!(report.contains("reaper"), "the head is missing from the chain:\n{report}");
+    assert!(report.contains("/bin/true"), "{report}");
+    // And stlx's own plumbing never reaches the report.
+    assert!(!report.contains("STLX_HEAD"), "internal variable leaked:\n{report}");
 }

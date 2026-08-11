@@ -74,7 +74,7 @@ pub fn derive(input: &LaunchInput) -> (Commands, Vec<EngineError>) {
     let approximate = chain.iter().any(|l| l.role == "wrapper");
 
     let commands = Commands {
-        original: input.command.clone(),
+        original: input.full_command(),
         straight_proton,
         shell_into_prefix,
         approximate,

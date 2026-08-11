@@ -27,6 +27,25 @@ impl Scope {
             Scope::Default => "every game",
         }
     }
+
+    pub fn other(self) -> Scope {
+        match self {
+            Scope::Game => Scope::Default,
+            Scope::Default => Scope::Game,
+        }
+    }
+}
+
+/// What a scope change did, or why it did not.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Moved {
+    Ok,
+    /// The other scope already sets this to something else. Refused rather
+    /// than overwritten — the two values are two decisions, and silently
+    /// discarding one is the exact damage this tool exists to prevent.
+    Blocked { existing: String },
+    /// Nothing there to move.
+    Nothing,
 }
 
 // ---------------------------------------------------------------- pure edits
@@ -62,14 +81,26 @@ pub fn unset_env(config: &mut Config, appid: u64, scope: Scope, key: &str) {
 /// Not a remove plus an add at the call site: doing it in one place is what
 /// guarantees the value survives, and losing a value while "just changing the
 /// scope" is exactly the kind of quiet damage this tool exists to prevent.
-pub fn move_env(config: &mut Config, appid: u64, from: Scope, key: &str) {
-    let to = match from {
-        Scope::Game => Scope::Default,
-        Scope::Default => Scope::Game,
+pub fn move_env(config: &mut Config, appid: u64, from: Scope, key: &str) -> Moved {
+    let to = from.other();
+
+    let Some(value) = get(config, appid, from).and_then(|s| s.env.get(key)).cloned() else {
+        return Moved::Nothing;
     };
-    let Some(value) = scoped(config, appid, from).env.remove(key) else { return };
+
+    // Checked BEFORE removing anything. A move that finds a different value
+    // waiting has two decisions in front of it and no way to know which one
+    // was meant, so it makes neither.
+    if let Some(existing) = get(config, appid, to).and_then(|s| s.env.get(key))
+        && *existing != value
+    {
+        return Moved::Blocked { existing: existing.clone() };
+    }
+
+    scoped(config, appid, from).env.remove(key);
     scoped(config, appid, to).env.insert(key.to_string(), value);
     prune(config, appid);
+    Moved::Ok
 }
 
 /// Drop a game's section once it holds nothing.
@@ -114,6 +145,8 @@ pub struct Editor {
     pub add_value: String,
     /// Details expanded, by variable name.
     pub expanded: std::collections::BTreeSet<String>,
+    /// Why the last scope change did nothing.
+    pub refused: Option<String>,
 }
 
 impl Editor {
@@ -125,6 +158,7 @@ impl Editor {
             adding: None,
             add_value: String::new(),
             expanded: Default::default(),
+            refused: None,
         }
     }
 
@@ -177,6 +211,9 @@ impl Editor {
             ui.add_space(4.0);
 
             changed |= self.rows(ui, config, &rows);
+            if let Some(why) = &self.refused {
+                ui.colored_label(ui.visuals().warn_fg_color, why);
+            }
             ui.add_space(6.0);
             changed |= self.add_row(ui, config);
         });
@@ -184,7 +221,12 @@ impl Editor {
         changed
     }
 
-    fn rows(&mut self, ui: &mut egui::Ui, config: &mut Config, rows: &[(Scope, String, String)]) -> bool {
+    fn rows(
+        &mut self,
+        ui: &mut egui::Ui,
+        config: &mut Config,
+        rows: &[(Scope, String, String)],
+    ) -> bool {
         if rows.is_empty() {
             ui.weak("Nothing set. Add one below, or promote a variable from Environment.");
             return false;
@@ -221,10 +263,16 @@ impl Editor {
                 }
 
                 ui.horizontal(|ui| {
-                    // The scope is a button, not a label: seeing "every game"
-                    // and wanting it to be "this game" is the commonest edit
-                    // there is, and it should not mean retyping the value.
-                    if ui.small_button(scope.label()).clicked() {
+                    // The scope this row is IN, as plain text, and beside it a
+                    // button naming where it would GO. The button used to be
+                    // labelled with the current scope, so it read as a state
+                    // and did something the label never mentioned.
+                    ui.weak(scope.label());
+                    if ui
+                        .small_button(format!("→ {}", scope.other().label()))
+                        .on_hover_text("move this setting to the other scope")
+                        .clicked()
+                    {
                         pending.push(Action::Move(*scope, key.clone()));
                     }
                     if ui.small_button("remove").clicked() {
@@ -254,7 +302,17 @@ impl Editor {
             match action {
                 Action::Set(scope, key, value) => set_env(config, self.appid, scope, &key, &value),
                 Action::Unset(scope, key) => unset_env(config, self.appid, scope, &key),
-                Action::Move(scope, key) => move_env(config, self.appid, scope, &key),
+                Action::Move(scope, key) => {
+                    if let Moved::Blocked { existing } = move_env(config, self.appid, scope, &key)
+                    {
+                        self.refused = Some(format!(
+                            "{key} is already set to \"{existing}\" for {} — remove one of the \
+                             two first, so nothing is discarded",
+                            scope.other().label()
+                        ));
+                        changed = false;
+                    }
+                }
             }
         }
         changed
@@ -458,12 +516,47 @@ mod tests {
     }
 
     #[test]
+    fn a_scope_change_never_overwrites_the_other_side() {
+        // The data-loss bug: `insert` replaced whatever the destination held,
+        // so moving PROTON_LOG=1 to "every game" silently discarded a
+        // PROTON_LOG=0 that was already there. Two values are two decisions,
+        // and nothing here can know which was meant.
+        let mut c = Config::new();
+        set_env(&mut c, 440, Scope::Game, "PROTON_LOG", "1");
+        set_env(&mut c, 440, Scope::Default, "PROTON_LOG", "0");
+
+        let outcome = move_env(&mut c, 440, Scope::Game, "PROTON_LOG");
+        assert_eq!(outcome, Moved::Blocked { existing: "0".to_string() });
+        // Both survive, untouched.
+        assert_eq!(c.games["440"].env["PROTON_LOG"], "1");
+        assert_eq!(c.defaults.env["PROTON_LOG"], "0");
+    }
+
+    #[test]
+    fn moving_onto_an_identical_value_is_allowed() {
+        // Nothing is lost, so refusing would be pedantry.
+        let mut c = Config::new();
+        set_env(&mut c, 440, Scope::Game, "MANGOHUD", "1");
+        set_env(&mut c, 440, Scope::Default, "MANGOHUD", "1");
+
+        assert_eq!(move_env(&mut c, 440, Scope::Game, "MANGOHUD"), Moved::Ok);
+        assert!(!c.games.contains_key("440"));
+        assert_eq!(c.defaults.env["MANGOHUD"], "1");
+    }
+
+    #[test]
+    fn moving_something_that_is_not_there_says_so() {
+        let mut c = Config::new();
+        assert_eq!(move_env(&mut c, 440, Scope::Game, "NOPE"), Moved::Nothing);
+    }
+
+    #[test]
     fn changing_scope_keeps_the_value() {
         // The whole point of one function rather than a remove and an add at
         // the call site.
         let mut c = Config::new();
         set_env(&mut c, 440, Scope::Game, "DXVK_HUD", "fps,compiler");
-        move_env(&mut c, 440, Scope::Game, "DXVK_HUD");
+        assert_eq!(move_env(&mut c, 440, Scope::Game, "DXVK_HUD"), Moved::Ok);
 
         assert_eq!(c.defaults.env["DXVK_HUD"], "fps,compiler");
         assert!(!c.games.contains_key("440"), "and the emptied game section goes");

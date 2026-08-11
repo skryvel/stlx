@@ -61,7 +61,7 @@ pub fn resolve(input: &LaunchInput) -> (Identity, Vec<EngineError>) {
 /// an argv token even when the environment is stripped (spec §7.2).
 fn appid_from_reaper(input: &LaunchInput) -> Option<u64> {
     input
-        .command
+        .full_command()
         .iter()
         .find_map(|a| a.strip_prefix("AppId="))
         .and_then(|v| v.parse().ok())

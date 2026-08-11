@@ -23,7 +23,7 @@ pub fn decompose(input: &LaunchInput) -> (Vec<ChainLink>, Vec<EngineError>) {
     let mut links: Vec<ChainLink> = Vec::new();
     let mut pending: Option<ChainLink> = None;
 
-    for arg in &input.command {
+    for arg in &input.full_command() {
         // The game binary TERMINATES the chain: everything after it is the
         // game's own arguments, including separators and Windows-style
         // switches. Hades passes nine of these, and they all start with `/`,

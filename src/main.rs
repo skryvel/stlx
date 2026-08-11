@@ -93,6 +93,61 @@ fn resolve_launch(
 // The recompute after an edit is the only thing that reassigns these, and it
 // only exists when there is a window to edit in.
 #[cfg_attr(not(feature = "gui"), allow(unused_mut))]
+/// Move stlx to just behind Steam's reaper, and re-exec the launch.
+///
+/// **Why.** Steam's Stop button does not kill "whatever I started" — it kills
+/// the process group Valve's `reaper` creates for the game. Running from
+/// `%command%` puts stlx *before* the reaper, so while the inspector is open
+/// the reaper does not exist, there is no group, and Stop acts on nothing.
+/// Measured: stlx sits in Steam's own session id, and a Stop leaves it alive.
+///
+/// Behind the reaper, the reaper is our parent and kills us on Stop, using
+/// Valve's existing machinery rather than anything we invent.
+///
+/// **The cardinal rule governs this.** A rewrite that goes wrong stops a game
+/// from launching, so the shape must be recognised exactly — the reaper, then
+/// its `--` — and anything else is left completely alone. Lutris and non-Steam
+/// launches have no reaper and take the untouched path.
+fn relocate(command: &[OsString]) -> Option<Vec<OsString>> {
+    // Already relocated: the head variable is present, and re-entering would
+    // be an exec loop with a game at the end of it.
+    if std::env::var_os(stlx::engine::input::HEAD_VAR).is_some() {
+        return None;
+    }
+
+    let reaper = command
+        .iter()
+        .position(|a| std::path::Path::new(a).file_name().is_some_and(|n| n == "reaper"))?;
+    // The FIRST separator after the reaper, which is where its own arguments
+    // end and the launch it supervises begins.
+    let split = command[reaper..].iter().position(|a| a == "--")? + reaper + 1;
+    if split >= command.len() {
+        return None; // a reaper with nothing after it is not a launch
+    }
+
+    let me = std::env::current_exe().ok()?;
+
+    let (head, tail) = command.split_at(split);
+    // SAFETY-adjacent: this is the one place stlx writes its own environment,
+    // and it is read back by `LaunchInput::from_process`, which removes it so
+    // it never reaches the report.
+    unsafe {
+        std::env::set_var(
+            stlx::engine::input::HEAD_VAR,
+            head.iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(&stlx::engine::input::HEAD_SEP.to_string()),
+        );
+    }
+
+    let mut out: Vec<OsString> = head.to_vec();
+    out.push(me.into_os_string());
+    out.push(OsString::from("inspect"));
+    out.extend(tail.iter().cloned());
+    Some(out)
+}
+
 fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     if parsed.command.is_empty() {
         eprintln!("stlx: {} needs a command to run", parsed.mode);
@@ -101,6 +156,18 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     }
 
     let command = parsed.command.clone();
+
+    // Only when a window will hold the launch open: the silent path execs
+    // immediately, so there is nothing for Steam to fail to stop.
+    if show_window
+        && let Some(moved) = relocate(&command)
+    {
+        // If this exec fails we simply carry on where we are — a launch that
+        // works with a stubborn window beats no launch at all.
+        let err = std::process::Command::new(&moved[0]).args(&moved[1..]).exec();
+        eprintln!("stlx: could not relocate behind the reaper ({err}); continuing here");
+    }
+
     let mut cancelled = false;
     // Config can prepend wrappers or swap the Proton, so the command that
     // finally execs is NOT the one we were given, and the environment the game

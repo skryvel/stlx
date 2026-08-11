@@ -163,6 +163,7 @@ mod tests {
         LaunchInput {
             command_os: Vec::new(),
             command: Vec::new(),
+            head: Vec::new(),
             command_lossy: false,
             env: env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<_, _>>(),
             redact: true,
