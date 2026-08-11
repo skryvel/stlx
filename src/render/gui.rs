@@ -361,6 +361,19 @@ impl Inspector {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Selecting across the window and pressing Ctrl+C works —
+                // egui's labels are selectable — but it concatenates grid
+                // cells with no separator, so `pfx` and its path arrive as one
+                // word. This copies the SAME document the text report renders,
+                // which is the one already built to be pasted, and honours the
+                // anonymous toggle beside it.
+                if ui
+                    .button("copy report")
+                    .on_hover_text("the whole report, formatted; obeys the anonymous toggle")
+                    .clicked()
+                {
+                    act = Some(Act::Copy(crate::render::text::render(self.view())));
+                }
                 ui.checkbox(&mut self.anonymous, "anonymous")
                     .on_hover_text("replace your home, username and library paths, for pasting");
                 // Only in `inspect`: in `review` the snapshot already exists
@@ -759,32 +772,31 @@ impl Inspector {
     }
 
     fn storage(&self, ui: &mut egui::Ui) -> Option<Act> {
-        let kept: Vec<&crate::snapshot::Filesystem> = self.view()
-            .filesystems
-            .iter()
-            .filter(|f| {
-                matches(
-                    &self.filter,
-                    &[&f.what, &f.fstype, &f.mount_point, f.concern.as_deref().unwrap_or("")],
-                )
-            })
-            .collect();
+        // Merged before filtering: the prefix and the game are almost always
+        // on one drive, and saying so twice only makes a reader check whether
+        // the two lines differ. Two rows now mean two filesystems.
+        let kept: Vec<(String, String, Option<String>)> =
+            crate::render::storage_rows(&self.view().filesystems)
+                .into_iter()
+                .filter(|(what, where_, concern)| {
+                    matches(&self.filter, &[what, where_, concern.as_deref().unwrap_or("")])
+                })
+                .collect();
         if kept.is_empty() {
             return None;
         }
         let mut act = None;
         section(ui, "Storage", |ui| {
             grid(ui, "storage", 2, |ui| {
-                for fs in kept {
-                    label_cell(ui, &fs.what);
-                    let line = format!("{} on {}", fs.fstype, fs.mount_point);
-                    if let Some(a) = value_menu(ui, "storage", &fs.what, &line, Settable::No) {
+                for (what, where_, concern) in &kept {
+                    label_cell(ui, what);
+                    if let Some(a) = value_menu(ui, "storage", what, where_, Settable::No) {
                         act = Some(a);
                     }
                     ui.end_row();
                     // The concern is the reason the section exists, so it is
                     // not hidden behind a hover or an expander.
-                    if let Some(c) = &fs.concern {
+                    if let Some(c) = concern {
                         ui.label("");
                         ui.add(
                             egui::Label::new(
