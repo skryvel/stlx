@@ -1212,6 +1212,23 @@ enum Value {
 }
 
 impl Row {
+    /// The path this row denotes, if it denotes one.
+    ///
+    /// `Path` says so outright. A `Var` is a string and its type cannot say —
+    /// but testing the TRUTHFUL value for an absolute path that exists is a
+    /// test, not the old guess at rendered text, and it keeps "open the folder
+    /// this variable points at" working.
+    fn as_path(&self) -> Option<&std::path::Path> {
+        match &self.value {
+            Value::Path(p) => Some(p),
+            Value::Var { value, .. } => {
+                let p = std::path::Path::new(value);
+                (p.is_absolute() && p.exists()).then_some(p)
+            }
+            Value::Text => None,
+        }
+    }
+
     fn text(label: impl Into<String>, display: impl Into<String>) -> Self {
         Row { label: label.into(), display: display.into(), value: Value::Text }
     }
@@ -1243,6 +1260,90 @@ impl Row {
     }
 }
 
+/// One thing that can be done to a row.
+///
+/// **A table, not a pile of `if`s in the menu.** The McCLIM shape: the set of
+/// commands is data, so the menu, the keyboard and anything added later are
+/// three views of one list rather than three places to keep in step. Adding a
+/// command is adding a row here.
+///
+/// `label` returning `None` IS the applicability test. Two functions — "does
+/// it apply" and "what does it do" — would be two chances to disagree; one
+/// cannot.
+struct Command {
+    /// Pressed while the row has keyboard focus.
+    key: egui::Key,
+    label: fn(&Row) -> Option<String>,
+    act: fn(&Row) -> Option<Act>,
+}
+
+const COMMANDS: &[Command] = &[
+    // Copy takes what is ON SCREEN, so an anonymised report stays anonymised
+    // on the clipboard. Everything below acts on the truth instead.
+    Command {
+        key: egui::Key::C,
+        label: |_| Some("copy value".to_string()),
+        act: |r| Some(Act::Copy(r.display.clone())),
+    },
+    // The whole line, because a value alone loses which field it was, and a
+    // pasted "/mnt/…/pfx" tells a bug report nothing about what it is.
+    Command {
+        key: egui::Key::L,
+        label: |_| Some("copy line".to_string()),
+        act: |r| Some(Act::Copy(format!("{}  {}", r.label, r.display))),
+    },
+    Command {
+        key: egui::Key::O,
+        label: |r| r.as_path().filter(|p| p.is_file()).map(|_| "open this file".to_string()),
+        act: |r| {
+            r.as_path().filter(|p| p.is_file()).map(|p| Act::Open(p.display().to_string()))
+        },
+    },
+    Command {
+        key: egui::Key::F,
+        label: |r| r.as_path().and_then(folder_of).map(|d| format!("open {d}")),
+        act: |r| r.as_path().and_then(folder_of).map(Act::Open),
+    },
+    // Handing a path to the desktop can fail where copying it cannot.
+    Command {
+        key: egui::Key::D,
+        label: |r| r.as_path().and_then(folder_of).map(|_| "copy folder path".to_string()),
+        act: |r| r.as_path().and_then(folder_of).map(Act::Copy),
+    },
+    // Promotion and removal are the same gesture in both directions, on the
+    // row you are looking at rather than in a list somewhere else.
+    Command {
+        key: egui::Key::K,
+        label: |r| match &r.value {
+            Value::Var { settable: Settable::Theirs, .. } => {
+                Some("keep in settings".to_string())
+            }
+            _ => None,
+        },
+        act: |r| match &r.value {
+            Value::Var { key, value, settable: Settable::Theirs } => {
+                Some(Act::Promote(key.clone(), value.clone()))
+            }
+            _ => None,
+        },
+    },
+    Command {
+        key: egui::Key::R,
+        label: |r| match &r.value {
+            Value::Var { settable: Settable::Ours(scope), .. } => {
+                Some(format!("remove from settings ({})", scope.label()))
+            }
+            _ => None,
+        },
+        act: |r| match &r.value {
+            Value::Var { key, settable: Settable::Ours(scope), .. } => {
+                Some(Act::Unset(key.clone(), *scope))
+            }
+            _ => None,
+        },
+    },
+];
+
 /// What a row lets you do to settings, if anything.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Settable {
@@ -1268,60 +1369,30 @@ fn value_menu(ui: &mut egui::Ui, salt: &str, index: usize, row: &Row) -> Option<
     let response = if cut { response.on_hover_text(&row.display) } else { response };
 
     let mut act = None;
+
+    // The keyboard view of the table. Tab reaches a row because it senses
+    // clicks; the bound key then runs the command without a mouse ever being
+    // involved — which is the point, since the gate fires exactly when a
+    // mouse is least reachable.
+    if response.has_focus() {
+        for cmd in COMMANDS {
+            if (cmd.label)(row).is_some() && ui.input(|i| i.key_pressed(cmd.key)) {
+                act = (cmd.act)(row);
+            }
+        }
+    }
+
     // Keyed on the ROW, not the label. Labels repeat within a section — VR
     // lists three rows called `installed` — and identical ids make egui paint
     // "First use of widget ID …" in red across the data.
     egui::Popup::menu(&response).id(egui::Id::new(("value-menu", salt, index))).show(|ui| {
-        // Copying takes what is ON SCREEN, so an anonymised report stays
-        // anonymised on the clipboard. Opening takes the real value below.
-        if ui.button("copy value").clicked() {
-            act = Some(Act::Copy(row.display.clone()));
-        }
-        // The whole line, because a value alone loses which field it was, and
-        // a pasted "/mnt/…/pfx" tells a bug report nothing about what it is.
-        if ui.button("copy line").clicked() {
-            act = Some(Act::Copy(format!("{}  {}", row.label, row.display)));
-        }
-
-        match &row.value {
-            Value::Text => {}
-            Value::Path(path) => {
-                // Still a filesystem check, but of a path we were GIVEN
-                // rather than one recovered from rendered text.
-                if path.is_file() && ui.button("open this file").clicked() {
-                    act = Some(Act::Open(path.display().to_string()));
-                }
-                if let Some(dir) = folder_of(path) {
-                    if ui.button(format!("open {dir}")).clicked() {
-                        act = Some(Act::Open(dir.clone()));
-                    }
-                    // Same reason as the links: handing a path to the desktop
-                    // can fail where copying it cannot.
-                    if ui.button("copy folder path").clicked() {
-                        act = Some(Act::Copy(dir));
-                    }
-                }
+        for cmd in COMMANDS {
+            let Some(label) = (cmd.label)(row) else { continue };
+            // The key beside the name, so the keyboard is discoverable from
+            // the same place the mouse is.
+            if ui.button(format!("{label}   {:?}", cmd.key)).clicked() {
+                act = (cmd.act)(row);
             }
-            // Editing lives in here rather than in a column of its own. A
-            // third column was cut off at the right edge whenever a variable
-            // name ran long — a grid sizes its first column to content, so
-            // the button's share was whatever happened to be left.
-            //
-            // The two entries are the same gesture in both directions: the
-            // row you clicked is the one that changes.
-            Value::Var { key, value, settable } => match settable {
-                Settable::No => {}
-                Settable::Theirs => {
-                    if ui.button("keep in settings").clicked() {
-                        act = Some(Act::Promote(key.clone(), value.clone()));
-                    }
-                }
-                Settable::Ours(scope) => {
-                    if ui.button(format!("remove from settings ({})", scope.label())).clicked() {
-                        act = Some(Act::Unset(key.clone(), *scope));
-                    }
-                }
-            },
         }
     });
     act
@@ -1645,7 +1716,93 @@ impl eframe::App for Gate {
 
 #[cfg(test)]
 mod tests {
-    use super::matches;
+    use super::*;
+
+    fn row_text() -> Row {
+        Row::text("label", "some text")
+    }
+
+    fn row_path(p: &str) -> Row {
+        Row::path("label", p, p)
+    }
+
+    fn row_var(settable: Settable) -> Row {
+        Row::var("PROTON_LOG", "1", "1", settable)
+    }
+
+    #[test]
+    fn a_command_that_offers_itself_can_always_carry_itself_out() {
+        // `label` returning Some IS the applicability test, so the two can
+        // never disagree — but only if every command honours that. A command
+        // that showed a button and then did nothing would be a dead entry in
+        // a menu, which is worse than an absent one.
+        let rows = [
+            row_text(),
+            row_path("/tmp"),
+            row_path("/etc/hostname"),
+            row_path("/nonexistent/thing"),
+            row_var(Settable::No),
+            row_var(Settable::Theirs),
+            row_var(Settable::Ours(edit::Scope::Game)),
+        ];
+        for row in &rows {
+            for cmd in COMMANDS {
+                if (cmd.label)(row).is_some() {
+                    assert!(
+                        (cmd.act)(row).is_some(),
+                        "{:?} offers itself on {:?} and then does nothing",
+                        cmd.key,
+                        row.display
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_two_commands_share_a_key() {
+        // They are all live at once on a focused row, so a duplicate would
+        // fire both and the later would win silently.
+        let mut keys: Vec<String> = COMMANDS.iter().map(|c| format!("{:?}", c.key)).collect();
+        let before = keys.len();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), before, "two commands bound to one key");
+    }
+
+    #[test]
+    fn plain_text_offers_only_the_two_copies() {
+        // Nothing to open, nothing to configure. The menu on an ordinary row
+        // should not grow entries that cannot work.
+        let row = row_text();
+        let offered: Vec<String> =
+            COMMANDS.iter().filter_map(|c| (c.label)(&row)).collect();
+        assert_eq!(offered, ["copy value", "copy line"]);
+    }
+
+    #[test]
+    fn a_path_that_is_not_there_offers_nothing_to_open() {
+        // The old code checked a rendered string; this checks the value it was
+        // given. Either way, offering to open something absent is worse than
+        // offering nothing — and in anonymous mode the rendered string is
+        // `<root1>/…`, which is never there.
+        let row = row_path("/nonexistent/thing");
+        let offered: Vec<String> =
+            COMMANDS.iter().filter_map(|c| (c.label)(&row)).collect();
+        assert_eq!(offered, ["copy value", "copy line"]);
+    }
+
+    #[test]
+    fn copying_takes_the_display_and_opening_takes_the_truth() {
+        // The anonymising split, pinned: a scrubbed report must stay scrubbed
+        // on the clipboard, while `open` still has to reach a real directory.
+        let row = Row::path("pfx", "<root1>/steam", "/tmp");
+        let copy = COMMANDS.iter().find(|c| c.key == egui::Key::C).unwrap();
+        let open = COMMANDS.iter().find(|c| c.key == egui::Key::F).unwrap();
+
+        assert!(matches!((copy.act)(&row), Some(Act::Copy(s)) if s == "<root1>/steam"));
+        assert!(matches!((open.act)(&row), Some(Act::Open(s)) if s == "/tmp"));
+    }
 
     #[test]
     fn an_empty_filter_matches_everything() {
