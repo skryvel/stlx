@@ -127,7 +127,8 @@ pub fn show(
     // mid-frame, and the cost is one clone of a document already in memory.
     let anon = crate::anon::Scrubber::from_snapshot(&snap).snapshot(&snap);
     let app = Inspector {
-        snap,
+        appid: snap.appid,
+        truth: snap,
         anon,
         anonymous: false,
         mode,
@@ -150,9 +151,18 @@ pub fn show(
 }
 
 struct Inspector {
-    snap: Snapshot,
+    /// The truthful snapshot. **Sections must not read this** — they read
+    /// `view()`, which is the same document or its anonymised twin.
+    ///
+    /// Named `truth` rather than `snap` deliberately. As `snap` it read like
+    /// the obvious field to use, six sections did exactly that, and anonymous
+    /// mode silently did nothing for most of the report. A name that looks
+    /// wrong at a call site is the cheapest guard available.
+    truth: Snapshot,
     /// The same snapshot with home, username and library roots replaced.
     anon: Snapshot,
+    /// Identity, never a view: config keys and lookup links use the real id.
+    appid: u64,
     /// Which of the two is on screen. Off by default: the common case is
     /// reading your own report, where `<home>` is strictly worse.
     anonymous: bool,
@@ -221,7 +231,7 @@ impl eframe::App for Inspector {
 impl Inspector {
     /// What is on screen: the truth, or the version safe to paste.
     fn view(&self) -> &Snapshot {
-        if self.anonymous { &self.anon } else { &self.snap }
+        if self.anonymous { &self.anon } else { &self.truth }
     }
 
     /// Escape closes the window, and in `inspect` mode that means cancelling.
@@ -328,14 +338,14 @@ impl Inspector {
         let mut act = None;
         ui.horizontal_wrapped(|ui| {
             ui.heading(self.view().game_name.as_deref().unwrap_or("(unknown game)"));
-            ui.weak(format!("[{}]", self.snap.appid));
+            ui.weak(format!("[{}]", self.appid));
             if self.view().is_shortcut {
                 ui.weak("non-Steam shortcut");
             }
             // Both take an appid, so no name matching and no search page —
             // and a shortcut has no entry on either, so it gets no link.
-            if !self.view().is_shortcut && self.snap.appid != 0 {
-                let appid = self.snap.appid;
+            if !self.view().is_shortcut && self.appid != 0 {
+                let appid = self.appid;
                 for (name, url) in [
                     ("ProtonDB", format!("https://www.protondb.com/app/{appid}")),
                     // The appid endpoint redirects to the right page; the
@@ -389,18 +399,18 @@ impl Inspector {
     /// just made reads as a broken tool. `describe` is the intention;
     /// `main` recomputes the launch itself when the window closes.
     fn applied(&mut self, ui: &mut egui::Ui) {
-        let key = self.snap.appid.to_string();
+        let key = self.appid.to_string();
         let (changes, has_game_settings) = match &self.editing {
             Some(e) => (
                 crate::engine::apply::describe(
-                    &e.config.resolve(self.snap.appid),
+                    &e.config.resolve(self.appid),
                     e.steam_choice.as_ref().map(|t| t.name.as_str()),
                 ),
                 e.config.games.contains_key(&key),
             ),
             // No config in play: the snapshot is the only account there is,
             // and it is a complete one.
-            None => (self.snap.applied.clone(), false),
+            None => (self.view().applied.clone(), false),
         };
 
         let kept: Vec<(String, String, String)> = changes
@@ -517,7 +527,7 @@ impl Inspector {
             None => "Steam's choice".to_string(),
         };
 
-        let key = self.snap.appid.to_string();
+        let key = self.appid.to_string();
         let current: Option<String> = editing
             .config
             .games
@@ -612,7 +622,7 @@ impl Inspector {
                 if let Some(editing) = self.editing.as_mut() {
                     crate::render::edit::unset_env(
                         &mut editing.config,
-                        self.snap.appid,
+                        self.appid,
                         scope,
                         &key,
                     );
@@ -624,7 +634,7 @@ impl Inspector {
                 if let Some(editing) = self.editing.as_mut() {
                     crate::render::edit::set_env(
                         &mut editing.config,
-                        self.snap.appid,
+                        self.appid,
                         scope,
                         &key,
                         &value,
@@ -688,8 +698,7 @@ impl Inspector {
     fn chain(&self, ui: &mut egui::Ui) -> Option<Act> {
         // Decide what survives before opening the section, or the heading
         // renders over nothing — which reads as a broken filter.
-        let kept: Vec<&crate::snapshot::ChainLink> = self
-            .snap
+        let kept: Vec<&crate::snapshot::ChainLink> = self.view()
             .chain
             .iter()
             .filter(|l| matches(&self.filter, &[&l.role, &l.path, &l.args.join(" ")]))
@@ -750,8 +759,7 @@ impl Inspector {
     }
 
     fn storage(&self, ui: &mut egui::Ui) -> Option<Act> {
-        let kept: Vec<&crate::snapshot::Filesystem> = self
-            .snap
+        let kept: Vec<&crate::snapshot::Filesystem> = self.view()
             .filesystems
             .iter()
             .filter(|f| {
@@ -805,8 +813,7 @@ impl Inspector {
     }
 
     fn input_devices(&self, ui: &mut egui::Ui) {
-        let rows: Vec<(String, String)> = self
-            .snap
+        let rows: Vec<(String, String)> = self.view()
             .input_devices
             .iter()
             .map(|d| (d.kind.clone(), d.name.clone()))
@@ -815,8 +822,7 @@ impl Inspector {
     }
 
     fn logs(&self, ui: &mut egui::Ui) -> Option<Act> {
-        let kept: Vec<&crate::snapshot::LogTarget> = self
-            .snap
+        let kept: Vec<&crate::snapshot::LogTarget> = self.view()
             .logs
             .iter()
             .filter(|l| matches(&self.filter, &[&l.what, &l.path]))
@@ -901,8 +907,7 @@ impl Inspector {
                 let needle = self.filter.to_ascii_lowercase();
                 for origin in crate::snapshot::ENV_ORIGINS {
                     let origin = *origin;
-                    let group: Vec<&EnvVar> = self
-                        .snap
+                    let group: Vec<&EnvVar> = self.view()
                         .env
                         .iter()
                         .filter(|v| v.origin == origin)
@@ -975,8 +980,7 @@ impl Inspector {
     }
 
     fn unresolved(&self, ui: &mut egui::Ui) {
-        let kept: Vec<&crate::snapshot::EngineError> = self
-            .snap
+        let kept: Vec<&crate::snapshot::EngineError> = self.view()
             .errors
             .iter()
             .filter(|e| matches(&self.filter, &[&e.stage, &e.message]))

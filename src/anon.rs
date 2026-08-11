@@ -280,6 +280,55 @@ mod tests {
     }
 
     #[test]
+    fn nothing_identifying_survives_anywhere_in_the_document() {
+        // Field by field, this was already tested and still shipped a leak:
+        // the scrubbing was right and six sections of the WINDOW read the
+        // unscrubbed snapshot instead. This asserts over the whole serialised
+        // document, so a field added later that nobody remembers to scrub
+        // fails here rather than in a pasted bug report.
+        let mut snap = snap_with(&[
+            ("HOME", "/home/user"),
+            ("USER", "user"),
+            ("STEAM_COMPAT_LIBRARY_PATHS", "/mnt/games/steam/steamapps"),
+        ]);
+        snap.game_name = Some("A Game".to_string());
+        snap.filesystems = vec![crate::snapshot::Filesystem {
+            what: "prefix".to_string(),
+            path: "/mnt/games/steam/steamapps/compatdata/1".to_string(),
+            mount_point: "/mnt/games".to_string(),
+            fstype: "btrfs".to_string(),
+            concern: None,
+        }];
+        snap.chain = vec![crate::snapshot::ChainLink {
+            role: "game".to_string(),
+            path: "/mnt/games/steam/steamapps/common/G/g.exe".to_string(),
+            args: vec!["--config=/home/user/.config/g".to_string()],
+            version: None,
+        }];
+        snap.logs = vec![crate::snapshot::LogTarget {
+            what: "proton".to_string(),
+            path: "/home/user/steam-1.log".to_string(),
+            enabled: true,
+        }];
+        snap.errors = vec![crate::snapshot::EngineError::new(
+            "prefix",
+            "no pfx under /mnt/games/steam/steamapps/compatdata/1",
+        )];
+        snap.commands.original = vec!["/home/user/.local/share/Steam/x".to_string()];
+
+        let out = Scrubber::from_snapshot(&snap).snapshot(&snap);
+        let json = serde_json::to_string(&out).unwrap();
+
+        for leak in ["/home/user", "/mnt/games"] {
+            assert!(!json.contains(leak), "{leak} survived into:\n{json}");
+        }
+        // The variable NAMES are not identifying and must survive, or the
+        // report stops being a report.
+        assert!(json.contains("STEAM_COMPAT_LIBRARY_PATHS"));
+        assert!(json.contains("btrfs"));
+    }
+
+    #[test]
     fn a_root_of_slash_is_ignored() {
         // HOME=/ would otherwise turn every path in the report into <home>…
         let s = Scrubber::from_snapshot(&snap_with(&[("HOME", "/")]));
