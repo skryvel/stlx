@@ -153,7 +153,7 @@ impl Scrubber {
         for d in &mut out.input_devices {
             d.name = t(&d.name);
         }
-        for f in out.kernel.iter_mut().chain(out.vr.iter_mut()).chain(out.audio.iter_mut()) {
+        for f in out.kernel.iter_mut().chain(out.vr.iter_mut()).chain(out.audio.iter_mut()).chain(out.overlay.iter_mut()) {
             f.detail = t(&f.detail);
         }
         out.graphics.mesa_workarounds =

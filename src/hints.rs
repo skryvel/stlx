@@ -194,6 +194,38 @@ pub const HINTS: &[Hint] = &[
         details: None,
         kind: Kind::Toggle,
     },
+    // ---- Overlay -----------------------------------------------------
+    Hint {
+        name: "MANGOHUD",
+        hint: "Show the MangoHUD overlay. Needs mangohud in the launch — a wrapper, not just this.",
+        details: Some(
+            "This variable only tells an already-loaded MangoHud to show itself. Getting the \
+             overlay into a game at all means running the game inside `mangohud`, which is \
+             what the wrappers setting is for.",
+        ),
+        kind: Kind::Toggle,
+    },
+    Hint {
+        name: "MANGOHUD_CONFIG",
+        hint: "Overlay contents, comma separated. Overrides the config file entirely.",
+        details: Some(
+            "Set here, this REPLACES whatever the config files say rather than adding to them \
+             — so a variable set once for a test can quietly explain why editing \
+             MangoHud.conf appears to do nothing.",
+        ),
+        kind: Kind::TokenList(&[
+            "fps", "frametime", "frame_timing", "gpu_stats", "gpu_temp", "cpu_stats",
+            "cpu_temp", "ram", "vram", "vulkan_driver", "engine_version", "position=top-right",
+            "font_size=20", "no_display",
+        ]),
+    },
+    Hint {
+        name: "MANGOHUD_CONFIGFILE",
+        hint: "Read the overlay's settings from this file instead of the usual places.",
+        details: None,
+        kind: Kind::Free,
+    },
+
     // ---- Open vocabularies -------------------------------------------
     Hint {
         name: "WINEDEBUG",

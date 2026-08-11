@@ -96,11 +96,38 @@ fn classify(arg: &str) -> Option<&'static str> {
         "_v2-entry-point" => "slr-entry-point",
         n if n.starts_with("scout-on-soldier") => "slr-shim",
         "proton" => "proton",
-        // A third-party wrapper such as SteamTinkerLaunch sits in the chain
-        // like any other executable; it is still not the game.
-        n if n.eq_ignore_ascii_case("steamtinkerlaunch") => "wrapper",
+        n if is_wrapper(n) => "wrapper",
         _ => "game",
     })
+}
+
+/// Third-party wrappers that sit in the chain and are not the game.
+///
+/// **A name list, reluctantly.** Everything else here is classified by
+/// structure, and this cannot be: a wrapper is an ordinary executable and the
+/// game is "the first thing that is not recognised scaffolding", so without
+/// this a `mangohud` in the command becomes the game link — and everything
+/// keyed off that link then asks about the wrong program. Measured: MangoHud's
+/// own per-game config lookup went looking for `mangohud.conf`.
+///
+/// Being wrong here is visible and recoverable — a link labelled `game`
+/// instead of `wrapper` — which is why a small list beats pretending the
+/// question has a structural answer.
+fn is_wrapper(name: &str) -> bool {
+    const WRAPPERS: &[&str] = &[
+        "steamtinkerlaunch",
+        "mangohud",
+        "mangohud.x86_64",
+        "mangohud.x86",
+        "gamemoderun",
+        "gamescope",
+        "strangle",
+        "libstrangle",
+        "prime-run",
+        "switcherooctl",
+        "obs-gamecapture",
+    ];
+    WRAPPERS.iter().any(|w| name.eq_ignore_ascii_case(w))
 }
 
 /// Read the tool's own version, from a file beside its binary.
@@ -146,4 +173,26 @@ fn version_beside(input: &LaunchInput, exe_path: &str) -> Option<String> {
 /// Blank lines and comments carry no version.
 fn is_content(line: &str) -> bool {
     !line.is_empty() && !line.starts_with("//") && !line.starts_with('#')
+}
+
+#[cfg(test)]
+mod wrapper_tests {
+    use super::*;
+
+    #[test]
+    fn a_wrapper_is_not_mistaken_for_the_game() {
+        // Found via MangoHud: with only steamtinkerlaunch special-cased, a
+        // `mangohud` in the command became the game link, so its own per-game
+        // config lookup went looking for `mangohud.conf`. Everything keyed off
+        // the game link asked about the wrong program.
+        for w in ["mangohud", "gamemoderun", "gamescope", "MangoHud", "prime-run"] {
+            assert_eq!(classify(&format!("/usr/bin/{w}")), Some("wrapper"), "{w}");
+        }
+    }
+
+    #[test]
+    fn an_actual_game_is_still_the_game() {
+        assert_eq!(classify("/games/AoE2DE/AoE2DE_s.exe"), Some("game"));
+        assert_eq!(classify("/games/native-binary"), Some("game"));
+    }
 }

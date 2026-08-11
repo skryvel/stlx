@@ -13,6 +13,7 @@ pub mod input_devices;
 pub mod kernel;
 pub mod launchopts;
 pub mod logs;
+pub mod overlay;
 pub mod prefix;
 pub mod prefix_details;
 pub mod redact;
@@ -87,6 +88,8 @@ pub fn build_snapshot(input: &LaunchInput) -> Snapshot {
 
     snap.vr = vr::inspect(input);
     snap.audio = audio::inspect(input);
+    // After the chain: the per-game config file is named for the executable.
+    snap.overlay = overlay::inspect(input, &snap.chain);
 
     let (vulkan, errs) = vulkan::inspect(input);
     snap.vulkan = vulkan;

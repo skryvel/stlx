@@ -354,6 +354,9 @@ impl Inspector {
         act = self
             .facts(ui, "Audio", &self.view().audio, crate::engine::audio::OVERRIDES)
             .or(act);
+        act = self
+            .facts(ui, "Overlay", &self.view().overlay, crate::engine::overlay::OVERRIDES)
+            .or(act);
         self.input_devices(ui);
         act = self.logs(ui).or(act);
         act = self.commands(ui).or(act);
@@ -742,7 +745,7 @@ impl Inspector {
         if rt.flatpak {
             rows.push(Row::text("flatpak", "yes"));
         }
-        rows_section(ui, "Runtime", &self.filter, &rows, false);
+        rows_section(ui, "Runtime", &self.filter, &rows, false, true);
     }
 
     fn chain(&self, ui: &mut egui::Ui) -> Option<Act> {
@@ -805,7 +808,7 @@ impl Inspector {
             ],
             _ => vec![Row::text("prefix", "none")],
         };
-        rows_section(ui, "Prefix", &self.filter, &rows, true)
+        rows_section(ui, "Prefix", &self.filter, &rows, true, true)
     }
 
     fn storage(&self, ui: &mut egui::Ui) -> Option<Act> {
@@ -883,7 +886,10 @@ impl Inspector {
             rows.push(Row::path("mesa", format!("this executable is named in {shown}"), truth));
         }
 
-        rows_section(ui, "GPU", &self.filter, &rows, true)
+        // Opens when something is steering the GPU or a Mesa workaround
+        // names this game — otherwise it is just which card you own.
+        let notable = rows.iter().any(|r| r.label != "card1" && !r.label.starts_with("card"));
+        rows_section(ui, "GPU", &self.filter, &rows, true, notable)
     }
 
     fn vulkan(&self, ui: &mut egui::Ui) -> Option<Act> {
@@ -895,7 +901,9 @@ impl Inspector {
         for (truth, shown) in self.pairs(|s| &s.vulkan.available_icds) {
             rows.push(Row::path("available", shown, truth));
         }
-        rows_section(ui, "Vulkan", &self.filter, &rows, true)
+        // Background unless something selected an ICD deliberately.
+        let deliberate = self.view().vulkan.selected.is_some();
+        rows_section(ui, "Vulkan", &self.filter, &rows, true, deliberate)
     }
 
     /// What the kernel offers, and what it does not.
@@ -961,7 +969,7 @@ impl Inspector {
             }
         }
 
-        let act = rows_section(ui, title, &self.filter, &rows, true);
+        let act = rows_section(ui, title, &self.filter, &rows, true, true);
         let concerns: Vec<&str> = facts.iter().filter_map(|f| f.concern.as_deref()).collect();
         if !concerns.is_empty() && matches(&self.filter, &[title]) {
             for c in concerns {
@@ -991,7 +999,9 @@ impl Inspector {
                 Row::text(&d.kind, format!("{}  [{driver}]", d.name))
             })
             .collect();
-        rows_section(ui, "Input devices", &self.filter, &rows, false);
+        // Which pads are plugged in is background until you are looking for
+        // it, and the filter finds it instantly.
+        rows_section(ui, "Input devices", &self.filter, &rows, false, false);
     }
 
     fn logs(&self, ui: &mut egui::Ui) -> Option<Act> {
@@ -1464,7 +1474,26 @@ fn run_detached(command: &str) -> (bool, String) {
 }
 
 pub(crate) fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
-    egui::CollapsingHeader::new(title).default_open(true).show(ui, body);
+    section_open(ui, title, true, body);
+}
+
+/// A section that starts open only if it has something to say.
+///
+/// **Collapse by relevance, not uniformly.** Tabs would make you choose what
+/// to look at before knowing what is wrong, which is the opposite of a filter
+/// over everything; collapsing everything makes the first thing you see a list
+/// of words rather than an answer. So the page shortens itself: a section with
+/// a `concern` opens, one that is pure background does not.
+///
+/// egui remembers what you toggle for the rest of the session, so this only
+/// decides where each section starts.
+pub(crate) fn section_open(
+    ui: &mut egui::Ui,
+    title: &str,
+    open: bool,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    egui::CollapsingHeader::new(title).default_open(open).show(ui, body);
 }
 
 /// A section of label/value rows that disappears entirely when the filter
@@ -1478,13 +1507,14 @@ fn rows_section(
     filter: &str,
     rows: &[Row],
     mono: bool,
+    open: bool,
 ) -> Option<Act> {
     let kept: Vec<&Row> = rows.iter().filter(|r| r.matches(filter)).collect();
     if kept.is_empty() {
         return None;
     }
     let mut act = None;
-    section(ui, title, |ui| {
+    section_open(ui, title, open, |ui| {
         grid(ui, title, 2, |ui| {
             for (index, row) in kept.iter().enumerate() {
                 label_cell(ui, &row.label);

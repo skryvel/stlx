@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever the document shape changes. Old snapshots are DISCARDED,
 /// never migrated — they are derived and disposable (spec §5.1).
-pub const SCHEMA_VERSION: u32 = 8;
+pub const SCHEMA_VERSION: u32 = 9;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -53,6 +53,8 @@ pub struct Snapshot {
     /// Which sound server a game will find. Wine picks its audio driver by
     /// what it can connect to, and the fallback is the silent one.
     pub audio: Vec<Fact>,
+    /// MangoHUD, and which of its three config files will actually be read.
+    pub overlay: Vec<Fact>,
     pub logs: Vec<LogTarget>,
     pub commands: Commands,
 
@@ -254,6 +256,7 @@ impl Snapshot {
             kernel: Vec::new(),
             vr: Vec::new(),
             audio: Vec::new(),
+            overlay: Vec::new(),
             logs: Vec::new(),
             commands: Commands::default(),
             argv_lossy: false,
