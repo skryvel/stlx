@@ -245,6 +245,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
                     tools: tools.clone(),
                 }),
                 save,
+                Some(stlx::uistate::path(&input.state_root)),
             ) {
                 Ok(decision) => {
                     cancelled = decision.outcome == stlx::render::gui::Outcome::Cancel;
@@ -388,6 +389,7 @@ fn last(parsed: stlx::cli::Parsed) -> ! {
                         // Nothing is written in review; the snapshot being
                         // looked at is already on disk.
                         false,
+                        read_roots().first().map(|r| stlx::uistate::path(r)),
                     )
                 {
                     eprintln!("stlx: could not open the inspector: {e}");

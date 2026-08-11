@@ -94,6 +94,7 @@ pub fn show(
     mode: Mode,
     editing: Option<Editing>,
     save: bool,
+    prefs: Option<PathBuf>,
 ) -> Result<Decision, eframe::Error> {
     let title = match snap.game_name.as_deref() {
         Some(name) => format!("{name} — stlx"),
@@ -119,6 +120,12 @@ pub fn show(
     let edited: std::rc::Rc<std::cell::RefCell<Option<crate::config::Config>>> =
         std::rc::Rc::new(std::cell::RefCell::new(None));
 
+    // What the window looked like last time. Absent or unreadable means the
+    // defaults, which is the first-run experience and costs nothing.
+    let ui_state = prefs.as_deref().map(crate::uistate::load).unwrap_or_default();
+
+    let final_state = std::rc::Rc::new(std::cell::RefCell::new(ui_state.clone()));
+
     let editor = crate::render::edit::Editor::new(
         snap.appid,
         editing.as_ref().map(|e| e.path.clone()).unwrap_or_default(),
@@ -130,19 +137,26 @@ pub fn show(
         appid: snap.appid,
         truth: snap,
         anon,
-        anonymous: false,
-        wrap: true,
+        anonymous: ui_state.anonymous,
+        wrap: ui_state.wrap,
         mode,
         editing,
         editor,
         sized: false,
         notice: None,
-        filter: String::new(),
+        state: std::rc::Rc::clone(&final_state),
+        filter: ui_state.filter.clone(),
         decision: std::rc::Rc::clone(&decision),
         save: std::rc::Rc::clone(&save),
         edited: std::rc::Rc::clone(&edited),
     };
     eframe::run_native(&title, options, Box::new(move |_cc| Ok(Box::new(app))))?;
+
+    // Written once the window has closed rather than on every keystroke: the
+    // filter changes per character, and this is not worth a write each time.
+    if let Some(path) = prefs {
+        crate::uistate::save(&path, &final_state.borrow());
+    }
 
     Ok(Decision {
         outcome: decision.get(),
@@ -182,6 +196,8 @@ struct Inspector {
     /// made, because a silent save is indistinguishable from a broken button.
     notice: Option<(bool, String)>,
     filter: String,
+    /// Mirrors what is on screen, so it can be written out on close.
+    state: std::rc::Rc<std::cell::RefCell<crate::uistate::UiState>>,
     decision: std::rc::Rc<std::cell::Cell<Outcome>>,
     save: std::rc::Rc<std::cell::Cell<bool>>,
     edited: std::rc::Rc<std::cell::RefCell<Option<crate::config::Config>>>,
@@ -297,6 +313,12 @@ impl Inspector {
     }
 
     fn body(&mut self, ui: &mut egui::Ui) {
+        *self.state.borrow_mut() = crate::uistate::UiState {
+            filter: self.filter.clone(),
+            anonymous: self.anonymous,
+            wrap: self.wrap,
+        };
+
         // Set once, inherited by every label below that does not override it.
         // The alternative is threading a flag through every helper, and the
         // helpers can read it back off the style when they need to know.

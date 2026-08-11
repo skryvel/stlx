@@ -1,0 +1,122 @@
+//! What the window looked like last time.
+//!
+//! **Not the snapshot, and not the config.** A snapshot is an observation of
+//! one launch, so a filter stored there would change depending on which launch
+//! you opened — the wrong behaviour and a schema bump for UI state. Config is
+//! *intention*: things you chose that change how a game runs, worth preserving
+//! carefully and worth moving aside if unreadable.
+//!
+//! This is neither. It is where the scrollbar was. Losing it costs a keystroke,
+//! so unlike config there is no move-aside and no `deny_unknown_fields`: an
+//! unreadable file is simply replaced. Ceremony proportional to the stakes.
+
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiState {
+    /// The filter box. Kept because it is usually the same question twice —
+    /// you look at `PROTON_` for one game and then for the next.
+    pub filter: String,
+    pub anonymous: bool,
+    pub wrap: bool,
+}
+
+impl Default for UiState {
+    fn default() -> Self {
+        // Wrapping on, anonymising off: see the reasoning where each is
+        // toggled. The defaults are the ones a first run should get.
+        UiState { filter: String::new(), anonymous: false, wrap: true }
+    }
+}
+
+/// `<state_root>/stlx/ui.toml`, beside the snapshots rather than in config —
+/// this is derived, disposable and nobody's work.
+pub fn path(state_root: &Path) -> PathBuf {
+    state_root.join("stlx").join("ui.toml")
+}
+
+/// Never fails, and never complains. A missing or broken file means defaults.
+pub fn load(path: &Path) -> UiState {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| toml::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// Best effort. A window that could not remember its filter is not worth a
+/// word to anyone, least of all in a launch path.
+pub fn save(path: &Path, state: &UiState) {
+    if *state == UiState::default() {
+        // Nothing to remember. Writing the defaults would create a file whose
+        // only effect is to exist.
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(text) = toml::to_string_pretty(state) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("stlx-ui-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d.join("stlx").join("ui.toml")
+    }
+
+    #[test]
+    fn a_filter_survives_a_round_trip() {
+        let p = scratch("round");
+        let state = UiState { filter: "PROTON_".into(), anonymous: true, wrap: false };
+        save(&p, &state);
+        assert_eq!(load(&p), state);
+    }
+
+    #[test]
+    fn nothing_worth_remembering_leaves_no_file() {
+        let p = scratch("empty");
+        save(&p, &UiState { filter: "x".into(), ..Default::default() });
+        assert!(p.exists());
+
+        save(&p, &UiState::default());
+        assert!(!p.exists(), "a file whose only effect is to exist");
+    }
+
+    #[test]
+    fn an_unreadable_file_is_replaced_rather_than_preserved() {
+        // The opposite of config's move-aside rule, deliberately: this is
+        // where the scrollbar was, not something anyone wrote.
+        let p = scratch("broken");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "this is not toml {{{").unwrap();
+
+        assert_eq!(load(&p), UiState::default());
+    }
+
+    #[test]
+    fn an_absent_file_is_the_ordinary_case() {
+        assert_eq!(load(Path::new("/nonexistent/stlx/ui.toml")), UiState::default());
+    }
+
+    #[test]
+    fn a_field_added_later_does_not_discard_the_others() {
+        // `serde(default)` on the struct, so an older file missing a newer
+        // key still loads — the alternative is silently resetting a filter
+        // every time the struct grows.
+        let p = scratch("partial");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "filter = \"DXVK\"\n").unwrap();
+
+        let loaded = load(&p);
+        assert_eq!(loaded.filter, "DXVK");
+        assert!(loaded.wrap, "the missing key keeps its default, not false");
+    }
+}
