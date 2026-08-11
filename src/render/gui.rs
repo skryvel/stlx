@@ -101,11 +101,17 @@ pub fn show(
         None => format!("appid {} — stlx", snap.appid),
     };
 
+    // What the window looked like last time. Absent or unreadable means the
+    // defaults, which is the first-run experience and costs nothing.
+    let ui_state = prefs.as_deref().map(crate::uistate::load).unwrap_or_default();
+
+    // A first run has no remembered size, so this default has to fit the
+    // smallest screen anyone will use it on — a Steam Deck's 1280x800.
+    let (w, h) = ui_state.size.unwrap_or((1000.0, 760.0));
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            // A starting guess only; `fit_to_monitor` corrects it on the first
-            // frame, once there is a monitor to measure.
-            .with_inner_size([1000.0, 760.0])
+            .with_inner_size([w, h])
             .with_min_inner_size([480.0, 320.0])
             .with_title(&title),
         ..Default::default()
@@ -119,10 +125,6 @@ pub fn show(
     let save = std::rc::Rc::new(std::cell::Cell::new(save));
     let edited: std::rc::Rc<std::cell::RefCell<Option<crate::config::Config>>> =
         std::rc::Rc::new(std::cell::RefCell::new(None));
-
-    // What the window looked like last time. Absent or unreadable means the
-    // defaults, which is the first-run experience and costs nothing.
-    let ui_state = prefs.as_deref().map(crate::uistate::load).unwrap_or_default();
 
     let final_state = std::rc::Rc::new(std::cell::RefCell::new(ui_state.clone()));
 
@@ -142,7 +144,6 @@ pub fn show(
         mode,
         editing,
         editor,
-        sized: false,
         notice: None,
         state: std::rc::Rc::clone(&final_state),
         filter: ui_state.filter.clone(),
@@ -190,8 +191,6 @@ struct Inspector {
     mode: Mode,
     editing: Option<Editing>,
     editor: crate::render::edit::Editor,
-    /// Whether the one-off resize has happened.
-    sized: bool,
     /// The result of the last edit, good or bad. Shown where the edit was
     /// made, because a silent save is indistinguishable from a broken button.
     notice: Option<(bool, String)>,
@@ -205,7 +204,6 @@ struct Inspector {
 
 impl eframe::App for Inspector {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.fit_to_monitor(ui);
 
         // Steam asked to stop. Treated exactly like Cancel: an instruction,
         // not a failure, so the game does not start.
@@ -285,38 +283,15 @@ impl Inspector {
         ui.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
-    /// Take the screen height that is actually there, once.
-    ///
-    /// The window is mostly a long list, so height is what it is short of. A
-    /// fixed size cannot be right on both a 4K monitor and a Steam Deck's
-    /// 1280x800, and the monitor size is not known until there is a window to
-    /// ask — hence a first-frame correction rather than a constant.
-    ///
-    /// The margin is what leaves a Deck's window usable rather than jammed
-    /// under its panels.
-    fn fit_to_monitor(&mut self, ui: &mut egui::Ui) {
-        if self.sized {
-            return;
-        }
-        self.sized = true;
-
-        let Some(monitor) = ui.ctx().input(|i| i.viewport().monitor_size) else { return };
-        if monitor.x < 1.0 || monitor.y < 1.0 {
-            return;
-        }
-
-        let size = egui::vec2(
-            (monitor.x * 0.72).clamp(480.0, 1180.0),
-            (monitor.y * 0.90).clamp(320.0, 1400.0),
-        );
-        ui.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
-    }
-
     fn body(&mut self, ui: &mut egui::Ui) {
+        // `screen_rect` is the area egui is drawing into, which is the window's
+        // inner size — and unlike `inner_rect` it is available on Wayland.
+        let size = ui.ctx().viewport_rect().size();
         *self.state.borrow_mut() = crate::uistate::UiState {
             filter: self.filter.clone(),
             anonymous: self.anonymous,
             wrap: self.wrap,
+            size: (size.x > 1.0 && size.y > 1.0).then_some((size.x, size.y)),
         };
 
         // Set once, inherited by every label below that does not override it.
@@ -1142,6 +1117,13 @@ fn value_menu(
         if ui.button("copy line").clicked() {
             act = Some(Act::Copy(format!("{label}  {value}")));
         }
+        // The file itself first. On a log row "open the folder it is in" is
+        // one step short of the thing you wanted, which was to read the log.
+        if let Some(file) = file_of(value)
+            && ui.button("open this file").clicked()
+        {
+            act = Some(Act::Open(file));
+        }
         if let Some(dir) = folder_of(value) {
             if ui.button(format!("open {dir}")).clicked() {
                 act = Some(Act::Open(dir.clone()));
@@ -1176,6 +1158,23 @@ fn value_menu(
         }
     });
     act
+}
+
+/// The file this value refers to, if it is one that exists.
+///
+/// Two candidates, in order: the whole value, because a log path may contain
+/// spaces; then its first word, because a chain row is `path arg arg`. Both
+/// must exist on disk — offering to open a file that is not there is worse
+/// than offering nothing, and log rows legitimately hold `(stderr)` and
+/// `(next to the executable)`, which are descriptions rather than paths.
+fn file_of(value: &str) -> Option<String> {
+    let whole = value.trim();
+    for candidate in [whole, whole.split_whitespace().next().unwrap_or("")] {
+        if candidate.starts_with('/') && std::path::Path::new(candidate).is_file() {
+            return Some(candidate.to_string());
+        }
+    }
+    None
 }
 
 /// The directory this value refers to, if it plainly refers to one.

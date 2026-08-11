@@ -13,7 +13,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+// No `Eq`: a size is a pair of floats.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiState {
     /// The filter box. Kept because it is usually the same question twice —
@@ -21,13 +22,22 @@ pub struct UiState {
     pub filter: String,
     pub anonymous: bool,
     pub wrap: bool,
+    /// The window's inner size in points, as it was when last closed.
+    ///
+    /// Remembered rather than computed from the monitor. Sizing a window after
+    /// it exists is a request the compositor may decline, and on Wayland egui
+    /// cannot even read the result back — `inner_rect` is documented as always
+    /// `None` there. Restoring a size at *creation* is a hint compositors do
+    /// honour, and `screen_rect` gives us the size to remember on every
+    /// platform, so this works where measuring the monitor did not.
+    pub size: Option<(f32, f32)>,
 }
 
 impl Default for UiState {
     fn default() -> Self {
         // Wrapping on, anonymising off: see the reasoning where each is
         // toggled. The defaults are the ones a first run should get.
-        UiState { filter: String::new(), anonymous: false, wrap: true }
+        UiState { filter: String::new(), anonymous: false, wrap: true, size: None }
     }
 }
 
@@ -75,7 +85,12 @@ mod tests {
     #[test]
     fn a_filter_survives_a_round_trip() {
         let p = scratch("round");
-        let state = UiState { filter: "PROTON_".into(), anonymous: true, wrap: false };
+        let state = UiState {
+            filter: "PROTON_".into(),
+            anonymous: true,
+            wrap: false,
+            size: Some((1234.0, 567.0)),
+        };
         save(&p, &state);
         assert_eq!(load(&p), state);
     }
