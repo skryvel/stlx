@@ -149,6 +149,14 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
             extra.push(stlx::snapshot::EngineError::new("cli", w.clone()));
         }
 
+        // Installed only where a window will hold the launch open. On the
+        // silent path the default disposition (terminate) is already right,
+        // and catching a signal there could leave a game starting after Steam
+        // believed it had stopped it. See src/signals.rs.
+        if show_window {
+            stlx::signals::install();
+        }
+
         // Enumerated only when something needs them: a configured Windows
         // layer, or a window that offers to change it. Otherwise this is a
         // handful of pointless directory reads in front of a waiting game.
@@ -182,6 +190,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
         // gate, they add to it.
         let mut conditions = Vec::new();
         let mut deadline = settings.gate_timeout_secs.as_ref().map(|r| r.value).unwrap_or(0);
+        #[allow(unused_assignments)]
         if parsed.options.wait_vr.is_some()
             || settings.wait_for_vr.as_ref().is_some_and(|r| r.value)
         {
@@ -202,6 +211,9 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
             deadline = stlx::cli::DEFAULT_WAIT_VR_SECS;
         }
         if !conditions.is_empty() {
+            // A gate holds the launch for minutes, which is the longest stlx
+            // is ever unstoppable through Steam. It needs the handlers too.
+            stlx::signals::install();
             run_gate(&input, conditions, deadline, &mut cancelled);
             if cancelled {
                 return;
@@ -279,6 +291,14 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
             eprintln!("stlx: could not write snapshot: {e}");
         }
     }));
+
+    // Steam asked for a stop while a window held the launch. Reported onward
+    // as the signal it was, so the supervisor sees what it is waiting for
+    // rather than an invented exit status that would look like a crash.
+    if let Some(sig) = stlx::signals::received() {
+        eprintln!("stlx: stopped by signal {sig}; the game was not started");
+        stlx::signals::die(sig);
+    }
 
     // The one sanctioned way this program stops a launch: the user said so.
     // Spec §9 constrains failures, not instructions — and note the asymmetry,

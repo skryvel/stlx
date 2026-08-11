@@ -12,6 +12,7 @@
 //! is shown in the window rather than propagated — nothing about editing may
 //! reach the launch path (spec §9).
 
+use crate::render::edit;
 use crate::snapshot::{EnvVar, Snapshot};
 use eframe::egui;
 use std::path::PathBuf;
@@ -63,6 +64,8 @@ enum Act {
     Copy(String),
     /// Copy a variable seen in the report into settings.
     Promote(String, String),
+    /// Drop a variable we put there, from the scope holding it.
+    Unset(String, crate::render::edit::Scope),
     /// Hand a path or a URL to the desktop.
     Open(String),
     /// Run a reconstructed command. `Review` only — see `perform`.
@@ -170,6 +173,23 @@ struct Inspector {
 impl eframe::App for Inspector {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.fit_to_monitor(ui);
+
+        // Steam asked to stop. Treated exactly like Cancel: an instruction,
+        // not a failure, so the game does not start.
+        //
+        // The repaint request is what makes this work at all. egui is
+        // event-driven and this window is a static page, so with nobody
+        // touching the mouse the loop can sit blocked indefinitely and the
+        // flag the handler set would go unread — which looks precisely like
+        // "Steam cannot stop it".
+        if self.mode == Mode::Inspect {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+            if crate::signals::received().is_some() {
+                self.decision.set(Outcome::Cancel);
+                ui.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+
         self.escape(ui);
 
         if self.mode == Mode::Inspect {
@@ -588,6 +608,17 @@ impl Inspector {
     fn perform(&mut self, act: Act) {
         match act {
             Act::Copy(_) => {}
+            Act::Unset(key, scope) => {
+                if let Some(editing) = self.editing.as_mut() {
+                    crate::render::edit::unset_env(
+                        &mut editing.config,
+                        self.snap.appid,
+                        scope,
+                        &key,
+                    );
+                }
+                self.save();
+            }
             Act::Promote(key, value) => {
                 let scope = self.editor.scope;
                 if let Some(editing) = self.editing.as_mut() {
@@ -684,7 +715,7 @@ impl Inspector {
                         line.push(' ');
                         line.push_str(&link.args.join(" "));
                     }
-                    if let Some(a) = value_menu(ui, "chain", &link.role, &line, false) {
+                    if let Some(a) = value_menu(ui, "chain", &link.role, &line, Settable::No) {
                         act = Some(a);
                     }
                     ui.end_row();
@@ -739,7 +770,7 @@ impl Inspector {
                 for fs in kept {
                     label_cell(ui, &fs.what);
                     let line = format!("{} on {}", fs.fstype, fs.mount_point);
-                    if let Some(a) = value_menu(ui, "storage", &fs.what, &line, false) {
+                    if let Some(a) = value_menu(ui, "storage", &fs.what, &line, Settable::No) {
                         act = Some(a);
                     }
                     ui.end_row();
@@ -807,7 +838,7 @@ impl Inspector {
                         egui::Label::new(egui::RichText::new(text).color(colour)),
                     );
                     ui.add_sized([70.0, 18.0], egui::Label::new(&log.what));
-                    if let Some(a) = value_menu(ui, "logs", &log.what, &log.path, false) {
+                    if let Some(a) = value_menu(ui, "logs", &log.what, &log.path, Settable::No) {
                         act = Some(a);
                     }
                 });
@@ -915,12 +946,20 @@ impl Inspector {
                                         // editing the value in front of you
                                         // rather than typing a name into an
                                         // empty form, without storing the
-                                        // other 169. Already-ours rows have
-                                        // nothing to promote.
-                                        let promotable =
-                                            editable && !origin.starts_with("config-");
+                                        // other 169. The origin says which
+                                        // direction the row can go.
+                                        let settable = match (editable, origin) {
+                                            (false, _) => Settable::No,
+                                            (true, "config-game") => {
+                                                Settable::Ours(edit::Scope::Game)
+                                            }
+                                            (true, "config-default") => {
+                                                Settable::Ours(edit::Scope::Default)
+                                            }
+                                            (true, _) => Settable::Theirs,
+                                        };
                                         if let Some(a) =
-                                            value_menu(ui, "env", &v.key, &v.value, promotable)
+                                            value_menu(ui, "env", &v.key, &v.value, settable)
                                         {
                                             act = Some(a);
                                         }
@@ -963,12 +1002,23 @@ impl Inspector {
 /// undiscoverable — nobody right-clicks a label to find out whether anything
 /// happens. `Popup::menu` also distinguishes a click from a drag for free,
 /// which matters because these lines are long and selecting one is a drag.
+/// What a row lets you do to settings, if anything.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Settable {
+    /// Not editable, or not a variable.
+    No,
+    /// Somebody else set this; we can copy it into our own settings.
+    Theirs,
+    /// We set this, at the given scope; we can take it back out.
+    Ours(crate::render::edit::Scope),
+}
+
 fn value_menu(
     ui: &mut egui::Ui,
     salt: &str,
     label: &str,
     value: &str,
-    promotable: bool,
+    settable: Settable,
 ) -> Option<Act> {
     let response = ui.add(
         egui::Label::new(egui::RichText::new(value).monospace())
@@ -996,12 +1046,27 @@ fn value_menu(
                 act = Some(Act::Copy(dir));
             }
         }
-        // Promotion lives in here rather than in a column of its own. A third
+        // Editing lives in here rather than in a column of its own. A third
         // column was cut off at the right edge whenever a variable name ran
         // long — a grid sizes its first column to content, so the button's
         // share was whatever happened to be left, and often that was nothing.
-        if promotable && ui.button("keep in settings").clicked() {
-            act = Some(Act::Promote(label.to_string(), value.to_string()));
+        //
+        // The two entries are the same gesture in both directions: the row
+        // you clicked is the one that changes, so a variable you set is
+        // removed from where you are looking at it rather than from a list
+        // somewhere else.
+        match settable {
+            Settable::No => {}
+            Settable::Theirs => {
+                if ui.button("keep in settings").clicked() {
+                    act = Some(Act::Promote(label.to_string(), value.to_string()));
+                }
+            }
+            Settable::Ours(scope) => {
+                if ui.button(format!("remove from settings ({})", scope.label())).clicked() {
+                    act = Some(Act::Unset(label.to_string(), scope));
+                }
+            }
         }
     });
     act
@@ -1105,7 +1170,7 @@ fn rows_section(
                 if mono {
                     // The monospace sections are the ones holding paths, so
                     // they are the ones where "open this" is worth offering.
-                    if let Some(a) = value_menu(ui, title, label, value, false) {
+                    if let Some(a) = value_menu(ui, title, label, value, Settable::No) {
                         act = Some(a);
                     }
                 } else {
@@ -1283,6 +1348,11 @@ impl eframe::App for Gate {
 
         if self.last_poll.is_some() && self.pending.is_none() {
             self.outcome.set(WaitOutcome::Ready);
+            ui.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+
+        if crate::signals::received().is_some() {
+            self.outcome.set(WaitOutcome::Cancel);
             ui.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 

@@ -4,5 +4,6 @@ pub mod config;
 pub mod engine;
 pub mod hints;
 pub mod render;
+pub mod signals;
 pub mod snapshot;
 pub mod store;

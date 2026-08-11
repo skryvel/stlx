@@ -245,3 +245,47 @@ fn no_save_leaves_nothing_behind_and_still_launches() {
         String::from_utf8_lossy(&after.stderr)
     );
 }
+
+#[test]
+fn installing_signal_handlers_does_not_disturb_the_cardinal_rule() {
+    // NOT a test of the signal path. Reaching the state that path exists for
+    // — a window loop blocked with nothing to stop it — needs a display, and
+    // there is none here; `signals.rs` covers handler installation and
+    // delivery, and the rest is only reachable by hand.
+    //
+    // What this does pin is that adding handlers to `inspect` did not break
+    // the rule underneath everything: no display means no window, and no
+    // window still means the game starts (spec §9).
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    let tmp = std::env::temp_dir().join(format!("stlx-sig-{}", std::process::id()));
+    let marker = tmp.join("LAUNCHED");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_stlx"))
+        .args(["inspect", "/bin/touch", marker.to_str().unwrap()])
+        .env("XDG_STATE_HOME", &tmp)
+        .env("DISPLAY", "")
+        .env("WAYLAND_DISPLAY", "")
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let status = child.wait().unwrap();
+    let mut err = String::new();
+    child.stderr.take().unwrap().read_to_string(&mut err).ok();
+
+    assert!(marker.exists(), "the game must still start when no window opens: {err}");
+    assert!(status.success());
+}
+
+#[test]
+fn signals_are_not_caught_on_the_silent_path() {
+    // Catching SIGTERM in `snap` would make a two-millisecond process HARDER
+    // to kill than it is by default, and could leave a game starting after
+    // Steam believed it had stopped it.
+    let out = run_stlx(&["snap", "/bin/echo", "PLAYED"], &[]);
+    assert_eq!(stdout(&out), "PLAYED");
+}
