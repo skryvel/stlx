@@ -134,12 +134,14 @@ pub fn show(
     );
     // Built once, up front. Toggling the view must not mean recomputing rules
     // mid-frame, and the cost is one clone of a document already in memory.
-    let anon = crate::anon::Scrubber::from_snapshot(&snap).snapshot(&snap);
+    let scrubber = crate::anon::Scrubber::from_snapshot(&snap);
+    let anon = scrubber.snapshot(&snap);
     let app = Inspector {
         appid: snap.appid,
         key: snap.key.clone(),
         truth: snap,
         anon,
+        scrubber,
         anonymous: ui_state.anonymous,
         wrap: ui_state.wrap,
         mode,
@@ -178,6 +180,10 @@ struct Inspector {
     truth: Snapshot,
     /// The same snapshot with home, username and library roots replaced.
     anon: Snapshot,
+    /// Kept because the Settings section renders CONFIG, not the snapshot, so
+    /// it never passed through the pre-scrubbed copy — and showed the real
+    /// `/home/you/.config/stlx/config.toml` in anonymous mode.
+    scrubber: crate::anon::Scrubber,
     /// Identity, never a view: lookup links use the real appid, and config and
     /// snapshots are filed under `key` — which is the appid for a Steam launch
     /// and something stable for anything else.
@@ -405,6 +411,9 @@ impl Inspector {
                 // word. This copies the SAME document the text report renders,
                 // which is the one already built to be pasted, and honours the
                 // anonymous toggle beside it.
+                if let Some(a) = help_menu(ui) {
+                    act = Some(a);
+                }
                 if ui
                     .button("copy report")
                     .on_hover_text("the whole report, formatted; obeys the anonymous toggle")
@@ -713,7 +722,8 @@ impl Inspector {
         // Taken out and put back: the editor needs `&mut Config` while the
         // window needs `&mut self` for the save that follows.
         let Some(mut editing) = self.editing.take() else { return };
-        let changed = self.editor.show(ui, &mut editing.config, &self.filter);
+        let scrub = self.anonymous.then_some(&self.scrubber);
+        let changed = self.editor.show(ui, &mut editing.config, &self.filter, scrub);
         self.editing = Some(editing);
 
         if changed {
@@ -1383,12 +1393,17 @@ fn value_menu(ui: &mut egui::Ui, salt: &str, index: usize, row: &Row) -> Option<
     let response = if cut { response.on_hover_text(&row.display) } else { response };
 
     let mut act = None;
+    let popup_id = egui::Id::new(("value-menu", salt, index));
 
     // The keyboard view of the table. Tab reaches a row because it senses
     // clicks; the bound key then runs the command without a mouse ever being
     // involved — which is the point, since the gate fires exactly when a
     // mouse is least reachable.
-    if response.has_focus() {
+    //
+    // **Also while the menu is open**, which is when the keys are on screen
+    // being advertised. Reading them only on a focused row meant the one
+    // moment you could see the bindings was the one moment they did nothing.
+    if response.has_focus() || egui::Popup::is_id_open(ui.ctx(), popup_id) {
         for cmd in COMMANDS {
             if (cmd.label)(row).is_some() && ui.input(|i| i.key_pressed(cmd.key)) {
                 act = (cmd.act)(row);
@@ -1399,7 +1414,7 @@ fn value_menu(ui: &mut egui::Ui, salt: &str, index: usize, row: &Row) -> Option<
     // Keyed on the ROW, not the label. Labels repeat within a section — VR
     // lists three rows called `installed` — and identical ids make egui paint
     // "First use of widget ID …" in red across the data.
-    egui::Popup::menu(&response).id(egui::Id::new(("value-menu", salt, index))).show(|ui| {
+    egui::Popup::menu(&response).id(popup_id).show(|ui| {
         for cmd in COMMANDS {
             let Some(label) = (cmd.label)(row) else { continue };
             // The key beside the name, so the keyboard is discoverable from
@@ -1420,6 +1435,45 @@ fn value_menu(ui: &mut egui::Ui, salt: &str, index: usize, row: &Row) -> Option<
 fn folder_of(path: &std::path::Path) -> Option<String> {
     let dir = if path.is_dir() { path } else { path.parent()? };
     dir.is_dir().then(|| dir.to_string_lossy().into_owned())
+}
+
+/// What the keys do, from the same table that implements them.
+///
+/// Discoverability was the missing half: the bindings are shown beside each
+/// menu entry, but only once you have already found the menu. This lists them
+/// in one place, and cannot drift because it is the same `COMMANDS`.
+fn help_menu(ui: &mut egui::Ui) -> Option<Act> {
+    let response = ui.button("?").on_hover_text("what the keys do");
+    let mut act = None;
+    egui::Popup::menu(&response).id(egui::Id::new("help")).show(|ui| {
+        ui.label("Tab moves between values. With one focused, or with its menu open:");
+        ui.add_space(4.0);
+        grid(ui, "help", 2, |ui| {
+            for cmd in COMMANDS {
+                label_cell(ui, &format!("{:?}", cmd.key));
+                // The label needs a row to describe; a plain one names the
+                // command without pretending it applies to everything.
+                let example = Row::text("", "");
+                ui.label((cmd.label)(&example).unwrap_or_else(|| generic_label(cmd)));
+                ui.end_row();
+            }
+        });
+        ui.add_space(4.0);
+        ui.weak("Esc closes the window without starting the game.");
+    });
+    act.take()
+}
+
+/// What a command is called when no row makes it applicable.
+fn generic_label(cmd: &Command) -> String {
+    match cmd.key {
+        egui::Key::O => "open this file".to_string(),
+        egui::Key::F => "open the folder it is in".to_string(),
+        egui::Key::D => "copy the folder path".to_string(),
+        egui::Key::K => "keep this variable in settings".to_string(),
+        egui::Key::R => "remove this variable from settings".to_string(),
+        _ => "—".to_string(),
+    }
 }
 
 /// A link that asks what you want rather than assuming.
@@ -1790,6 +1844,21 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn every_command_is_described_somewhere_for_the_help_menu() {
+        // The help list is built from the same table, so a command added
+        // without a description would appear there as a dash.
+        for cmd in COMMANDS {
+            let generic = generic_label(cmd);
+            let on_plain = (cmd.label)(&row_text());
+            assert!(
+                generic != "—" || on_plain.is_some(),
+                "{:?} has no name in the help list",
+                cmd.key
+            );
         }
     }
 

@@ -162,7 +162,22 @@ impl Editor {
     }
 
     /// Draw the settings section. Returns true if `config` was changed.
-    pub fn show(&mut self, ui: &mut egui::Ui, config: &mut Config, filter: &str) -> bool {
+    ///
+    /// `scrub` is `Some` when the window is anonymised. This section renders
+    /// CONFIG rather than the snapshot, so it never passed through the
+    /// pre-scrubbed copy the other sections use — and cheerfully printed
+    /// `/home/you/.config/stlx/config.toml` under an "anonymous" tick.
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        config: &mut Config,
+        filter: &str,
+        scrub: Option<&crate::anon::Scrubber>,
+    ) -> bool {
+        let shown = |s: &str| match scrub {
+            Some(sc) => sc.text(s),
+            None => s.to_string(),
+        };
         let mut changed = false;
 
         // Every configured variable, with the scope that holds it. Game scope
@@ -193,7 +208,8 @@ impl Editor {
             ui.horizontal_wrapped(|ui| {
                 ui.weak("stlx's own file,");
                 ui.weak(
-                    egui::RichText::new(self.config_path.display().to_string()).monospace(),
+                    egui::RichText::new(shown(&self.config_path.display().to_string()))
+                        .monospace(),
                 );
                 ui.weak("— Steam's own settings are never touched.");
             });
@@ -209,7 +225,7 @@ impl Editor {
             });
             ui.add_space(4.0);
 
-            changed |= self.rows(ui, config, &rows);
+            changed |= self.rows(ui, config, &rows, scrub);
             if let Some(why) = &self.refused {
                 ui.colored_label(ui.visuals().warn_fg_color, why);
             }
@@ -225,6 +241,7 @@ impl Editor {
         ui: &mut egui::Ui,
         config: &mut Config,
         rows: &[(Scope, String, String)],
+        scrub: Option<&crate::anon::Scrubber>,
     ) -> bool {
         if rows.is_empty() {
             ui.weak("Nothing set. Add one below, or promote a variable from Environment.");
@@ -232,6 +249,14 @@ impl Editor {
         }
 
         let mut changed = false;
+        // Asked, not inferred. An earlier version probed the display closure
+        // with a sample string to find out whether it was scrubbing, which is
+        // the same guessing this codebase keeps removing.
+        let scrubbed_view = scrub.is_some();
+        let shown = |s: &str| match scrub {
+            Some(sc) => sc.text(s),
+            None => s.to_string(),
+        };
         // Collected rather than applied inside the loop: mutating config while
         // iterating over what was read from it is how a list edits itself out
         // from under the cursor.
@@ -256,9 +281,17 @@ impl Editor {
                     }
                 });
 
-                let mut edited = value.clone();
-                if value_widget(ui, key, hint.map(|h| &h.kind), &mut edited) {
-                    pending.push(Action::Set(*scope, key.clone(), edited));
+                // Editing a scrubbed value would write the placeholder into
+                // config, so an anonymised view shows the value read-only and
+                // says why rather than offering a field that would lie.
+                if scrubbed_view {
+                    ui.label(egui::RichText::new(shown(value)).monospace())
+                        .on_hover_text("hidden while anonymous; untick it to edit");
+                } else {
+                    let mut edited = value.clone();
+                    if value_widget(ui, key, hint.map(|h| &h.kind), &mut edited) {
+                        pending.push(Action::Set(*scope, key.clone(), edited));
+                    }
                 }
 
                 ui.horizontal(|ui| {
