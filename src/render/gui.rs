@@ -846,9 +846,9 @@ impl Inspector {
         // Pulled out of the environment rather than stored twice: the answer
         // to "is something overriding my GPU" is buried among 170 rows
         // otherwise.
-        for key in crate::engine::gpu::STEERING {
+        for key in crate::engine::gpu::OVERRIDES {
             if let Some(v) = self.view().env.iter().find(|v| &v.key == key) {
-                rows.push(("steering".to_string(), format!("{}={}", v.key, v.value)));
+                rows.push(("override".to_string(), format!("{}={}", v.key, v.value)));
             }
         }
         for f in &g.mesa_workarounds {

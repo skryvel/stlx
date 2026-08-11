@@ -62,27 +62,32 @@ impl Scrubber {
                 }
             }
         }
-        for key in ["STEAM_COMPAT_CLIENT_INSTALL_PATH", "STEAM_BASE_FOLDER"] {
-            if let Some(dir) = get(key)
-                && let Some(anchor) = std::path::Path::new(&dir).parent()
-            {
-                add(&mut paths, anchor.to_string_lossy().into_owned(), "root");
-            }
-        }
 
-        // Mount points need their own rule because a mount is a PARENT of what
-        // it holds, so nothing derived from a library path reaches it. Added
-        // after the anchors, so a mount that IS an anchor keeps `<rootN>` and
-        // the two sections agree.
-        for fs in &snap.filesystems {
-            add(&mut paths, fs.mount_point.clone(), "mount");
-        }
-
+        // Steam's own install gets NO anchor of its own. It normally sits
+        // under `$HOME`, which already covers it, and anchoring it separately
+        // produced a second name for a place the paths were already calling
+        // `<home>` — so the report named three locations where there were two.
         if let Some(home) = get("HOME")
             && home.len() > 1
+            && home != "/"
             && !paths.iter().any(|(p, _)| *p == home)
         {
             paths.push((home, "<home>".to_string()));
+        }
+        paths.sort_by_key(|(from, _)| std::cmp::Reverse(from.len()));
+
+        // Mount points, but only where nothing already covers them.
+        //
+        // A mount is usually a parent of what it holds, so it is normally
+        // either the library anchor itself or inside `$HOME` — and in both
+        // cases it must reuse that name, or the storage row and the paths end
+        // up calling one place two things. A mount nothing covers, like
+        // `/media/someone/Games`, still needs hiding, so it gets its own.
+        for fs in &snap.filesystems {
+            let covered = apply(&paths, &fs.mount_point) != fs.mount_point;
+            if !covered {
+                add(&mut paths, fs.mount_point.clone(), "mount");
+            }
         }
 
         // Longest first, or `/home/you` eats the front of
@@ -103,12 +108,7 @@ impl Scrubber {
     }
 
     pub fn text(&self, s: &str) -> String {
-        let mut out = s.to_string();
-        for (from, to) in &self.paths {
-            if out.contains(from.as_str()) {
-                out = out.replace(from.as_str(), to.as_str());
-            }
-        }
+        let mut out = apply(&self.paths, s);
         for (from, to) in &self.words {
             out = replace_word(&out, from, to);
         }
@@ -167,6 +167,18 @@ impl Scrubber {
 
         out
     }
+}
+
+/// Apply path rules in order. Shared so that "is this already covered?" asks
+/// exactly the question the renderer will later answer.
+fn apply(rules: &[(String, String)], s: &str) -> String {
+    let mut out = s.to_string();
+    for (from, to) in rules {
+        if out.contains(from.as_str()) {
+            out = out.replace(from.as_str(), to.as_str());
+        }
+    }
+    out
 }
 
 /// Replace `from` only where it stands alone.
@@ -296,16 +308,29 @@ mod tests {
     }
 
     #[test]
-    fn the_longest_rule_wins() {
-        // /home/user is a prefix of the Steam client path's anchor. Replacing
-        // it first would leave `<home>/.local/share`, and the longer rule that
-        // was supposed to fire could then never match.
+    fn steam_under_home_is_called_home_and_not_something_new() {
+        // Steam's own install gets no anchor. It normally sits under $HOME,
+        // which already covers it, and naming it separately meant the report
+        // described three locations where there were two — with the storage
+        // row and the paths calling one place different things.
         let s = scrubber();
         assert_eq!(
             s.text("/home/user/.local/share/Steam/ubuntu12_32/reaper"),
-            "<root2>/Steam/ubuntu12_32/reaper"
+            "<home>/.local/share/Steam/ubuntu12_32/reaper"
         );
         assert_eq!(s.text("/home/user/Documents"), "<home>/Documents");
+    }
+
+    #[test]
+    fn a_mount_inside_home_reuses_home_rather_than_inventing_a_name() {
+        // The confusion this removes: Steam on a `/home/user/.local` subvolume
+        // showed `<mount1>` in storage while every path said `<home>`, which
+        // reads as a place the report forgot to connect.
+        let mut snap = snap_with(&[("HOME", "/home/user")]);
+        snap.filesystems = vec![fs_on("/home/user/.local")];
+
+        let out = Scrubber::from_snapshot(&snap).snapshot(&snap);
+        assert_eq!(out.filesystems[0].mount_point, "<home>/.local");
     }
 
     #[test]

@@ -89,9 +89,9 @@ pub fn render(snap: &Snapshot) -> String {
         }
         // Named separately from the environment dump, because "is this thing
         // under some configuration?" should not need reading 170 rows.
-        for key in crate::engine::gpu::STEERING {
+        for key in crate::engine::gpu::OVERRIDES {
             if let Some(v) = snap.env.iter().find(|v| &v.key == key) {
-                let _ = writeln!(o, "  {:<10} {}={}", "steering", v.key, elide(&v.value));
+                let _ = writeln!(o, "  {:<10} {}={}", "override", v.key, elide(&v.value));
             }
         }
         for f in &snap.graphics.mesa_workarounds {

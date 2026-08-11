@@ -13,13 +13,14 @@
 use crate::engine::input::LaunchInput;
 use crate::snapshot::{ChainLink, EngineError, GraphicsCard};
 
-/// Variables that change which GPU or driver a launch ends up on.
+/// Variables that override a graphics default — which GPU, which driver,
+/// which ICD, which GL version, which experimental features.
 ///
 /// The report already lists every variable; the point of naming these is that
 /// "is this thing under some configuration?" should not require reading 170
 /// rows to answer. Rendering picks them out of the environment already
 /// captured, so this costs nothing in the snapshot.
-pub const STEERING: &[&str] = &[
+pub const OVERRIDES: &[&str] = &[
     "DRI_PRIME",
     "MESA_VK_DEVICE_SELECT",
     "MESA_LOADER_DRIVER_OVERRIDE",

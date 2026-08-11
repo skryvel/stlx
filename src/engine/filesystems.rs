@@ -37,11 +37,20 @@ pub fn detect(input: &LaunchInput) -> (Vec<Filesystem>, Vec<EngineError>) {
 
 /// What is worth locating, prefix first: it is the one that genuinely needs
 /// unix semantics, so it is the one to read first.
+///
+/// The Steam install is here so that **every place the report names has a row**.
+/// Without it, a library on one drive and Steam itself on another produced two
+/// distinct locations in the paths and one line in this section, which reads as
+/// a missing filesystem rather than one nobody looked for.
 fn targets(env: &BTreeMap<String, String>) -> Vec<(&'static str, String)> {
-    [("prefix", "STEAM_COMPAT_DATA_PATH"), ("game", "STEAM_COMPAT_INSTALL_PATH")]
-        .iter()
-        .filter_map(|(what, key)| env.get(*key).map(|p| (*what, p.clone())))
-        .collect()
+    [
+        ("prefix", "STEAM_COMPAT_DATA_PATH"),
+        ("game", "STEAM_COMPAT_INSTALL_PATH"),
+        ("steam", "STEAM_COMPAT_CLIENT_INSTALL_PATH"),
+    ]
+    .iter()
+    .filter_map(|(what, key)| env.get(*key).map(|p| (*what, p.clone())))
+    .collect()
 }
 
 fn classify(
@@ -230,6 +239,28 @@ mod tests {
         assert_eq!(what, ["prefix", "game"], "the prefix is the one that matters most");
         assert_eq!(found[0].fstype, "ntfs3");
         assert!(found[0].concern.is_some());
+    }
+
+    #[test]
+    fn every_place_the_report_names_gets_a_row() {
+        // The gap this closes: a library on one drive and Steam itself on
+        // another produced two locations in the paths and one line here, which
+        // reads as a filesystem missing rather than one nobody looked for.
+        let env: BTreeMap<String, String> = [
+            ("STEAM_COMPAT_DATA_PATH", "/mnt/games/steam/steamapps/compatdata/1"),
+            ("STEAM_COMPAT_INSTALL_PATH", "/mnt/games/steam/steamapps/common/Hades"),
+            ("STEAM_COMPAT_CLIENT_INSTALL_PATH", "/home/user/games"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+
+        let found = classify(&parse(SAMPLE), targets(&env));
+        let what: Vec<&str> = found.iter().map(|f| f.what.as_str()).collect();
+        assert_eq!(what, ["prefix", "game", "steam"]);
+        // And they really are different filesystems, which is the point.
+        assert_eq!(found[0].fstype, "ntfs3");
+        assert_eq!(found[2].fstype, "nfs4");
     }
 
     #[test]
