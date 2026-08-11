@@ -131,6 +131,7 @@ pub fn show(
         truth: snap,
         anon,
         anonymous: false,
+        wrap: true,
         mode,
         editing,
         editor,
@@ -166,6 +167,12 @@ struct Inspector {
     /// Which of the two is on screen. Off by default: the common case is
     /// reading your own report, where `<home>` is strictly worse.
     anonymous: bool,
+    /// Wrap long values, or cut them at the edge with a `…`.
+    ///
+    /// On by default, because a truncated path is not an answer. Off is for
+    /// scanning: `STEAM_RUNTIME_LIBRARY_PATH` alone is a dozen wrapped lines,
+    /// and a page where every row is one line is a different tool.
+    wrap: bool,
     mode: Mode,
     editing: Option<Editing>,
     editor: crate::render::edit::Editor,
@@ -290,6 +297,15 @@ impl Inspector {
     }
 
     fn body(&mut self, ui: &mut egui::Ui) {
+        // Set once, inherited by every label below that does not override it.
+        // The alternative is threading a flag through every helper, and the
+        // helpers can read it back off the style when they need to know.
+        ui.style_mut().wrap_mode = Some(if self.wrap {
+            egui::TextWrapMode::Wrap
+        } else {
+            egui::TextWrapMode::Truncate
+        });
+
         let mut act = self.header(ui);
 
         ui.horizontal(|ui| {
@@ -376,6 +392,8 @@ impl Inspector {
                 }
                 ui.checkbox(&mut self.anonymous, "anonymous")
                     .on_hover_text("replace your home, username and library paths, for pasting");
+                ui.checkbox(&mut self.wrap, "wrap")
+                    .on_hover_text("off: one line per value, cut at the edge — hover for the rest");
                 // Only in `inspect`: in `review` the snapshot already exists
                 // and this window is not the thing that would write it.
                 //
@@ -1036,11 +1054,16 @@ fn value_menu(
     value: &str,
     settable: Settable,
 ) -> Option<Act> {
+    // No explicit wrap: the value follows the window's setting. Read back off
+    // the style rather than threaded through, so adding a call site cannot
+    // forget it.
+    let cut = ui.style().wrap_mode == Some(egui::TextWrapMode::Truncate);
     let response = ui.add(
-        egui::Label::new(egui::RichText::new(value).monospace())
-            .wrap()
-            .sense(egui::Sense::click()),
+        egui::Label::new(egui::RichText::new(value).monospace()).sense(egui::Sense::click()),
     );
+    // Nothing is lost to truncation: the whole value is a hover away, and the
+    // menu below can copy it.
+    let response = if cut { response.on_hover_text(value) } else { response };
 
     let mut act = None;
     egui::Popup::menu(&response).id(egui::Id::new(("value-menu", salt, label))).show(|ui| {
@@ -1190,7 +1213,7 @@ fn rows_section(
                         act = Some(a);
                     }
                 } else {
-                    ui.add(egui::Label::new(value).wrap());
+                    ui.add(egui::Label::new(value));
                 }
                 ui.end_row();
             }
@@ -1254,7 +1277,11 @@ pub(crate) fn label_cell(ui: &mut egui::Ui, label: &str) {
 /// `SteamGenericControllers` — run off the right edge and are simply
 /// unreadable, since there is no horizontal scrollbar.
 pub(crate) fn mono_wrapped(ui: &mut egui::Ui, text: &str) {
-    ui.add(egui::Label::new(egui::RichText::new(text).monospace()).wrap());
+    let cut = ui.style().wrap_mode == Some(egui::TextWrapMode::Truncate);
+    let r = ui.add(egui::Label::new(egui::RichText::new(text).monospace()));
+    if cut {
+        r.on_hover_text(text);
+    }
 }
 
 /// Indent a block, keeping the available width correct.
