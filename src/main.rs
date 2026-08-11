@@ -603,10 +603,34 @@ fn tools() -> ! {
 
 /// What has been recorded, and under what key.
 fn games() -> ! {
-    let mut all = stlx::store::load_every(&read_roots());
-    all.sort_by(|a, b| a.key.cmp(&b.key));
-    print!("{}", stlx::render::text::render_games(&all));
-    std::process::exit(if all.is_empty() { 1 } else { 0 });
+    let roots = read_roots();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let mut all = stlx::store::load_every(&roots);
+    // Most recently played first: the game you are here about is almost
+    // always the one you just ran.
+    all.sort_by_key(|s| std::cmp::Reverse(s.recorded_at_unix));
+
+    let lines: Vec<stlx::render::text::GameLine> = all
+        .iter()
+        .map(|snap| stlx::render::text::GameLine {
+            key: snap.key.clone(),
+            name: snap.game_name.clone().unwrap_or_else(|| "(unknown game)".to_string()),
+            exe: snap
+                .chain
+                .iter()
+                .find(|l| l.role == "game")
+                .map(|l| l.path.clone()),
+            snapshots: stlx::store::load_all(&roots, &snap.key).len(),
+            last_seen: stlx::render::ago(snap.recorded_at_unix, now),
+        })
+        .collect();
+
+    print!("{}", stlx::render::text::render_games(&lines));
+    std::process::exit(if lines.is_empty() { 1 } else { 0 });
 }
 
 /// Compat tools, for a command run outside a launch.

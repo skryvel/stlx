@@ -241,29 +241,65 @@ fn elide(value: &str) -> String {
     format!("{head}… ({} chars, full value in --json)", value.chars().count())
 }
 
-/// What has been seen, and what to pass to `last`.
+/// One line of `stlx games`.
+pub struct GameLine {
+    pub key: String,
+    pub name: String,
+    pub exe: Option<String>,
+    pub snapshots: usize,
+    pub last_seen: String,
+}
+
+/// What has been seen, and what to pass to everything else.
 ///
-/// Needed because keys stopped being appids: a Lutris game is filed under its
-/// name, so "what can I ask about?" is no longer a thing you can guess.
-pub fn render_games(games: &[Snapshot]) -> String {
+/// The key column is labelled because that is the whole point of the command:
+/// keys stopped being appids when non-Steam launches got their own, so the
+/// thing you type is no longer guessable. The snapshot count is there because
+/// `diff` needs two and nothing else says which games have them.
+pub fn render_games(games: &[GameLine]) -> String {
     let mut o = String::new();
     if games.is_empty() {
-        return "Nothing recorded yet. Launch a game once with stlx in its \
-                launch options.\n"
+        return "Nothing recorded yet.\n\n\
+                Put stlx in a game's launch options and start it once:\n\
+                \n    stlx %command%\n"
             .to_string();
     }
 
-    let _ = writeln!(o, "{} game(s) recorded\n", games.len());
+    let _ = writeln!(o, "{} game(s) recorded.\n", games.len());
+    let _ = writeln!(o, "  {:<26} {:<34} {:>9}  LAST SEEN", "KEY", "GAME", "SNAPSHOTS");
+
     for g in games {
-        let name = g.game_name.as_deref().unwrap_or("(unknown game)");
-        let _ = writeln!(o, "  {:<28} {name}", g.key);
-        // The chain's tail says more about a non-Steam game than its key does.
-        if let Some(exe) = g.chain.iter().find(|l| l.role == "game") {
-            let _ = writeln!(o, "  {:<28}   {}", "", exe.path);
+        let _ = writeln!(
+            o,
+            "  {:<26} {:<34} {:>9}  {}",
+            g.key,
+            elide_to(&g.name, 34),
+            g.snapshots,
+            g.last_seen
+        );
+        if let Some(exe) = &g.exe {
+            let _ = writeln!(o, "  {:<26} {exe}", "");
         }
     }
-    let _ = writeln!(o, "\nstlx last <key>   stlx diff <key>   stlx prefix <key>");
+
+    let _ = writeln!(
+        o,
+        "\nThe KEY is what every other command takes:\n\
+         \n  stlx last <key>              the newest snapshot\n  \
+         stlx last <key> --anonymous  the same, safe to paste\n  \
+         stlx diff <key>              what changed since last time (needs 2)\n  \
+         stlx prefix <key>            what is inside the wine prefix\n\
+         \nA Steam game is filed under its appid; anything else under a name \
+         derived\nfrom its launcher."
+    );
     o
+}
+
+fn elide_to(s: &str, limit: usize) -> String {
+    if s.chars().count() <= limit {
+        return s.to_string();
+    }
+    format!("{}…", s.chars().take(limit - 1).collect::<String>())
 }
 
 /// Tier-1 (spec §11): what is installed, live. Not part of any snapshot.

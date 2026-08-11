@@ -7,6 +7,28 @@ pub mod text;
 
 use crate::snapshot::Filesystem;
 
+/// "3 days ago", from two unix timestamps.
+///
+/// Integer arithmetic rather than a date crate: the report never needs a
+/// calendar date, only "is this recent", and adding `chrono` for that would
+/// be a dependency per §2's "prefer designs whose code size does not grow".
+pub fn ago(then: u64, now: u64) -> String {
+    if then == 0 {
+        return "never".to_string();
+    }
+    let secs = now.saturating_sub(then);
+    // Boundaries at the natural unit, not at 1.5x: rounding up meant exactly
+    // one hour read as "60 minutes ago".
+    let (n, unit) = match secs {
+        0..=89 => return "just now".to_string(),
+        90..=3_599 => (secs / 60, "minute"),
+        3_600..=86_399 => (secs / 3_600, "hour"),
+        86_400..=2_591_999 => (secs / 86_400, "day"),
+        _ => (secs / 2_592_000, "month"),
+    };
+    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+}
+
 /// Storage rows, with entries that share a filesystem merged into one.
 ///
 /// The prefix and the game are almost always on the same drive, and printing
@@ -62,6 +84,30 @@ impl StorageRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ages_read_the_way_a_person_would_say_them() {
+        assert_eq!(ago(1_000, 1_000), "just now");
+        assert_eq!(ago(1_000, 1_060), "just now");
+        assert_eq!(ago(0, 5_000), "never", "an unset timestamp is not 55 years ago");
+        assert_eq!(ago(1_000, 1_000 + 60 * 5), "5 minutes ago");
+        assert_eq!(ago(1_000, 1_000 + 3600 * 3), "3 hours ago");
+        assert_eq!(ago(1_000, 1_000 + 86_400 * 2), "2 days ago");
+        assert_eq!(ago(1_000, 1_000 + 86_400 * 60), "2 months ago");
+    }
+
+    #[test]
+    fn one_of_something_is_singular() {
+        assert_eq!(ago(1_000, 1_000 + 3600), "1 hour ago");
+        assert_eq!(ago(1_000, 1_000 + 86_400), "1 day ago");
+    }
+
+    #[test]
+    fn a_clock_that_went_backwards_does_not_panic() {
+        // Snapshots can outlive a clock correction, and `now - then`
+        // underflowing would abort a command that only wanted to list things.
+        assert_eq!(ago(5_000, 1_000), "just now");
+    }
 
     fn fs(what: &str, mount: &str) -> Filesystem {
         Filesystem {
