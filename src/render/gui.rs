@@ -61,6 +61,8 @@ pub struct Editing {
 /// closure already holds `self` for the snapshot it is rendering.
 enum Act {
     Copy(String),
+    /// Copy a variable seen in the report into settings.
+    Promote(String, String),
     /// Hand a path or a URL to the desktop.
     Open(String),
     /// Run a reconstructed command. `Review` only — see `perform`.
@@ -313,19 +315,19 @@ impl Inspector {
             // Both take an appid, so no name matching and no search page —
             // and a shortcut has no entry on either, so it gets no link.
             if !self.view().is_shortcut && self.snap.appid != 0 {
-                if ui.link("ProtonDB").clicked() {
-                    act = Some(Act::Open(format!(
-                        "https://www.protondb.com/app/{}",
-                        self.snap.appid
-                    )));
-                }
-                if ui.link("PCGamingWiki").clicked() {
+                let appid = self.snap.appid;
+                for (name, url) in [
+                    ("ProtonDB", format!("https://www.protondb.com/app/{appid}")),
                     // The appid endpoint redirects to the right page; the
                     // alternative is guessing a title slug.
-                    act = Some(Act::Open(format!(
-                        "https://www.pcgamingwiki.com/api/appid.php?appid={}",
-                        self.snap.appid
-                    )));
+                    (
+                        "PCGamingWiki",
+                        format!("https://www.pcgamingwiki.com/api/appid.php?appid={appid}"),
+                    ),
+                ] {
+                    if let Some(a) = link_menu(ui, name, &url) {
+                        act = Some(a);
+                    }
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -586,6 +588,19 @@ impl Inspector {
     fn perform(&mut self, act: Act) {
         match act {
             Act::Copy(_) => {}
+            Act::Promote(key, value) => {
+                let scope = self.editor.scope;
+                if let Some(editing) = self.editing.as_mut() {
+                    crate::render::edit::set_env(
+                        &mut editing.config,
+                        self.snap.appid,
+                        scope,
+                        &key,
+                        &value,
+                    );
+                }
+                self.save();
+            }
             Act::Open(target) => self.notice = Some(open_externally(&target)),
             // Deliberately not offered while a game is waiting: `%command%` is
             // already about to start this title, and a second copy launched
@@ -669,7 +684,7 @@ impl Inspector {
                         line.push(' ');
                         line.push_str(&link.args.join(" "));
                     }
-                    if let Some(a) = value_menu(ui, "chain", &link.role, &line) {
+                    if let Some(a) = value_menu(ui, "chain", &link.role, &line, false) {
                         act = Some(a);
                     }
                     ui.end_row();
@@ -724,7 +739,7 @@ impl Inspector {
                 for fs in kept {
                     label_cell(ui, &fs.what);
                     let line = format!("{} on {}", fs.fstype, fs.mount_point);
-                    if let Some(a) = value_menu(ui, "storage", &fs.what, &line) {
+                    if let Some(a) = value_menu(ui, "storage", &fs.what, &line, false) {
                         act = Some(a);
                     }
                     ui.end_row();
@@ -792,7 +807,7 @@ impl Inspector {
                         egui::Label::new(egui::RichText::new(text).color(colour)),
                     );
                     ui.add_sized([70.0, 18.0], egui::Label::new(&log.what));
-                    if let Some(a) = value_menu(ui, "logs", &log.what, &log.path) {
+                    if let Some(a) = value_menu(ui, "logs", &log.what, &log.path, false) {
                         act = Some(a);
                     }
                 });
@@ -847,9 +862,6 @@ impl Inspector {
         }
         let total = self.view().env.len();
         let editable = self.editing.is_some();
-        // Applied after the closure: the grid borrows `self.snap`, and taking
-        // config while iterating it would be borrowing it twice.
-        let mut promote: Option<(String, String)> = None;
         let mut act: Option<Act> = None;
 
         egui::CollapsingHeader::new(format!("Environment ({total})"))
@@ -889,39 +901,29 @@ impl Inspector {
                         .id_salt(origin)
                         .default_open(open)
                         .show(ui, |ui| {
-                            grid(ui, &format!("env-{origin}"), 3, |ui| {
+                            grid(ui, &format!("env-{origin}"), 2, |ui| {
                                 for v in group {
                                     ui.monospace(&v.key);
                                     if v.redacted {
+                                        // A secret must never be promotable:
+                                        // the value here is the word REDACTED,
+                                        // and keeping it would set the variable
+                                        // to exactly that.
                                         ui.weak("REDACTED");
                                     } else {
+                                        // Promote-from-snapshot (spec §3):
+                                        // editing the value in front of you
+                                        // rather than typing a name into an
+                                        // empty form, without storing the
+                                        // other 169. Already-ours rows have
+                                        // nothing to promote.
+                                        let promotable =
+                                            editable && !origin.starts_with("config-");
                                         if let Some(a) =
-                                            value_menu(ui, "env", &v.key, &v.value)
+                                            value_menu(ui, "env", &v.key, &v.value, promotable)
                                         {
                                             act = Some(a);
                                         }
-                                    }
-                                    // Promote-from-snapshot (spec §3): editing
-                                    // the value in front of you, rather than
-                                    // typing a variable name into an empty
-                                    // form — and without storing the other 169.
-                                    //
-                                    // A secret must not be promoted: the value
-                                    // here is the word REDACTED, and writing
-                                    // that into config would set the variable
-                                    // to it.
-                                    if editable
-                                        && !v.redacted
-                                        && !origin.starts_with("config-")
-                                        && ui
-                                            .add_sized(
-                                                [52.0, 18.0],
-                                                egui::Button::new("keep").small(),
-                                            )
-                                            .on_hover_text("copy this into stlx's settings")
-                                            .clicked()
-                                    {
-                                        promote = Some((v.key.clone(), v.value.clone()));
                                     }
                                     ui.end_row();
                                 }
@@ -930,19 +932,6 @@ impl Inspector {
                 }
             });
 
-        if let Some((key, value)) = promote {
-            let scope = self.editor.scope;
-            if let Some(editing) = self.editing.as_mut() {
-                crate::render::edit::set_env(
-                    &mut editing.config,
-                    self.snap.appid,
-                    scope,
-                    &key,
-                    &value,
-                );
-            }
-            self.save();
-        }
         act
     }
 
@@ -974,7 +963,13 @@ impl Inspector {
 /// undiscoverable — nobody right-clicks a label to find out whether anything
 /// happens. `Popup::menu` also distinguishes a click from a drag for free,
 /// which matters because these lines are long and selecting one is a drag.
-fn value_menu(ui: &mut egui::Ui, salt: &str, label: &str, value: &str) -> Option<Act> {
+fn value_menu(
+    ui: &mut egui::Ui,
+    salt: &str,
+    label: &str,
+    value: &str,
+    promotable: bool,
+) -> Option<Act> {
     let response = ui.add(
         egui::Label::new(egui::RichText::new(value).monospace())
             .wrap()
@@ -991,10 +986,22 @@ fn value_menu(ui: &mut egui::Ui, salt: &str, label: &str, value: &str) -> Option
         if ui.button("copy line").clicked() {
             act = Some(Act::Copy(format!("{label}  {value}")));
         }
-        if let Some(dir) = folder_of(value)
-            && ui.button(format!("open {dir}")).clicked()
-        {
-            act = Some(Act::Open(dir));
+        if let Some(dir) = folder_of(value) {
+            if ui.button(format!("open {dir}")).clicked() {
+                act = Some(Act::Open(dir.clone()));
+            }
+            // Same reason as the links: handing a path to the desktop can fail
+            // where copying it cannot.
+            if ui.button("copy folder path").clicked() {
+                act = Some(Act::Copy(dir));
+            }
+        }
+        // Promotion lives in here rather than in a column of its own. A third
+        // column was cut off at the right edge whenever a variable name ran
+        // long — a grid sizes its first column to content, so the button's
+        // share was whatever happened to be left, and often that was nothing.
+        if promotable && ui.button("keep in settings").clicked() {
+            act = Some(Act::Promote(label.to_string(), value.to_string()));
         }
     });
     act
@@ -1016,6 +1023,27 @@ fn folder_of(value: &str) -> Option<String> {
     dir.is_dir().then(|| dir.to_string_lossy().into_owned())
 }
 
+/// A link that asks what you want rather than assuming.
+///
+/// Handing a URL to the desktop is the one action here that can fail silently:
+/// `xdg-open` exits 0 as soon as it has handed off, so a browser that then
+/// dies is indistinguishable from one that opened. Offering **copy link**
+/// beside it costs one menu entry and always works, which is worth more than
+/// a click that might do nothing.
+fn link_menu(ui: &mut egui::Ui, name: &str, url: &str) -> Option<Act> {
+    let response = ui.link(name);
+    let mut act = None;
+    egui::Popup::menu(&response).id(egui::Id::new(("link", name))).show(|ui| {
+        if ui.button("open in browser").clicked() {
+            act = Some(Act::Open(url.to_string()));
+        }
+        if ui.button("copy link").clicked() {
+            act = Some(Act::Copy(url.to_string()));
+        }
+    });
+    act
+}
+
 /// Hand a path or URL to the desktop, and never wait for it.
 ///
 /// `spawn`, not `status`: this can be called from a launch path, and a
@@ -1024,8 +1052,13 @@ fn folder_of(value: &str) -> Option<String> {
 /// the behaviour we want anyway.
 fn open_externally(target: &str) -> (bool, String) {
     match std::process::Command::new("xdg-open").arg(target).spawn() {
-        Ok(_) => (true, format!("opened {target}")),
-        Err(e) => (false, format!("could not open {target}: {e}")),
+        // "asked", not "opened". Spawning only proves xdg-open started; it
+        // exits 0 the moment it has handed off, so whether anything actually
+        // appeared is not knowable from here without waiting on a process we
+        // must not wait on. Claiming success would be the report lying about
+        // something the reader can see for themselves.
+        Ok(_) => (true, format!("asked xdg-open to open {target}")),
+        Err(e) => (false, format!("could not run xdg-open: {e}")),
     }
 }
 
@@ -1072,7 +1105,7 @@ fn rows_section(
                 if mono {
                     // The monospace sections are the ones holding paths, so
                     // they are the ones where "open this" is worth offering.
-                    if let Some(a) = value_menu(ui, title, label, value) {
+                    if let Some(a) = value_menu(ui, title, label, value, false) {
                         act = Some(a);
                     }
                 } else {
@@ -1097,6 +1130,13 @@ pub(crate) fn matches(filter: &str, hay: &[&str]) -> bool {
 
 const LABEL_WIDTH: f32 = 140.0;
 const GAP: f32 = 12.0;
+/// Room kept for the vertical scrollbar.
+///
+/// `available_width()` is measured before egui knows whether the scrollbar
+/// will be there, so a wrapping width computed from it overruns the right edge
+/// by exactly the scrollbar whenever one appears. Reserving it always costs a
+/// few pixels and removes a whole class of "cut off at the edge".
+const SCROLLBAR: f32 = 20.0;
 
 /// The aligned grid every section is laid out in.
 ///
@@ -1110,7 +1150,9 @@ const GAP: f32 = 12.0;
 /// waitforexitandrun …`, `STEAM_RUNTIME_LIBRARY_PATH` — run off the right
 /// edge, where there is no horizontal scrollbar to reach them.
 pub(crate) fn grid(ui: &mut egui::Ui, id: &str, columns: usize, body: impl FnOnce(&mut egui::Ui)) {
-    let fixed = LABEL_WIDTH * (columns.saturating_sub(1)) as f32 + GAP * columns as f32;
+    let fixed = LABEL_WIDTH * (columns.saturating_sub(1)) as f32
+        + GAP * columns as f32
+        + SCROLLBAR;
     let value_width = (ui.available_width() - fixed).max(160.0);
     egui::Grid::new(("section", id))
         .num_columns(columns)

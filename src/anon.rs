@@ -50,6 +50,17 @@ impl Scrubber {
             paths.push((home, "<home>"));
         }
 
+        // Mount points last, so a mount that IS the home directory keeps the
+        // more informative `<home>` when the two rules tie on length.
+        //
+        // These need their own rule because a mount point is a PARENT of the
+        // library root — `/mnt/games` above `/mnt/games/steam` — so no rule
+        // derived from the library path can ever match it. Storage was the one
+        // section still naming the machine in anonymous mode.
+        for fs in &snap.filesystems {
+            paths.push((fs.mount_point.clone(), "<mount>"));
+        }
+
         paths.retain(|(from, _)| from.len() > 1 && from != "/");
         // Longest first, or `/home/you` eats the front of
         // `/home/you/.local/share/Steam` and the longer rule never fires.
@@ -228,6 +239,44 @@ mod tests {
     fn nothing_to_scrub_is_not_an_error() {
         let s = Scrubber::from_snapshot(&snap_with(&[]));
         assert_eq!(s.text("/home/user/thing"), "/home/user/thing");
+    }
+
+    #[test]
+    fn a_mount_point_above_the_library_is_scrubbed_too() {
+        // The leak: STEAM_COMPAT_LIBRARY_PATHS gives `/mnt/games/steam`,
+        // so `<root>` never matches the `/mnt/games` the Storage
+        // section actually prints.
+        let mut snap = snap_with(&[
+            ("HOME", "/home/user"),
+            ("STEAM_COMPAT_LIBRARY_PATHS", "/mnt/games/steam/steamapps"),
+        ]);
+        snap.filesystems = vec![crate::snapshot::Filesystem {
+            what: "prefix".to_string(),
+            path: "/mnt/games/steam/steamapps/compatdata/1".to_string(),
+            mount_point: "/mnt/games".to_string(),
+            fstype: "btrfs".to_string(),
+            concern: None,
+        }];
+
+        let out = Scrubber::from_snapshot(&snap).snapshot(&snap);
+        assert_eq!(out.filesystems[0].mount_point, "<mount>");
+        // And the longer rule still wins where it applies.
+        assert_eq!(out.filesystems[0].path, "<root>/steamapps/compatdata/1");
+    }
+
+    #[test]
+    fn a_mount_that_is_home_keeps_the_more_informative_name() {
+        let mut snap = snap_with(&[("HOME", "/home/user")]);
+        snap.filesystems = vec![crate::snapshot::Filesystem {
+            what: "prefix".to_string(),
+            path: "/home/user/x".to_string(),
+            mount_point: "/home/user".to_string(),
+            fstype: "ext4".to_string(),
+            concern: None,
+        }];
+
+        let out = Scrubber::from_snapshot(&snap).snapshot(&snap);
+        assert_eq!(out.filesystems[0].mount_point, "<home>");
     }
 
     #[test]
