@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever the document shape changes. Old snapshots are DISCARDED,
 /// never migrated — they are derived and disposable (spec §5.1).
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -37,6 +37,10 @@ pub struct Snapshot {
     /// Controllers, wheels and HOTAS attached at launch. A property of the
     /// launch, not of the prefix, so it belongs here.
     pub input_devices: Vec<crate::engine::input_devices::InputDevice>,
+    /// Kernel features a Windows game depends on. A property of the machine,
+    /// not of the launch, but it decides whether Proton's synchronisation
+    /// works — and a silent fallback shows up as stutter, not as an error.
+    pub kernel: Vec<KernelFact>,
     pub logs: Vec<LogTarget>,
     pub commands: Commands,
 
@@ -104,6 +108,23 @@ pub struct Change {
     /// "config-default" | "config-game" — the answer to "am I setting this
     /// just for this game, or globally?"
     pub scope: String,
+}
+
+/// One thing the kernel does or does not offer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KernelFact {
+    /// "kernel" | "fsync" | "ntsync" | "open files"
+    pub what: String,
+    pub detail: String,
+    /// Set only where the absence has a known consequence.
+    pub concern: Option<String>,
+}
+
+impl KernelFact {
+    /// A fact with no opinion attached, which is most of them.
+    pub fn plain(what: &str, detail: impl Into<String>) -> Self {
+        KernelFact { what: what.to_string(), detail: detail.into(), concern: None }
+    }
 }
 
 /// Where one of the launch's directories lives, and whether that is a problem.
@@ -192,6 +213,7 @@ impl Snapshot {
             env: Vec::new(),
             vulkan: Vulkan::default(),
             input_devices: Vec::new(),
+            kernel: Vec::new(),
             logs: Vec::new(),
             commands: Commands::default(),
             argv_lossy: false,

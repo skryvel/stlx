@@ -8,6 +8,7 @@ pub mod gate;
 pub mod identity;
 pub mod input;
 pub mod input_devices;
+pub mod kernel;
 pub mod launchopts;
 pub mod logs;
 pub mod prefix;
@@ -70,6 +71,10 @@ pub fn build_snapshot(input: &LaunchInput) -> Snapshot {
     snap.errors.extend(errs);
 
     snap.input_devices = input_devices::detect(input);
+
+    let (kernel, errs) = kernel::inspect(input);
+    snap.kernel = kernel;
+    snap.errors.extend(errs);
 
     let (vulkan, errs) = vulkan::inspect(input);
     snap.vulkan = vulkan;

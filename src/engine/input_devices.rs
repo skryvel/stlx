@@ -16,6 +16,15 @@ pub struct InputDevice {
     /// Always "joystick" today — the class covers wheels, pedals, throttles
     /// and gamepads.
     pub kind: String,
+    /// The kernel driver actually bound to it, read from sysfs.
+    ///
+    /// Read, never guessed from the name. A table mapping "Logitech" to
+    /// `hid-logitech-hidpp` would be wrong for every Logitech device that is
+    /// not a wheel, and would go stale besides; the kernel already knows what
+    /// it bound. `hid-generic` here is the answer to "why has my wheel no
+    /// force feedback".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driver: Option<String>,
 }
 
 pub fn detect(input: &LaunchInput) -> Vec<InputDevice> {
@@ -44,12 +53,41 @@ pub fn detect(input: &LaunchInput) -> Vec<InputDevice> {
 
         let name = pretty_name(&raw, &kind);
         if !out.iter().any(|d| d.name == name && d.kind == kind) {
-            out.push(InputDevice { name, kind });
+            let driver = driver_of(input, &entry.path());
+            out.push(InputDevice { name, kind, driver });
         }
     }
 
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
+}
+
+/// The driver bound to a device, by walking up from its sysfs node.
+///
+/// The input node itself has no driver — the binding is on the HID device
+/// above it, so this climbs until it finds one. Bounded to a few levels
+/// because sysfs paths are long and an unbounded climb would eventually reach
+/// the PCI root and report *its* driver, which would be confidently wrong.
+fn driver_of(input: &LaunchInput, by_id: &std::path::Path) -> Option<String> {
+    let node = std::fs::canonicalize(by_id).ok()?;
+    let node = node.file_name()?.to_string_lossy().into_owned();
+
+    let mut dir = std::fs::canonicalize(
+        input.resolve(format!("/sys/class/input/{node}/device")),
+    )
+    .ok()?;
+
+    for _ in 0..4 {
+        let link = dir.join("driver");
+        if link.exists()
+            && let Ok(target) = std::fs::canonicalize(&link)
+            && let Some(name) = target.file_name()
+        {
+            return Some(name.to_string_lossy().into_owned());
+        }
+        dir = dir.parent()?.to_path_buf();
+    }
+    None
 }
 
 /// `usb-Logitech_PRO_Racing_Wheel_for_PlayStation_PC_2243WD02A938-joystick`

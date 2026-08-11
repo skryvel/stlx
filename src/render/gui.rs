@@ -335,6 +335,7 @@ impl Inspector {
         act = self.prefix(ui).or(act);
         act = self.storage(ui).or(act);
         act = self.vulkan(ui).or(act);
+        act = self.kernel(ui).or(act);
         self.input_devices(ui);
         act = self.logs(ui).or(act);
         act = self.commands(ui).or(act);
@@ -842,11 +843,55 @@ impl Inspector {
         rows_section(ui, "Vulkan", &self.filter, &rows, true)
     }
 
+    /// What the kernel offers, and what it does not.
+    fn kernel(&self, ui: &mut egui::Ui) -> Option<Act> {
+        let kept: Vec<&crate::snapshot::KernelFact> = self
+            .view()
+            .kernel
+            .iter()
+            .filter(|f| {
+                matches(&self.filter, &[&f.what, &f.detail, f.concern.as_deref().unwrap_or("")])
+            })
+            .collect();
+        if kept.is_empty() {
+            return None;
+        }
+        let mut act = None;
+        section(ui, "Kernel", |ui| {
+            grid(ui, "kernel", 2, |ui| {
+                for f in kept {
+                    label_cell(ui, &f.what);
+                    if let Some(a) = value_menu(ui, "kernel", &f.what, &f.detail, Settable::No) {
+                        act = Some(a);
+                    }
+                    ui.end_row();
+                    if let Some(c) = &f.concern {
+                        ui.label("");
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(c).color(ui.visuals().warn_fg_color),
+                            )
+                            .wrap(),
+                        );
+                        ui.end_row();
+                    }
+                }
+            });
+        });
+        act
+    }
+
     fn input_devices(&self, ui: &mut egui::Ui) {
+        // The driver beside the name: `hid-generic` on a wheel is the answer
+        // to "why has this no force feedback", and it is invisible anywhere
+        // else without digging through sysfs.
         let rows: Vec<(String, String)> = self.view()
             .input_devices
             .iter()
-            .map(|d| (d.kind.clone(), d.name.clone()))
+            .map(|d| {
+                let driver = d.driver.as_deref().unwrap_or("driver unknown");
+                (d.kind.clone(), format!("{}  [{driver}]", d.name))
+            })
             .collect();
         rows_section(ui, "Input devices", &self.filter, &rows, false);
     }

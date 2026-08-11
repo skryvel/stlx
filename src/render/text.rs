@@ -93,10 +93,21 @@ pub fn render(snap: &Snapshot) -> String {
         let _ = writeln!(o, "  available      {icd}");
     }
 
+    if !snap.kernel.is_empty() {
+        section(&mut o, "KERNEL");
+        for f in &snap.kernel {
+            let _ = writeln!(o, "  {:<12} {}", f.what, f.detail);
+            if let Some(c) = &f.concern {
+                let _ = writeln!(o, "  {:<12} ! {c}", "");
+            }
+        }
+    }
+
     if !snap.input_devices.is_empty() {
         section(&mut o, "INPUT DEVICES");
         for d in &snap.input_devices {
-            let _ = writeln!(o, "  {:<10} {}", d.kind, d.name);
+            let driver = d.driver.as_deref().unwrap_or("driver unknown");
+            let _ = writeln!(o, "  {:<10} {}  [{driver}]", d.kind, d.name);
         }
     }
 
