@@ -269,7 +269,11 @@ impl Editor {
                     // and did something the label never mentioned.
                     ui.weak(scope.label());
                     if ui
-                        .small_button(format!("→ {}", scope.other().label()))
+                        // Words, not an arrow. egui's default font ships a
+                        // narrow glyph set and `→` came out as an empty box —
+                        // the same way `▾` did, which should have been the
+                        // lesson the first time.
+                        .small_button(format!("to {}", scope.other().label()))
                         .on_hover_text("move this setting to the other scope")
                         .clicked()
                     {
@@ -579,6 +583,27 @@ mod tests {
         unset_env(&mut c, 440, Scope::Game, "PROTON_LOG");
 
         assert_eq!(c.games["440"].compat_tool.as_deref(), Some("Proton 8.0"));
+    }
+
+    #[test]
+    fn no_widget_label_needs_a_glyph_the_font_may_not_have() {
+        // Twice now a label has rendered as an empty box: `▾` and then `→`.
+        // egui's default font is a narrow set, and there is no way to find
+        // this out except by looking at a screenshot — so the rule is ASCII
+        // in anything a widget draws.
+        for label in [
+            Scope::Game.label(),
+            Scope::Default.label(),
+            &format!("to {}", Scope::Game.other().label()),
+            "remove",
+            "why?",
+            "less",
+        ] {
+            assert!(
+                label.is_ascii(),
+                "{label:?} uses a character the default font may not have"
+            );
+        }
     }
 
     #[test]
