@@ -334,7 +334,10 @@ impl Inspector {
         act = self.gpu(ui).or(act);
         act = self.vulkan(ui).or(act);
         act = self.kernel(ui).or(act);
-        act = self.vr(ui).or(act);
+        act = self.facts(ui, "VR", &self.view().vr, crate::engine::vr::OVERRIDES).or(act);
+        act = self
+            .facts(ui, "Audio", &self.view().audio, crate::engine::audio::OVERRIDES)
+            .or(act);
         self.input_devices(ui);
         act = self.logs(ui).or(act);
         act = self.commands(ui).or(act);
@@ -909,29 +912,33 @@ impl Inspector {
         act
     }
 
-    /// OpenXR and OpenVR. Absent entirely on a machine with no VR.
-    fn vr(&self, ui: &mut egui::Ui) -> Option<Act> {
-        if self.view().vr.is_empty() {
+    /// A section of `Fact`s plus whichever of `overrides` the launch has set.
+    ///
+    /// Shared by VR and Audio — and the Kernel section is the same shape,
+    /// which is why `Fact` exists at all. Concerns render under the rows
+    /// rather than beside them: they are sentences, and a sentence in a value
+    /// column is unreadable at any width.
+    fn facts(
+        &self,
+        ui: &mut egui::Ui,
+        title: &str,
+        facts: &[crate::snapshot::Fact],
+        overrides: &[&str],
+    ) -> Option<Act> {
+        if facts.is_empty() {
             return None;
         }
-        let mut rows: Vec<(String, String)> = self
-            .view()
-            .vr
-            .iter()
-            .map(|f| (f.what.clone(), f.detail.clone()))
-            .collect();
-        for key in crate::engine::vr::OVERRIDES {
+        let mut rows: Vec<(String, String)> =
+            facts.iter().map(|f| (f.what.clone(), f.detail.clone())).collect();
+        for key in overrides {
             if let Some(v) = self.view().env.iter().find(|v| &v.key == key) {
                 rows.push(("override".to_string(), format!("{}={}", v.key, v.value)));
             }
         }
 
-        let concerns: Vec<&str> =
-            self.view().vr.iter().filter_map(|f| f.concern.as_deref()).collect();
-        let act = rows_section(ui, "VR", &self.filter, &rows, true);
-        // Concerns under the rows rather than beside them: they are sentences,
-        // and a sentence in a value column is unreadable at any width.
-        if !concerns.is_empty() && matches(&self.filter, &["vr", "openxr", "openvr"]) {
+        let act = rows_section(ui, title, &self.filter, &rows, true);
+        let concerns: Vec<&str> = facts.iter().filter_map(|f| f.concern.as_deref()).collect();
+        if !concerns.is_empty() && matches(&self.filter, &[title]) {
             for c in concerns {
                 indented(ui, |ui| {
                     ui.add(

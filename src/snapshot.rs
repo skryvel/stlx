@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever the document shape changes. Old snapshots are DISCARDED,
 /// never migrated — they are derived and disposable (spec §5.1).
-pub const SCHEMA_VERSION: u32 = 6;
+pub const SCHEMA_VERSION: u32 = 7;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -47,6 +47,9 @@ pub struct Snapshot {
     /// OpenXR and OpenVR: what is active, what is merely installed, and what
     /// is about to be layered on top. Empty on a machine with no VR at all.
     pub vr: Vec<Fact>,
+    /// Which sound server a game will find. Wine picks its audio driver by
+    /// what it can connect to, and the fallback is the silent one.
+    pub audio: Vec<Fact>,
     pub logs: Vec<LogTarget>,
     pub commands: Commands,
 
@@ -246,6 +249,7 @@ impl Snapshot {
             input_devices: Vec::new(),
             kernel: Vec::new(),
             vr: Vec::new(),
+            audio: Vec::new(),
             logs: Vec::new(),
             commands: Commands::default(),
             argv_lossy: false,

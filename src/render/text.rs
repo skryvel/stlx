@@ -138,6 +138,21 @@ pub fn render(snap: &Snapshot) -> String {
         }
     }
 
+    if !snap.audio.is_empty() {
+        section(&mut o, "AUDIO");
+        for f in &snap.audio {
+            let _ = writeln!(o, "  {:<12} {}", f.what, f.detail);
+            if let Some(c) = &f.concern {
+                let _ = writeln!(o, "  {:<12} ! {c}", "");
+            }
+        }
+        for key in crate::engine::audio::OVERRIDES {
+            if let Some(v) = snap.env.iter().find(|v| &v.key == key) {
+                let _ = writeln!(o, "  {:<12} {}={}", "override", v.key, elide(&v.value));
+            }
+        }
+    }
+
     if !snap.input_devices.is_empty() {
         section(&mut o, "INPUT DEVICES");
         for d in &snap.input_devices {

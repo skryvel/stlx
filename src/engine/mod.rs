@@ -1,4 +1,5 @@
 pub mod apply;
+pub mod audio;
 pub mod chain;
 pub mod commands;
 pub mod compat_tools;
@@ -84,6 +85,7 @@ pub fn build_snapshot(input: &LaunchInput) -> Snapshot {
     snap.errors.extend(errs);
 
     snap.vr = vr::inspect(input);
+    snap.audio = audio::inspect(input);
 
     let (vulkan, errs) = vulkan::inspect(input);
     snap.vulkan = vulkan;
