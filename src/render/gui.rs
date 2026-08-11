@@ -331,6 +331,7 @@ impl Inspector {
         act = self.chain(ui).or(act);
         act = self.prefix(ui).or(act);
         act = self.storage(ui).or(act);
+        act = self.gpu(ui).or(act);
         act = self.vulkan(ui).or(act);
         act = self.kernel(ui).or(act);
         self.input_devices(ui);
@@ -826,6 +827,35 @@ impl Inspector {
             });
         });
         act
+    }
+
+    /// Which GPU this launch gets, and whether anything is steering it.
+    fn gpu(&self, ui: &mut egui::Ui) -> Option<Act> {
+        let g = &self.view().graphics;
+        let mut rows: Vec<(String, String)> = g
+            .cards
+            .iter()
+            .map(|c| {
+                let name = c.name.as_deref().unwrap_or("(not in pci.ids)");
+                let driver = c.driver.as_deref().unwrap_or("no driver bound");
+                let id = c.pci_id.as_deref().unwrap_or("?");
+                (c.card.clone(), format!("{name}  [{driver}, {id}]"))
+            })
+            .collect();
+
+        // Pulled out of the environment rather than stored twice: the answer
+        // to "is something overriding my GPU" is buried among 170 rows
+        // otherwise.
+        for key in crate::engine::gpu::STEERING {
+            if let Some(v) = self.view().env.iter().find(|v| &v.key == key) {
+                rows.push(("steering".to_string(), format!("{}={}", v.key, v.value)));
+            }
+        }
+        for f in &g.mesa_workarounds {
+            rows.push(("mesa".to_string(), format!("this executable is named in {f}")));
+        }
+
+        rows_section(ui, "GPU", &self.filter, &rows, true)
     }
 
     fn vulkan(&self, ui: &mut egui::Ui) -> Option<Act> {

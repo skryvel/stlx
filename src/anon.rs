@@ -156,6 +156,8 @@ impl Scrubber {
         for f in &mut out.kernel {
             f.detail = t(&f.detail);
         }
+        out.graphics.mesa_workarounds =
+            out.graphics.mesa_workarounds.iter().map(t).collect();
         out.commands.original = out.commands.original.iter().map(t).collect();
         out.commands.straight_proton = out.commands.straight_proton.as_ref().map(t);
         out.commands.shell_into_prefix = out.commands.shell_into_prefix.as_ref().map(t);

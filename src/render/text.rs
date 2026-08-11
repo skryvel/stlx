@@ -79,6 +79,26 @@ pub fn render(snap: &Snapshot) -> String {
         }
     }
 
+    if !snap.graphics.cards.is_empty() || !snap.graphics.mesa_workarounds.is_empty() {
+        section(&mut o, "GPU");
+        for c in &snap.graphics.cards {
+            let name = c.name.as_deref().unwrap_or("(not in pci.ids)");
+            let driver = c.driver.as_deref().unwrap_or("no driver bound");
+            let id = c.pci_id.as_deref().unwrap_or("?");
+            let _ = writeln!(o, "  {:<10} {name}  [{driver}, {id}]", c.card);
+        }
+        // Named separately from the environment dump, because "is this thing
+        // under some configuration?" should not need reading 170 rows.
+        for key in crate::engine::gpu::STEERING {
+            if let Some(v) = snap.env.iter().find(|v| &v.key == key) {
+                let _ = writeln!(o, "  {:<10} {}={}", "steering", v.key, elide(&v.value));
+            }
+        }
+        for f in &snap.graphics.mesa_workarounds {
+            let _ = writeln!(o, "  {:<10} this executable is named in {f}", "mesa");
+        }
+    }
+
     section(&mut o, "VULKAN");
     match &snap.vulkan.selected {
         Some(sel) => {

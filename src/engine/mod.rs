@@ -5,6 +5,7 @@ pub mod compat_tools;
 pub mod env;
 pub mod filesystems;
 pub mod gate;
+pub mod gpu;
 pub mod identity;
 pub mod input;
 pub mod input_devices;
@@ -74,6 +75,11 @@ pub fn build_snapshot(input: &LaunchInput) -> Snapshot {
 
     let (kernel, errs) = kernel::inspect(input);
     snap.kernel = kernel;
+    snap.errors.extend(errs);
+
+    // After the chain: the Mesa workaround check needs the game's executable.
+    let (cards, workarounds, errs) = gpu::inspect(input, &snap.chain);
+    snap.graphics = crate::snapshot::Graphics { cards, mesa_workarounds: workarounds };
     snap.errors.extend(errs);
 
     let (vulkan, errs) = vulkan::inspect(input);

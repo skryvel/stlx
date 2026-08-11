@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever the document shape changes. Old snapshots are DISCARDED,
 /// never migrated — they are derived and disposable (spec §5.1).
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -34,6 +34,9 @@ pub struct Snapshot {
     pub filesystems: Vec<Filesystem>,
     pub env: Vec<EnvVar>,
     pub vulkan: Vulkan,
+    /// The graphics cards present, and any Mesa workaround naming this game.
+    /// Not an inventory — see `engine::gpu`.
+    pub graphics: Graphics,
     /// Controllers, wheels and HOTAS attached at launch. A property of the
     /// launch, not of the prefix, so it belongs here.
     pub input_devices: Vec<crate::engine::input_devices::InputDevice>,
@@ -108,6 +111,27 @@ pub struct Change {
     /// "config-default" | "config-game" — the answer to "am I setting this
     /// just for this game, or globally?"
     pub scope: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Graphics {
+    pub cards: Vec<GraphicsCard>,
+    /// drirc files that name this game's executable.
+    pub mesa_workarounds: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GraphicsCard {
+    /// The sysfs node, e.g. "card1".
+    pub card: String,
+    /// The kernel driver bound to it — `amdgpu`, `i915`, `nvidia`. From the
+    /// card's own uevent, so it is what the kernel did rather than what the
+    /// hardware suggests.
+    pub driver: Option<String>,
+    /// `vendor:device`, lowercase.
+    pub pci_id: Option<String>,
+    /// Model name from the system's pci.ids, when it has one.
+    pub name: Option<String>,
 }
 
 /// One thing the kernel does or does not offer.
@@ -212,6 +236,7 @@ impl Snapshot {
             filesystems: Vec::new(),
             env: Vec::new(),
             vulkan: Vulkan::default(),
+            graphics: Graphics::default(),
             input_devices: Vec::new(),
             kernel: Vec::new(),
             logs: Vec::new(),
