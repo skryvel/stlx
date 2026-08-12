@@ -1591,16 +1591,28 @@ fn value_menu(ui: &mut egui::Ui, salt: &str, index: usize, row: &Row) -> Option<
     // Keyed on the ROW, not the label. Labels repeat within a section — VR
     // lists three rows called `installed` — and identical ids make egui paint
     // "First use of widget ID …" in red across the data.
-    egui::Popup::menu(&response).id(popup_id).show(|ui| {
-        for cmd in COMMANDS {
-            let Some(label) = (cmd.label)(row) else { continue };
-            // The key beside the name, so the keyboard is discoverable from
-            // the same place the mouse is.
-            if ui.button(format!("{label}   {:?}", cmd.key)).clicked() {
-                act = (cmd.act)(row);
-            }
-        }
-    });
+    egui::Popup::menu(&response)
+        .id(popup_id)
+        // Closes as soon as anything is clicked, not only a click outside.
+        // Two menus were staying open at once — a keyboard or controller
+        // activation is not a "click outside", so the previous one never shut.
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+        .show(|ui| {
+            // Salted per row. The buttons INSIDE a popup take their ids from
+            // their labels, so two open menus meant two widgets called
+            // "copy value" with the same id — which egui paints in red across
+            // the report. The popup's own id being unique was not enough.
+            ui.push_id(popup_id, |ui| {
+                for cmd in COMMANDS {
+                    let Some(label) = (cmd.label)(row) else { continue };
+                    // The key beside the name, so the keyboard is
+                    // discoverable from the same place the mouse is.
+                    if ui.button(format!("{label}   {:?}", cmd.key)).clicked() {
+                        act = (cmd.act)(row);
+                    }
+                }
+            });
+        });
     act
 }
 
