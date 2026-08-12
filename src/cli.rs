@@ -174,7 +174,7 @@ fn starts_with_dashdash(arg: &OsStr) -> bool {
     arg.as_encoded_bytes().starts_with(b"--")
 }
 
-pub const MODES: &[&str] = &["snap", "inspect", "last", "diff", "prefix", "tools", "games", "help"];
+pub const MODES: &[&str] = &["snap", "inspect", "last", "diff", "prefix", "tools", "games", "help", "controller"];
 
 /// Does this argument look like the start of a command rather than a typo?
 ///

@@ -393,6 +393,10 @@ impl Inspector {
         // Set once, inherited by every label below that does not override it.
         // The alternative is threading a flag through every helper, and the
         // helpers can read it back off the style when they need to know.
+        // Values only. Buttons and headers inherit this too, and a button in
+        // a narrow grid cell then folds its label into a column of letters —
+        // which is what happened to `remove`. Sections that place buttons set
+        // it back to Extend around them.
         ui.style_mut().wrap_mode = Some(if self.wrap {
             egui::TextWrapMode::Wrap
         } else {

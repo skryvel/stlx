@@ -30,6 +30,7 @@ fn main() {
         "prefix" => prefix(parsed),
         "tools" => tools(),
         "games" => games(),
+        "controller" => controller(parsed),
         // Asked for, so it goes to stdout and exits cleanly — a usage message
         // on stderr with a failure code is for a mistake, not a question.
         "help" => {
@@ -609,6 +610,71 @@ fn tools() -> ! {
     std::process::exit(if tools.is_empty() { 1 } else { 0 });
 }
 
+/// Show what a controller actually sends.
+///
+/// Exists because the window's controller support did nothing on a real wheel
+/// and no amount of reasoning from a machine without one substitutes for
+/// looking. Every event is printed with what it meant, or `-` if nothing.
+fn controller(parsed: stlx::cli::Parsed) -> ! {
+    let secs: u64 = parsed
+        .command
+        .first()
+        .and_then(|a| a.to_string_lossy().parse().ok())
+        .unwrap_or(15);
+
+    let probe = stlx::engine::input::LaunchInput::from_process(Vec::new(), true);
+    let mut reader = stlx::engine::gamepad::Reader::open(&probe);
+    if reader.is_empty() {
+        eprintln!(
+            "stlx: no joystick-class device under /dev/input/by-id, or no permission \
+             to read one.\nCheck that your user is in the `input` group."
+        );
+        std::process::exit(1);
+    }
+
+    println!("Watching for {secs}s. Press buttons and work the d-pad.\n");
+    println!("  {:<10} {:>6} {:>7}  {:<10} DEVICE", "TYPE", "CODE", "VALUE", "MEANS");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    let mut anything = false;
+    while std::time::Instant::now() < deadline {
+        for e in reader.watch() {
+            anything = true;
+            let kind = match e.kind {
+                0x01 => "button",
+                0x03 => "axis",
+                other => return_kind(other),
+            };
+            println!(
+                "  {:<10} {:>6} {:>7}  {:<10} {}",
+                kind,
+                format!("0x{:x}", e.code),
+                e.value,
+                e.nudge.map_or("-".to_string(), |n| format!("{n:?}").to_lowercase()),
+                e.device
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    if !anything {
+        println!("\n  Nothing arrived. The device is open but sending no events.");
+    } else {
+        println!(
+            "\nAnything showing `-` is not wired up. Send this output and it can be."
+        );
+    }
+    std::process::exit(0);
+}
+
+fn return_kind(kind: u16) -> &'static str {
+    match kind {
+        0x00 => "sync",
+        0x15 => "force",
+        _ => "other",
+    }
+}
+
 /// What has been recorded, and under what key.
 fn games() -> ! {
     let roots = read_roots();
@@ -713,7 +779,8 @@ fn usage_to(out: &mut impl std::io::Write) {
          stlx diff <appid> [<from> <to>]                 what changed between launches\n  \
          stlx prefix <appid>                             what is inside the wine prefix\n  \
          stlx tools                                      which compatibility tools are installed\n  \
-         stlx games                                      what has been recorded, and its key\n\n  \
+         stlx games                                      what has been recorded, and its key\n  \
+         stlx controller [SECONDS]                       what your controller actually sends\n\n  \
          --wait-vr [SECONDS]            hold until a VR runtime is ready (default 120)\n  \
          --wait-input [SECONDS|NAME]    hold until a controller is attached"
     );
