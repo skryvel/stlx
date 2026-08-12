@@ -153,6 +153,7 @@ pub fn show(
         // window that will not open is worse than one you must use a mouse on.
         pad: crate::engine::gamepad::Reader::open(&probe),
         pad_seen: None,
+        collapsed: std::cell::RefCell::new(ui_state.collapsed.clone()),
         undo: Vec::new(),
         state: std::rc::Rc::clone(&final_state),
         filter: ui_state.filter.clone(),
@@ -209,6 +210,8 @@ struct Inspector {
     editor: crate::render::edit::Editor,
     /// Controller input, or nothing if there is none to read.
     pad: crate::engine::gamepad::Reader,
+    /// Sections the reader has explicitly opened or shut.
+    collapsed: Collapsed,
     /// The last thing the controller asked for, shown in the header.
     ///
     /// Because "nothing happens" has two very different causes — the window
@@ -402,6 +405,7 @@ impl Inspector {
             anonymous: self.anonymous,
             wrap: self.wrap,
             size: (size.x > 1.0 && size.y > 1.0).then_some((size.x, size.y)),
+            collapsed: self.collapsed.borrow().clone(),
         };
 
         // Set once, inherited by every label below that does not override it.
@@ -767,7 +771,7 @@ impl Inspector {
         }
 
         let mut picked: Option<Option<String>> = None;
-        section(ui, "Windows layer", |ui| {
+        section(ui, "Windows layer", &self.collapsed, |ui| {
             grid(ui, "windows-layer", 2, |ui| {
                 label_cell(ui, "run with");
                 egui::ComboBox::from_id_salt("compat-tool")
@@ -883,7 +887,8 @@ impl Inspector {
 
         let Some(mut editing) = self.editing.take() else { return };
         let scrub = self.anonymous.then_some(&self.scrubber);
-        let changed = self.editor.show(ui, &mut editing.config, &self.filter, scrub);
+        let changed =
+            self.editor.show(ui, &mut editing.config, &self.filter, scrub, &self.collapsed);
         self.editing = Some(editing);
 
         if changed {
@@ -919,7 +924,7 @@ impl Inspector {
         if rt.flatpak {
             rows.push(Row::text("flatpak", "yes"));
         }
-        rows_section(ui, "Runtime", &self.filter, &rows, false, true);
+        rows_section(ui, "Runtime", &self.filter, &rows, false, true, &self.collapsed);
     }
 
     fn chain(&self, ui: &mut egui::Ui) -> Option<Act> {
@@ -933,7 +938,7 @@ impl Inspector {
             return None;
         }
         let mut act = None;
-        section(ui, "Chain", |ui| {
+        section(ui, "Chain", &self.collapsed, |ui| {
             // A Grid, not horizontal+indent: a horizontal layout leaves the
             // available width unbounded so long paths never wrap, and an
             // indent gives a vertical layout that stacks each label above its
@@ -982,7 +987,7 @@ impl Inspector {
             ],
             _ => vec![Row::text("prefix", "none")],
         };
-        rows_section(ui, "Prefix", &self.filter, &rows, true, true)
+        rows_section(ui, "Prefix", &self.filter, &rows, true, true, &self.collapsed)
     }
 
     fn storage(&self, ui: &mut egui::Ui) -> Option<Act> {
@@ -1005,7 +1010,7 @@ impl Inspector {
             return None;
         }
         let mut act = None;
-        section(ui, "Storage", |ui| {
+        section(ui, "Storage", &self.collapsed, |ui| {
             grid(ui, "storage", 2, |ui| {
                 for (row, (shown, mount)) in kept.iter().enumerate() {
                     label_cell(ui, &shown.what);
@@ -1063,7 +1068,7 @@ impl Inspector {
         // Opens when something is steering the GPU or a Mesa workaround
         // names this game — otherwise it is just which card you own.
         let notable = rows.iter().any(|r| r.label != "card1" && !r.label.starts_with("card"));
-        rows_section(ui, "GPU", &self.filter, &rows, true, notable)
+        rows_section(ui, "GPU", &self.filter, &rows, true, notable, &self.collapsed)
     }
 
     fn vulkan(&self, ui: &mut egui::Ui) -> Option<Act> {
@@ -1077,7 +1082,7 @@ impl Inspector {
         }
         // Background unless something selected an ICD deliberately.
         let deliberate = self.view().vulkan.selected.is_some();
-        rows_section(ui, "Vulkan", &self.filter, &rows, true, deliberate)
+        rows_section(ui, "Vulkan", &self.filter, &rows, true, deliberate, &self.collapsed)
     }
 
     /// What the kernel offers, and what it does not.
@@ -1094,7 +1099,7 @@ impl Inspector {
             return None;
         }
         let mut act = None;
-        section(ui, "Kernel", |ui| {
+        section(ui, "Kernel", &self.collapsed, |ui| {
             grid(ui, "kernel", 2, |ui| {
                 for (row, f) in kept.iter().enumerate() {
                     label_cell(ui, &f.what);
@@ -1143,7 +1148,7 @@ impl Inspector {
             }
         }
 
-        let act = rows_section(ui, title, &self.filter, &rows, true, true);
+        let act = rows_section(ui, title, &self.filter, &rows, true, true, &self.collapsed);
         let concerns: Vec<&str> = facts.iter().filter_map(|f| f.concern.as_deref()).collect();
         if !concerns.is_empty() && matches(&self.filter, &[title]) {
             for c in concerns {
@@ -1175,7 +1180,7 @@ impl Inspector {
             .collect();
         // Which pads are plugged in is background until you are looking for
         // it, and the filter finds it instantly.
-        rows_section(ui, "Input devices", &self.filter, &rows, false, false);
+        rows_section(ui, "Input devices", &self.filter, &rows, false, false, &self.collapsed);
     }
 
     fn logs(&self, ui: &mut egui::Ui) -> Option<Act> {
@@ -1187,7 +1192,7 @@ impl Inspector {
             return None;
         }
         let mut act = None;
-        section(ui, "Logs", |ui| {
+        section(ui, "Logs", &self.collapsed, |ui| {
             for (row, (truth, log)) in kept.iter().enumerate() {
                 ui.horizontal(|ui| {
                     let (text, colour) = if log.enabled {
@@ -1237,7 +1242,7 @@ impl Inspector {
         // starting a second copy from it has no upside.
         let runnable = self.mode == Mode::Review;
         let mut act = None;
-        section(ui, "Commands", |ui| {
+        section(ui, "Commands", &self.collapsed, |ui| {
             for (label, value) in kept {
                 if let Some(a) = copyable(ui, label, value, runnable) {
                     act = Some(a);
@@ -1352,7 +1357,7 @@ impl Inspector {
         if kept.is_empty() {
             return;
         }
-        section(ui, "Unresolved", |ui| {
+        section(ui, "Unresolved", &self.collapsed, |ui| {
             for e in kept {
                 ui.horizontal_wrapped(|ui| {
                     ui.add_sized([90.0, 18.0], egui::Label::new(egui::RichText::new(&e.stage).weak()));
@@ -1699,8 +1704,22 @@ fn run_detached(command: &str) -> (bool, String) {
     }
 }
 
-pub(crate) fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
-    section_open(ui, title, true, body);
+/// What the reader has explicitly opened or shut, by section title.
+///
+/// Only titles they *changed*: an entry means a deliberate choice, and its
+/// absence means "use relevance". Storing every section's current state would
+/// freeze today's defaults into everyone's file the first time they opened the
+/// window, and a later improvement to what opens by default would never reach
+/// them.
+pub(crate) type Collapsed = std::cell::RefCell<std::collections::BTreeMap<String, bool>>;
+
+pub(crate) fn section(
+    ui: &mut egui::Ui,
+    title: &str,
+    remembered: &Collapsed,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    section_open(ui, title, true, remembered, body);
 }
 
 /// A section that starts open only if it has something to say.
@@ -1717,9 +1736,20 @@ pub(crate) fn section_open(
     ui: &mut egui::Ui,
     title: &str,
     open: bool,
+    remembered: &Collapsed,
     body: impl FnOnce(&mut egui::Ui),
 ) {
-    egui::CollapsingHeader::new(title).default_open(open).show(ui, body);
+    // A remembered choice beats relevance; relevance decides the rest.
+    let default = remembered.borrow().get(title).copied().unwrap_or(open);
+    let response = egui::CollapsingHeader::new(title).default_open(default).show(ui, body);
+
+    // `default_open` only applies the first time egui sees this header, so
+    // afterwards its state IS the reader's. A state that differs from what we
+    // asked for is therefore something they did, and worth keeping.
+    let now = response.openness > 0.5;
+    if now != default {
+        remembered.borrow_mut().insert(title.to_string(), now);
+    }
 }
 
 /// A section of label/value rows that disappears entirely when the filter
@@ -1734,13 +1764,14 @@ fn rows_section(
     rows: &[Row],
     mono: bool,
     open: bool,
+    remembered: &Collapsed,
 ) -> Option<Act> {
     let kept: Vec<&Row> = rows.iter().filter(|r| r.matches(filter)).collect();
     if kept.is_empty() {
         return None;
     }
     let mut act = None;
-    section_open(ui, title, open, |ui| {
+    section_open(ui, title, open, remembered, |ui| {
         grid(ui, title, 2, |ui| {
             for (index, row) in kept.iter().enumerate() {
                 label_cell(ui, &row.label);

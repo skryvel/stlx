@@ -31,13 +31,25 @@ pub struct UiState {
     /// honour, and `screen_rect` gives us the size to remember on every
     /// platform, so this works where measuring the monitor did not.
     pub size: Option<(f32, f32)>,
+    /// Sections explicitly opened or shut, by title.
+    ///
+    /// Only what was CHANGED. Recording every section's state would freeze
+    /// today's relevance defaults into the file on first run, and a later
+    /// improvement to what opens by default would never reach anyone.
+    pub collapsed: std::collections::BTreeMap<String, bool>,
 }
 
 impl Default for UiState {
     fn default() -> Self {
         // Wrapping on, anonymising off: see the reasoning where each is
         // toggled. The defaults are the ones a first run should get.
-        UiState { filter: String::new(), anonymous: false, wrap: true, size: None }
+        UiState {
+            filter: String::new(),
+            anonymous: false,
+            wrap: true,
+            size: None,
+            collapsed: Default::default(),
+        }
     }
 }
 
@@ -90,9 +102,31 @@ mod tests {
             anonymous: true,
             wrap: false,
             size: Some((1234.0, 567.0)),
+            collapsed: [("Chain".to_string(), false)].into_iter().collect(),
         };
         save(&p, &state);
         assert_eq!(load(&p), state);
+    }
+
+    #[test]
+    fn only_deliberate_choices_are_remembered() {
+        // Recording every section's current state would bake today's
+        // relevance defaults into the file on first run, and a later
+        // improvement to what opens by default would never reach anyone who
+        // had opened the window once.
+        let p = scratch("collapse");
+        let state = UiState {
+            collapsed: [("Chain".to_string(), false), ("Kernel".to_string(), true)]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        save(&p, &state);
+
+        let back = load(&p);
+        assert_eq!(back.collapsed.get("Chain"), Some(&false));
+        assert_eq!(back.collapsed.get("Kernel"), Some(&true));
+        assert_eq!(back.collapsed.get("Storage"), None, "untouched stays untouched");
     }
 
     #[test]
