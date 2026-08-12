@@ -47,8 +47,8 @@ const DPAD_NEXT: &[u16] = &[0x221, 0x223];
 /// One `struct input_event`: a 16-byte timeval, then type, code, value.
 const EVENT_SIZE: usize = 24;
 
-// **Every button activates**, and none cancels.
-///
+// Every button activates, and none cancels.
+//
 // Measured, after two rounds of guessing: a Logitech PRO wheel sends
 // 0x121-0x12b and 0x2c3-0x2c7, and a whitelist of 0x120, 0x130 and 0x2c0
 // matched not one of them. Picking codes out of a space that large is the same
@@ -58,7 +58,6 @@ const EVENT_SIZE: usize = 24;
 // but Back is Escape and Escape refuses to launch the game: a wheel with
 // twenty-five buttons would be twenty-five ways to not start playing.
 // Cancelling stays deliberate.
-
 
 /// One raw event and what, if anything, it meant.
 ///
