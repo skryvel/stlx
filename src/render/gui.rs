@@ -1028,7 +1028,14 @@ impl Inspector {
 
                     if let Some(v) = &link.version {
                         label_cell(ui, "version");
-                        mono_wrapped(ui, v);
+                        // A menu like any other value. A build id is one of
+                        // the most-pasted things here — "which Proton was
+                        // this" is most of a bug report — and it was the one
+                        // row you could not copy without selecting it by hand.
+                        let r = Row::text("version", v);
+                        if let Some(a) = value_menu(ui, "chain-version", row, &r) {
+                            act = Some(a);
+                        }
                         ui.end_row();
                     }
                 }
@@ -1270,7 +1277,15 @@ impl Inspector {
                         egui::Label::new(egui::RichText::new(text).color(colour)),
                     );
                     ui.add_sized([70.0, 18.0], egui::Label::new(&log.what));
-                    let r = Row::path(&log.what, &log.path, &truth.path);
+                    // A log target that is not an absolute path is a
+                    // description of where the output goes — `(stderr)`,
+                    // `(next to the executable)` — not a place. The engine
+                    // already writes one or the other; this reads which.
+                    let r = if truth.path.starts_with('/') {
+                        Row::path(&log.what, &log.path, &truth.path)
+                    } else {
+                        Row::note(&log.what, &log.path)
+                    };
                     if let Some(a) = value_menu(ui, "logs", row, &r) {
                         act = Some(a);
                     }
@@ -1463,6 +1478,13 @@ struct Row {
 enum Value {
     /// Nothing to do but copy it.
     Text,
+    /// A description of where something goes, not a thing that is there.
+    ///
+    /// `(stderr)` and `(next to the executable)` looked like values and so
+    /// were offered a menu: copy gave you the word `(stderr)`, and open was
+    /// silently absent because the path did not exist. A row that says where
+    /// output goes has nothing you can do to it, and now says so by type.
+    Note,
     /// Somewhere on this filesystem, truthfully — never the anonymised form.
     Path(std::path::PathBuf),
     /// An environment variable, and what may be done about it.
@@ -1483,12 +1505,16 @@ impl Row {
                 let p = std::path::Path::new(value);
                 (p.is_absolute() && p.exists()).then_some(p)
             }
-            Value::Text => None,
+            Value::Text | Value::Note => None,
         }
     }
 
     fn text(label: impl Into<String>, display: impl Into<String>) -> Self {
         Row { label: label.into(), display: display.into(), value: Value::Text }
+    }
+
+    fn note(label: impl Into<String>, display: impl Into<String>) -> Self {
+        Row { label: label.into(), display: display.into(), value: Value::Note }
     }
 
     /// A row whose value is a real path. `display` may be anonymised; `path`
@@ -1618,6 +1644,19 @@ fn value_menu(ui: &mut egui::Ui, salt: &str, index: usize, row: &Row) -> Option<
     // the style rather than threaded through, so adding a call site cannot
     // forget it.
     let cut = ui.style().wrap_mode == Some(egui::TextWrapMode::Truncate);
+
+    // Nothing to offer, so no affordance either: weak, unfocusable, no menu.
+    // An empty menu on `(stderr)` is worse than none — it invites a click and
+    // then answers with `copy value` for a word that is not a value.
+    if matches!(row.value, Value::Note) {
+        let label = egui::Label::new(egui::RichText::new(&row.display).monospace().weak());
+        let r = ui.add(label);
+        if cut {
+            r.on_hover_text(&row.display);
+        }
+        return None;
+    }
+
     let response = ui.add(
         egui::Label::new(egui::RichText::new(&row.display).monospace())
             .sense(egui::Sense::click()),
@@ -1658,6 +1697,21 @@ fn value_menu(ui: &mut egui::Ui, salt: &str, index: usize, row: &Row) -> Option<
     // "First use of widget ID …" in red across the data.
     egui::Popup::menu(&response)
         .id(popup_id)
+        // Right click as well as left.
+        //
+        // Left click stays because a context menu alone is undiscoverable —
+        // nobody right-clicks a label to find out whether anything happens.
+        // But right click is the habit, and it is what your hand does after
+        // selecting part of a line, which is when you most want `copy`.
+        // `Popup::menu` binds the primary click by itself, so taking over
+        // `open_memory` means restating it.
+        .open_memory(if response.secondary_clicked() {
+            Some(egui::SetOpenCommand::Bool(true))
+        } else if response.clicked() {
+            Some(egui::SetOpenCommand::Toggle)
+        } else {
+            None
+        })
         // Closes as soon as anything is clicked, not only a click outside.
         // Two menus were staying open at once — a keyboard or controller
         // activation is not a "click outside", so the previous one never shut.
