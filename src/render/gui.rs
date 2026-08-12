@@ -1610,6 +1610,14 @@ const COMMANDS: &[Command] = &[
         label: |r| r.as_path().and_then(folder_of).map(|_| "copy folder path".to_string()),
         act: |r| r.as_path().and_then(folder_of).map(Act::Copy),
     },
+    // Whoever implements a thing is who can say what it does. This opens
+    // their page rather than growing our own copy of it — the same reasoning
+    // that declined to absorb winetricks.
+    Command {
+        key: egui::Key::W,
+        label: |r| docs_of(r).map(|_| "open documentation".to_string()),
+        act: |r| docs_of(r).map(|url| Act::Open(url.to_string())),
+    },
     // Promotion and removal are the same gesture in both directions, on the
     // row you are looking at rather than in a list somewhere else.
     Command {
@@ -1647,6 +1655,20 @@ const COMMANDS: &[Command] = &[
         },
     },
 ];
+
+/// Upstream documentation for what this row is about, if we know of any.
+///
+/// The variable first, because it is exact: a `Value::Var` carries the key
+/// whether or not the label happens to be its name. Failing that the label,
+/// which is how the sections name programs — `proton`, `dxvk`, `mangohud`.
+fn docs_of(row: &Row) -> Option<&'static str> {
+    if let Value::Var { key, .. } = &row.value
+        && let Some(url) = crate::hints::docs_for(key)
+    {
+        return Some(url);
+    }
+    crate::hints::tool_docs(&row.label)
+}
 
 /// What a row lets you do to settings, if anything.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1830,6 +1852,7 @@ fn generic_label(cmd: &Command) -> String {
         egui::Key::O => "open this file".to_string(),
         egui::Key::F => "open the folder it is in".to_string(),
         egui::Key::D => "copy the folder path".to_string(),
+        egui::Key::W => "open its documentation".to_string(),
         egui::Key::K => "keep this variable in settings".to_string(),
         egui::Key::R => "remove this variable from settings".to_string(),
         _ => "—".to_string(),

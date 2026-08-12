@@ -265,6 +265,72 @@ pub fn lookup(name: &str) -> Option<&'static Hint> {
     HINTS.iter().find(|h| h.name == name)
 }
 
+/// Where a family of variables is documented, by whoever implements it.
+///
+/// **A name table, and flagged as one** — the convention in this codebase is
+/// to prefer a structural signal and to say so plainly where none exists.
+/// There is none here: nothing on the machine records that `DXVK_HUD` belongs
+/// to DXVK. Prefixes rather than exact names, so a variable we have never
+/// heard of still reaches the right project.
+///
+/// Roots rather than deep links, deliberately. An anchor into a README moves
+/// with the next release and a dead link is worse than none; a repository
+/// front page stays put and has the search box on it.
+pub const DOCS: &[(&str, &str)] = &[
+    ("PROTON_", "https://github.com/ValveSoftware/Proton"),
+    ("STEAM_COMPAT_", "https://github.com/ValveSoftware/Proton"),
+    ("PRESSURE_VESSEL_", "https://gitlab.steamos.cloud/steamrt/steam-runtime-tools"),
+    ("DXVK_", "https://github.com/doitsujin/dxvk"),
+    ("VKD3D_", "https://github.com/HansKristian-Work/vkd3d-proton"),
+    ("MANGOHUD", "https://github.com/flightlessmango/MangoHud"),
+    ("VKBASALT", "https://github.com/DadSchoorse/vkBasalt"),
+    ("ENABLE_VKBASALT", "https://github.com/DadSchoorse/vkBasalt"),
+    ("XRIZER_", "https://github.com/Supreeeme/xrizer"),
+    ("XR_", "https://registry.khronos.org/OpenXR/"),
+    ("WINE", "https://gitlab.winehq.org/wine/wine/-/wikis/home"),
+    // More specific than `WINE`, and longest prefix wins.
+    ("WINEDEBUG", "https://gitlab.winehq.org/wine/wine/-/wikis/Debug-Channels"),
+    ("MESA_", "https://docs.mesa3d.org/envvars.html"),
+    ("RADV_", "https://docs.mesa3d.org/envvars.html"),
+    ("AMD_", "https://docs.mesa3d.org/envvars.html"),
+    ("NIR_", "https://docs.mesa3d.org/envvars.html"),
+    ("DRI_", "https://docs.mesa3d.org/envvars.html"),
+    ("SDL_", "https://wiki.libsdl.org/SDL2/CategoryHints"),
+];
+
+/// The same, for things that are programs rather than variables — the labels
+/// the sections use for them.
+pub const TOOL_DOCS: &[(&str, &str)] = &[
+    ("proton", "https://github.com/ValveSoftware/Proton"),
+    ("wine", "https://gitlab.winehq.org/wine/wine/-/wikis/home"),
+    ("dxvk", "https://github.com/doitsujin/dxvk"),
+    ("vkd3d", "https://github.com/HansKristian-Work/vkd3d-proton"),
+    ("mangohud", "https://github.com/flightlessmango/MangoHud"),
+    ("gamescope", "https://github.com/ValveSoftware/gamescope"),
+    ("gamemode", "https://github.com/FeralInteractive/gamemode"),
+    ("openxr", "https://registry.khronos.org/OpenXR/"),
+    ("openvr", "https://github.com/ValveSoftware/openvr"),
+];
+
+/// The documentation for a variable, if we know whose it is.
+///
+/// Longest prefix wins, so `WINEDEBUG` reaches the debug-channel page while
+/// `WINEDLLOVERRIDES` falls back to the wiki's front page.
+pub fn docs_for(name: &str) -> Option<&'static str> {
+    DOCS.iter()
+        .filter(|(prefix, _)| name.starts_with(prefix))
+        .max_by_key(|(prefix, _)| prefix.len())
+        .map(|(_, url)| *url)
+}
+
+/// The documentation for a program, by the name a section calls it.
+///
+/// Exact, unlike variables: `game` and `version` are labels too, and a prefix
+/// match on those would offer a link to something unrelated.
+pub fn tool_docs(label: &str) -> Option<&'static str> {
+    TOOL_DOCS.iter().find(|(name, _)| *name == label).map(|(_, url)| *url)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,6 +368,34 @@ mod tests {
                 Kind::OpenTokenList(p) => assert!(!p.is_empty(), "{} offers no presets", h.name),
                 _ => {}
             }
+        }
+    }
+
+    #[test]
+    fn the_more_specific_page_wins() {
+        // WINEDEBUG has a page of its own; WINEDLLOVERRIDES does not, and
+        // falls back to the family's. Shortest-prefix-first would have sent
+        // both to the wiki front page and quietly lost the useful one.
+        assert!(docs_for("WINEDEBUG").unwrap().contains("Debug-Channels"));
+        assert!(docs_for("WINEDLLOVERRIDES").unwrap().ends_with("wikis/home"));
+        // A prefix, so a variable nobody here has heard of still lands right.
+        assert!(docs_for("DXVK_SOMETHING_NEW").unwrap().contains("dxvk"));
+        assert_eq!(docs_for("LD_LIBRARY_PATH"), None);
+    }
+
+    #[test]
+    fn programs_are_matched_exactly() {
+        // `game` and `version` are labels too. A prefix match on those would
+        // offer a link to something unrelated, confidently.
+        assert!(tool_docs("mangohud").is_some());
+        assert_eq!(tool_docs("game"), None);
+        assert_eq!(tool_docs("winee"), None);
+    }
+
+    #[test]
+    fn every_documentation_link_is_a_url() {
+        for (name, url) in DOCS.iter().chain(TOOL_DOCS) {
+            assert!(url.starts_with("https://"), "{name} is not a link");
         }
     }
 
