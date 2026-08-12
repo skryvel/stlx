@@ -37,6 +37,7 @@ pub fn inspect(input: &LaunchInput) -> Vec<Fact> {
     }
     out.extend(layers(input));
     out.extend(openvr(input));
+    out.extend(xrizer(input));
 
     // Nothing found at all: no runtime, nothing installed, no OpenVR. This is
     // an ordinary machine, and a VR section on it is noise.
@@ -188,20 +189,63 @@ fn openvr(input: &LaunchInput) -> Vec<Fact> {
     runtimes
         .into_iter()
         .map(|r| {
-            // SteamVR lives under steamapps; anything else is a reimplementation.
-            let shim = !r.contains("steamapps");
+            let (name, shim) = openvr_runtime_kind(input, &r);
             Fact {
                 what: "openvr".to_string(),
-                detail: r.clone(),
+                detail: format!("{name}  ({r})"),
                 concern: shim.then(|| {
                     "This is not SteamVR. An OpenVR game here is being translated to \
-                     OpenXR by a reimplementation such as xrizer or OpenComposite, so its \
-                     behaviour is that runtime's rather than SteamVR's."
+                     OpenXR by a reimplementation, so its behaviour is that runtime's \
+                     rather than SteamVR's — and it needs an OpenXR runtime running, \
+                     which SteamVR would not have."
                         .to_string()
                 }),
                 offer: None,
             }
         })
+        .collect()
+}
+
+/// Which OpenVR implementation a directory holds, and whether it is a shim.
+///
+/// **By what is inside it, not by its path.** SteamVR ships `bin/vrmonitor.sh`
+/// — the thing Steam starts — and a reimplementation ships only the client
+/// library it replaces. The old test was "does the path contain steamapps",
+/// which called a SteamVR installed to a second library a shim, and said
+/// nothing about which reimplementation this is.
+fn openvr_runtime_kind(input: &LaunchInput, dir: &str) -> (String, bool) {
+    let root = input.resolve(dir);
+
+    if root.join("bin/vrmonitor.sh").is_file() || root.join("bin/vrstartup.sh").is_file() {
+        return ("SteamVR".to_string(), false);
+    }
+
+    // A shim, then. Its own directory name is the only thing that says which
+    // one — nothing inside declares a project name — so that is what is
+    // reported, rather than a guess dressed up as a fact.
+    let name = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "unknown".to_string());
+    (format!("{name} (an OpenVR reimplementation)"), true)
+}
+
+/// xrizer's configuration, which is entirely environment variables.
+///
+/// The question "does xrizer have a config file?" has an answer, and it is no:
+/// every knob it reads is a variable, and the per-game adjustments it makes
+/// are a table compiled into the library. Read out of the binary rather than
+/// from memory of its README — `XRIZER_SEATED_ZERO_YAW`,
+/// `XRIZER_KEEP_CONTROLLERS_CONNECTED` and the rest are string constants in
+/// it. Matched by prefix so a newer build's new knob still shows up, which a
+/// copied list of names could never do.
+fn xrizer(input: &LaunchInput) -> Vec<Fact> {
+    input
+        .env
+        .iter()
+        .filter(|(k, _)| k.starts_with("XRIZER_"))
+        .map(|(k, v)| Fact::plain("xrizer", format!("{k}={v}")))
         .collect()
 }
 
@@ -215,6 +259,49 @@ mod tests {
         // no runtime, nothing installed and no OpenVR registry.
         let input = LaunchInput::from_fixture("tests/fixtures/slr-proton").unwrap();
         assert!(inspect(&input).is_empty());
+    }
+
+    #[test]
+    fn steamvr_is_told_apart_from_a_shim_by_what_is_in_the_directory() {
+        // Not by "does the path contain steamapps", which called a SteamVR
+        // installed to a second library a reimplementation.
+        let root = std::env::temp_dir().join(format!("stlx-vr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let steamvr = root.join("elsewhere/SteamVR/bin");
+        std::fs::create_dir_all(&steamvr).unwrap();
+        std::fs::write(steamvr.join("vrmonitor.sh"), "#!/bin/sh\n").unwrap();
+        let shim = root.join("opt/xrizer/bin");
+        std::fs::create_dir_all(&shim).unwrap();
+        std::fs::write(shim.join("vrclient.so"), "").unwrap();
+
+        let mut i = LaunchInput::from_fixture("tests/fixtures/slr-proton").unwrap();
+        i.fs_root = root.clone();
+
+        let (name, is_shim) = openvr_runtime_kind(&i, "/elsewhere/SteamVR");
+        assert_eq!(name, "SteamVR");
+        assert!(!is_shim);
+
+        let (name, is_shim) = openvr_runtime_kind(&i, "/opt/xrizer");
+        assert!(name.starts_with("xrizer"), "name the one that is actually there: {name}");
+        assert!(is_shim);
+    }
+
+    #[test]
+    fn xrizers_configuration_is_environment_variables_and_nothing_else() {
+        // It has no configuration file — every knob is a variable, and the
+        // per-game adjustments are compiled in. Prefix-matched, so a knob
+        // added by a newer build still appears.
+        let mut i = LaunchInput::from_fixture("tests/fixtures/slr-proton").unwrap();
+        i.env.insert("XRIZER_SEATED_ZERO_AT_HEAD".into(), "1".into());
+        i.env.insert("XRIZER_A_KNOB_FROM_THE_FUTURE".into(), "2".into());
+
+        let facts = inspect(&i);
+        let mine: Vec<&str> = facts
+            .iter()
+            .filter(|f| f.what == "xrizer")
+            .map(|f| f.detail.as_str())
+            .collect();
+        assert_eq!(mine, ["XRIZER_A_KNOB_FROM_THE_FUTURE=2", "XRIZER_SEATED_ZERO_AT_HEAD=1"]);
     }
 
     #[test]
