@@ -18,3 +18,4 @@
 
 # Local build settings (a fast linker). BUILD.md explains how to opt in.
 .cargo/
+/dist/
