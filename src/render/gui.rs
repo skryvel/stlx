@@ -152,6 +152,7 @@ pub fn show(
         // Silent if there is no controller or no permission to read one: a
         // window that will not open is worse than one you must use a mouse on.
         pad: crate::engine::gamepad::Reader::open(&probe),
+        pad_seen: None,
         undo: Vec::new(),
         state: std::rc::Rc::clone(&final_state),
         filter: ui_state.filter.clone(),
@@ -208,6 +209,12 @@ struct Inspector {
     editor: crate::render::edit::Editor,
     /// Controller input, or nothing if there is none to read.
     pad: crate::engine::gamepad::Reader,
+    /// The last thing the controller asked for, shown in the header.
+    ///
+    /// Because "nothing happens" has two very different causes — the window
+    /// never saw the device, or it saw it and focus did not move — and from a
+    /// machine without a wheel there is no way to tell them apart.
+    pad_seen: Option<String>,
     /// Configs as they were before each edit, most recent last.
     ///
     /// Cheap only because of decisions already made: config is one value we
@@ -314,38 +321,47 @@ impl Inspector {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
 
         for nudge in self.pad.poll() {
-            match nudge {
-                // `move_focus` directly, NOT an injected Tab. egui resolves
-                // focus at the START of a pass, so an event pushed while the
-                // frame is already drawing arrives too late to move anything —
-                // which is why the first attempt did nothing at all.
-                // Directional, so a d-pad means what it says. Mapping both
-                // axes onto tab order made left/right a duplicate of up/down.
-                Nudge::Up => {
-                    ui.ctx().memory_mut(|m| m.move_focus(egui::FocusDirection::Up))
+            self.pad_seen = Some(format!("{nudge:?}").to_lowercase());
+
+            // Nothing focused yet means directional movement has no origin to
+            // move FROM, and egui quite reasonably does nothing — so the first
+            // press has to establish focus rather than try to move it. This is
+            // the likeliest reason a d-pad appeared dead: every press was the
+            // first press.
+            let nothing_focused = ui.ctx().memory(|m| m.focused().is_none());
+
+            let direction = match nudge {
+                _ if nothing_focused => egui::FocusDirection::Next,
+                // Vertical uses tab ORDER, not geometry. Directional focus is
+                // spatial: it needs a widget actually above or below, and in a
+                // grid of wrapped values it finds nothing often enough to feel
+                // broken. Tab order always has a next.
+                Nudge::Down => egui::FocusDirection::Next,
+                Nudge::Up => egui::FocusDirection::Previous,
+                // Horizontal stays spatial, which is the point of it: it
+                // reaches the controls BESIDE a row rather than walking
+                // through everything in between.
+                Nudge::Left => egui::FocusDirection::Left,
+                Nudge::Right => egui::FocusDirection::Right,
+                Nudge::Activate => {
+                    // Activation IS event-driven: a focused widget checks for
+                    // Enter when it is interacted with, later in this same
+                    // frame, so pushing it here is read in time.
+                    ui.ctx().input_mut(|i| {
+                        i.events.push(egui::Event::Key {
+                            key: egui::Key::Enter,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        })
+                    });
+                    continue;
                 }
-                Nudge::Down => {
-                    ui.ctx().memory_mut(|m| m.move_focus(egui::FocusDirection::Down))
-                }
-                Nudge::Left => {
-                    ui.ctx().memory_mut(|m| m.move_focus(egui::FocusDirection::Left))
-                }
-                Nudge::Right => {
-                    ui.ctx().memory_mut(|m| m.move_focus(egui::FocusDirection::Right))
-                }
-                // Activation IS event-driven: a focused widget checks for
-                // Enter when it is interacted with, which happens later in
-                // this same frame, so pushing it here is read in time.
-                Nudge::Activate => ui.ctx().input_mut(|i| {
-                    i.events.push(egui::Event::Key {
-                        key: egui::Key::Enter,
-                        physical_key: None,
-                        pressed: true,
-                        repeat: false,
-                        modifiers: egui::Modifiers::NONE,
-                    })
-                }),
-            }
+            };
+            // `move_focus` directly, NOT an injected Tab: egui resolves focus
+            // at the START of a pass, so an event pushed mid-frame is too late.
+            ui.ctx().memory_mut(|m| m.move_focus(direction));
         }
     }
 
@@ -507,6 +523,15 @@ impl Inspector {
                 // anonymous toggle beside it.
                 if let Some(a) = help_menu(ui) {
                     act = Some(a);
+                }
+                // Says whether the window can see a controller at all, and
+                // what it last understood.
+                if !self.pad.is_empty() {
+                    let text = match &self.pad_seen {
+                        Some(last) => format!("pad: {last}"),
+                        None => "pad: connected".to_string(),
+                    };
+                    ui.weak(text);
                 }
                 if ui
                     .button("copy report")
