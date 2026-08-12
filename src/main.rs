@@ -156,6 +156,12 @@ fn relocate(command: &[OsString]) -> Option<Vec<OsString>> {
     Some(out)
 }
 
+// These bindings are reassigned only when a window has handed an edited config
+// back, so the engine-only build sees five `unused_mut` warnings for code that
+// is correct in both. Scoped to the build that is missing the writer rather
+// than blanket-allowed, so a genuinely redundant `mut` still gets caught in the
+// build everyone compiles.
+#[cfg_attr(not(feature = "gui"), allow(unused_mut))]
 fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     if parsed.command.is_empty() {
         eprintln!("stlx: {} needs a command to run", parsed.mode);
