@@ -95,6 +95,7 @@ pub fn show(
     editing: Option<Editing>,
     save: bool,
     prefs: Option<PathBuf>,
+    probe: crate::engine::input::LaunchInput,
 ) -> Result<Decision, eframe::Error> {
     let title = match snap.game_name.as_deref() {
         Some(name) => format!("{name} — stlx"),
@@ -148,6 +149,9 @@ pub fn show(
         editing,
         editor,
         notice: None,
+        // Silent if there is no controller or no permission to read one: a
+        // window that will not open is worse than one you must use a mouse on.
+        pad: crate::engine::gamepad::Reader::open(&probe),
         undo: Vec::new(),
         state: std::rc::Rc::clone(&final_state),
         filter: ui_state.filter.clone(),
@@ -202,6 +206,8 @@ struct Inspector {
     mode: Mode,
     editing: Option<Editing>,
     editor: crate::render::edit::Editor,
+    /// Controller input, or nothing if there is none to read.
+    pad: crate::engine::gamepad::Reader,
     /// Configs as they were before each edit, most recent last.
     ///
     /// Cheap only because of decisions already made: config is one value we
@@ -243,6 +249,7 @@ impl eframe::App for Inspector {
             }
         }
 
+        self.gamepad(ui);
         self.escape(ui);
 
         if self.mode == Mode::Inspect {
@@ -287,6 +294,61 @@ impl Inspector {
     /// What is on screen: the truth, or the version safe to paste.
     fn view(&self) -> &Snapshot {
         if self.anonymous { &self.anon } else { &self.truth }
+    }
+
+    /// Turn what the controller asked for into the keys this window already
+    /// understands.
+    ///
+    /// Translated rather than handled separately: focus, activation and
+    /// cancelling already work from the keyboard, and a second implementation
+    /// of them would be a second thing to keep in step. The controller becomes
+    /// another way of pressing Tab.
+    fn gamepad(&mut self, ui: &mut egui::Ui) {
+        use crate::engine::gamepad::Nudge;
+
+        if self.pad.is_empty() {
+            return;
+        }
+        // Nothing here is event-driven, so ask for the next frame or a quiet
+        // window would never notice the stick move.
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
+
+        for nudge in self.pad.poll() {
+            let event = match nudge {
+                Nudge::Next => egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                Nudge::Previous => egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::SHIFT,
+                },
+                Nudge::Activate => egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                // Back is Escape, which this window already treats as Cancel.
+                Nudge::Back => egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            };
+            // Pushed at the top of the frame, before any widget is drawn, so
+            // everything below reads it this pass rather than the next.
+            ui.ctx().input_mut(|i| i.events.push(event));
+        }
     }
 
     /// Escape closes the window, and in `inspect` mode that means cancelling.
@@ -1466,6 +1528,14 @@ fn value_menu(ui: &mut egui::Ui, salt: &str, index: usize, row: &Row) -> Option<
     // Nothing is lost to truncation: the whole value is a hover away, and the
     // menu below can copy it.
     let response = if cut { response.on_hover_text(&row.display) } else { response };
+
+    // Follow the focus. Tabbing past the bottom of the viewport left the
+    // cursor somewhere invisible, which is merely annoying with a keyboard and
+    // fatal with a controller — the whole point is not having to look at a
+    // mouse. Only on the frame focus ARRIVES, or this would fight scrolling.
+    if response.gained_focus() {
+        response.scroll_to_me(Some(egui::Align::Center));
+    }
 
     let mut act = None;
     let popup_id = egui::Id::new(("value-menu", salt, index));

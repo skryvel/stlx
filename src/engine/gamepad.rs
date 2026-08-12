@@ -1,0 +1,277 @@
+//! Answering the window with a controller instead of a mouse.
+//!
+//! The precondition gate (spec §11.3) fires exactly when a mouse is least
+//! reachable — headset on, wheel in your lap — so a window you can only answer
+//! by reaching for a mouse fails at the moment it exists for.
+//!
+//! **evdev directly, no SDL and no `dlopen`.** The same reasoning as
+//! `input_devices`: a library here would break the static build and add a
+//! dependency to read four numbers. A `/dev/input/event*` record is 24 bytes
+//! of fixed layout.
+//!
+//! ## D-pad and buttons only, deliberately
+//!
+//! Analogue sticks report in whatever range their device chose — 0..255 on
+//! one, ±32767 on another — and the range is only knowable through an ioctl.
+//! Hat (d-pad) axes are always -1, 0 or 1 on every device, so restricting to
+//! them removes an entire class of "works on my controller". A stick would be
+//! nicer; a stick that scrolls at random speeds would be worse than nothing.
+
+use crate::engine::input::LaunchInput;
+use std::io::Read;
+
+/// What the controller asked for, with no idea that egui exists.
+///
+/// Deliberately not egui events: this is the vocabulary of *moving around a
+/// list*, which is testable without a window, and the translation to keys
+/// belongs with the window that knows what focus means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Nudge {
+    Next,
+    Previous,
+    Activate,
+    Back,
+}
+
+const EV_KEY: u16 = 0x01;
+const EV_ABS: u16 = 0x03;
+const ABS_HAT0X: u16 = 0x10;
+const ABS_HAT0Y: u16 = 0x11;
+
+/// One `struct input_event`: a 16-byte timeval, then type, code, value.
+const EVENT_SIZE: usize = 24;
+
+/// Buttons that mean "do the thing".
+///
+/// `BTN_SOUTH` is a gamepad's lower face button; `BTN_TRIGGER` is what a
+/// joystick or wheel calls its first button. Both, because the gate exists for
+/// people holding either.
+const ACTIVATE: &[u16] = &[0x130, 0x120];
+/// `BTN_EAST` on a pad, `BTN_THUMB` on a stick.
+const BACK: &[u16] = &[0x131, 0x121];
+
+pub struct Reader {
+    devices: Vec<std::fs::File>,
+    /// Hat axes rest at 0 and are held at ±1, so a held direction repeats.
+    /// Remembering the last value turns a held direction into one nudge.
+    last_hat: (i32, i32),
+    buffer: Vec<u8>,
+}
+
+impl Reader {
+    /// Open every joystick-class device, or none.
+    ///
+    /// Failure is silent and total: no permission on `/dev/input` means no
+    /// controller navigation, never a window that will not open.
+    pub fn open(input: &LaunchInput) -> Self {
+        let mut devices = Vec::new();
+
+        if let Ok(entries) = std::fs::read_dir(input.resolve("/dev/input/by-id")) {
+            let mut paths: Vec<_> = entries
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                // The EVENT node, not the legacy `js` one: `input_devices`
+                // skips these because it wants one row per device, and this
+                // wants the node that actually carries events.
+                .filter(|p| p.to_string_lossy().ends_with("-event-joystick"))
+                .collect();
+            paths.sort();
+
+            for path in paths {
+                if let Ok(file) = std::fs::File::open(&path) {
+                    // Non-blocking, or polling a quiet controller would hang
+                    // the window until somebody moved it.
+                    unsafe {
+                        libc::fcntl(
+                            std::os::unix::io::AsRawFd::as_raw_fd(&file),
+                            libc::F_SETFL,
+                            libc::O_NONBLOCK,
+                        );
+                    }
+                    devices.push(file);
+                }
+            }
+        }
+
+        Reader { devices, last_hat: (0, 0), buffer: vec![0u8; EVENT_SIZE * 64] }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.devices.is_empty()
+    }
+
+    /// Everything asked for since the last call.
+    pub fn poll(&mut self) -> Vec<Nudge> {
+        let mut out = Vec::new();
+        // Indices, because reading needs `&mut self.devices[i]` while
+        // `decode` needs `&mut self.last_hat`.
+        for i in 0..self.devices.len() {
+            loop {
+                match self.devices[i].read(&mut self.buffer) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let chunk = self.buffer[..n].to_vec();
+                        out.extend(decode(&chunk, &mut self.last_hat));
+                        if n < EVENT_SIZE * 64 {
+                            break;
+                        }
+                    }
+                    // WouldBlock is the normal case: nobody touched it.
+                    Err(_) => break,
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Turn raw event bytes into nudges.
+///
+/// Separated from the reading so the interesting half — edge detection on a
+/// held direction — can be tested without a controller, which is the half
+/// that is actually easy to get wrong.
+fn decode(bytes: &[u8], last_hat: &mut (i32, i32)) -> Vec<Nudge> {
+    let mut out = Vec::new();
+
+    for record in bytes.as_chunks::<EVENT_SIZE>().0 {
+        let kind = u16::from_ne_bytes([record[16], record[17]]);
+        let code = u16::from_ne_bytes([record[18], record[19]]);
+        let value = i32::from_ne_bytes([record[20], record[21], record[22], record[23]]);
+
+        match kind {
+            // Press only. A release is 0 and an autorepeat is 2; acting on
+            // either would fire twice for one press.
+            EV_KEY if value == 1 => {
+                if ACTIVATE.contains(&code) {
+                    out.push(Nudge::Activate);
+                } else if BACK.contains(&code) {
+                    out.push(Nudge::Back);
+                }
+            }
+            EV_ABS if code == ABS_HAT0X || code == ABS_HAT0Y => {
+                let previous =
+                    if code == ABS_HAT0X { &mut last_hat.0 } else { &mut last_hat.1 };
+                // Only the transition counts. A held direction repeats its
+                // value, and one press would otherwise walk the whole list.
+                if *previous != value {
+                    *previous = value;
+                    match value {
+                        1 => out.push(Nudge::Next),
+                        -1 => out.push(Nudge::Previous),
+                        // Back to centre: re-arms, emits nothing.
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(kind: u16, code: u16, value: i32) -> Vec<u8> {
+        let mut e = vec![0u8; EVENT_SIZE];
+        e[16..18].copy_from_slice(&kind.to_ne_bytes());
+        e[18..20].copy_from_slice(&code.to_ne_bytes());
+        e[20..24].copy_from_slice(&value.to_ne_bytes());
+        e
+    }
+
+    fn stream(events: &[Vec<u8>]) -> Vec<u8> {
+        events.iter().flatten().copied().collect()
+    }
+
+    #[test]
+    fn a_held_direction_is_one_nudge_and_not_a_stampede() {
+        // The bug this exists to prevent: hat axes repeat while held, so
+        // without edge detection one press walks the entire list.
+        let mut hat = (0, 0);
+        let held = stream(&[
+            event(EV_ABS, ABS_HAT0Y, 1),
+            event(EV_ABS, ABS_HAT0Y, 1),
+            event(EV_ABS, ABS_HAT0Y, 1),
+        ]);
+        assert_eq!(decode(&held, &mut hat), [Nudge::Next]);
+    }
+
+    #[test]
+    fn releasing_re_arms_the_direction() {
+        let mut hat = (0, 0);
+        let press_release_press = stream(&[
+            event(EV_ABS, ABS_HAT0Y, 1),
+            event(EV_ABS, ABS_HAT0Y, 0),
+            event(EV_ABS, ABS_HAT0Y, 1),
+        ]);
+        assert_eq!(decode(&press_release_press, &mut hat), [Nudge::Next, Nudge::Next]);
+    }
+
+    #[test]
+    fn returning_to_centre_moves_nothing() {
+        let mut hat = (0, 0);
+        assert!(decode(&event(EV_ABS, ABS_HAT0Y, 0), &mut hat).is_empty());
+    }
+
+    #[test]
+    fn both_axes_are_tracked_separately() {
+        // One shared "last value" would make a horizontal press swallow the
+        // next vertical one.
+        let mut hat = (0, 0);
+        let both = stream(&[event(EV_ABS, ABS_HAT0X, 1), event(EV_ABS, ABS_HAT0Y, 1)]);
+        assert_eq!(decode(&both, &mut hat), [Nudge::Next, Nudge::Next]);
+    }
+
+    #[test]
+    fn up_and_left_go_backwards() {
+        let mut hat = (0, 0);
+        assert_eq!(decode(&event(EV_ABS, ABS_HAT0Y, -1), &mut hat), [Nudge::Previous]);
+        let mut hat = (0, 0);
+        assert_eq!(decode(&event(EV_ABS, ABS_HAT0X, -1), &mut hat), [Nudge::Previous]);
+    }
+
+    #[test]
+    fn only_a_press_counts_not_a_release_or_an_autorepeat() {
+        // value 0 is release and 2 is autorepeat; acting on either fires a
+        // second time for one press.
+        let mut hat = (0, 0);
+        let all_three = stream(&[
+            event(EV_KEY, 0x130, 1),
+            event(EV_KEY, 0x130, 0),
+            event(EV_KEY, 0x130, 2),
+        ]);
+        assert_eq!(decode(&all_three, &mut hat), [Nudge::Activate]);
+    }
+
+    #[test]
+    fn a_wheel_or_stick_first_button_activates_too() {
+        // BTN_TRIGGER, what a joystick calls button one. The gate exists for
+        // people holding one of those as much as a gamepad.
+        let mut hat = (0, 0);
+        assert_eq!(decode(&event(EV_KEY, 0x120, 1), &mut hat), [Nudge::Activate]);
+    }
+
+    #[test]
+    fn a_partial_record_is_ignored_rather_than_misread() {
+        // A short read must not be interpreted as an event with garbage in it.
+        let mut hat = (0, 0);
+        let truncated = &event(EV_ABS, ABS_HAT0Y, 1)[..EVENT_SIZE - 4];
+        assert!(decode(truncated, &mut hat).is_empty());
+    }
+
+    #[test]
+    fn unrelated_events_are_skipped() {
+        // A wheel reports its steering axis constantly; none of it means
+        // "move down a row".
+        let mut hat = (0, 0);
+        let noise = stream(&[
+            event(EV_ABS, 0x00, 32_000),
+            event(0x04, 0x04, 12345),
+            event(EV_KEY, 0x2c0, 1),
+        ]);
+        assert!(decode(&noise, &mut hat).is_empty());
+    }
+}

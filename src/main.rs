@@ -318,6 +318,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
                 }),
                 save,
                 Some(stlx::uistate::path(&input.state_root)),
+                probe,
             ) {
                 Ok(decision) => {
                     cancelled = decision.outcome == stlx::render::gui::Outcome::Cancel;
@@ -460,6 +461,7 @@ fn last(parsed: stlx::cli::Parsed) -> ! {
                         // looked at is already on disk.
                         false,
                         read_roots().first().map(|r| stlx::uistate::path(r)),
+                        stlx::engine::input::LaunchInput::from_process(Vec::new(), true),
                     )
                 {
                     eprintln!("stlx: could not open the inspector: {e}");

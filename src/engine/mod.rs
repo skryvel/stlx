@@ -5,6 +5,7 @@ pub mod commands;
 pub mod compat_tools;
 pub mod env;
 pub mod filesystems;
+pub mod gamepad;
 pub mod gate;
 pub mod gpu;
 pub mod identity;
