@@ -161,7 +161,17 @@ pub fn show(
         save: std::rc::Rc::clone(&save),
         edited: std::rc::Rc::clone(&edited),
     };
-    eframe::run_native(&title, options, Box::new(move |_cc| Ok(Box::new(app))))?;
+    // Set before the first pass rather than from inside `body`, which would
+    // draw one frame at the wrong size and then resize under the reader.
+    let zoom = ui_state.zoom;
+    eframe::run_native(
+        &title,
+        options,
+        Box::new(move |cc| {
+            cc.egui_ctx.set_zoom_factor(zoom);
+            Ok(Box::new(app))
+        }),
+    )?;
 
     // Written once the window has closed rather than on every keystroke: the
     // filter changes per character, and this is not worth a write each time.
@@ -399,12 +409,26 @@ impl Inspector {
     fn body(&mut self, ui: &mut egui::Ui) {
         // `screen_rect` is the area egui is drawing into, which is the window's
         // inner size — and unlike `inner_rect` it is available on Wayland.
-        let size = ui.ctx().viewport_rect().size();
+        //
+        // In POINTS, though, which zoom divides: at 1.2 a 1000-wide window
+        // reports 833. The window manager was asked for the size in the units
+        // it uses, and eframe builds the window before this app exists, so it
+        // multiplies by a zoom that is still 1.0. Storing the points would
+        // therefore shrink the window by the zoom factor on every launch,
+        // compounding. Multiply back, and what is saved is the size the window
+        // actually is — the same number an older file already holds, since
+        // before this the factor was always 1.
+        let zoom = ui.ctx().zoom_factor();
+        let size = ui.ctx().viewport_rect().size() * zoom;
         *self.state.borrow_mut() = crate::uistate::UiState {
             filter: self.filter.clone(),
             anonymous: self.anonymous,
             wrap: self.wrap,
             size: (size.x > 1.0 && size.y > 1.0).then_some((size.x, size.y)),
+            // Read back off the context, not tracked in a field: Ctrl+= and
+            // Ctrl+- change it without going through our buttons, and a field
+            // would remember the wrong number for exactly those readers.
+            zoom,
             collapsed: self.collapsed.borrow().clone(),
         };
 
@@ -548,6 +572,7 @@ impl Inspector {
                     .on_hover_text("replace your home, username and library paths, for pasting");
                 ui.checkbox(&mut self.wrap, "wrap")
                     .on_hover_text("off: one line per value, cut at the edge — hover for the rest");
+                text_size(ui);
                 // Only in `inspect`: in `review` the snapshot already exists
                 // and this window is not the thing that would write it.
                 //
@@ -1648,9 +1673,37 @@ fn help_menu(ui: &mut egui::Ui) -> Option<Act> {
             }
         });
         ui.add_space(4.0);
+        ui.weak("Ctrl and + or - change the text size, as they do in a browser.");
         ui.weak("Esc closes the window without starting the game.");
     });
     act.take()
+}
+
+/// Make everything bigger or smaller.
+///
+/// Two buttons rather than a slider or a number: the question is never "what
+/// size is this", it is "one more" — and a button is something a controller can
+/// reach, which a drag is not.
+///
+/// egui's own `zoom_in`/`zoom_out` rather than arithmetic on the factor,
+/// because Ctrl+= and Ctrl+- already call exactly these. Two ways to change one
+/// number that stepped differently would be a bug nobody would think to look
+/// for, and this is the same reason the row menus and the keys share `COMMANDS`.
+fn text_size(ui: &mut egui::Ui) {
+    // The body sets Wrap for values; a button inheriting it folds its label
+    // into a column of letters in a tight layout.
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+    // Drawn right to left, so this reads `text - +` on screen.
+    if ui.button("+").on_hover_text("bigger text (Ctrl and +)").clicked() {
+        egui::gui_zoom::zoom_in(ui.ctx());
+    }
+    if ui.button("-").on_hover_text("smaller text (Ctrl and -)").clicked() {
+        egui::gui_zoom::zoom_out(ui.ctx());
+    }
+    ui.weak("text").on_hover_text(format!(
+        "{}% — Ctrl and 0 returns to 100%, which is smaller than this tool's default",
+        (ui.ctx().zoom_factor() * 100.0).round()
+    ));
 }
 
 /// What a command is called when no row makes it applicable.

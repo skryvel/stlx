@@ -31,6 +31,13 @@ pub struct UiState {
     /// honour, and `screen_rect` gives us the size to remember on every
     /// platform, so this works where measuring the monitor did not.
     pub size: Option<(f32, f32)>,
+    /// egui's global zoom, which scales text, buttons and spacing together.
+    ///
+    /// A zoom rather than a font size because everything has to grow with the
+    /// text: a 15pt label in a 13pt-tall button is worse than either size on
+    /// its own. egui already binds Ctrl+= / Ctrl+- / Ctrl+0 to this, so the
+    /// buttons in the header drive the same value the keyboard does.
+    pub zoom: f32,
     /// Sections explicitly opened or shut, by title.
     ///
     /// Only what was CHANGED. Recording every section's state would freeze
@@ -48,6 +55,13 @@ impl Default for UiState {
             anonymous: false,
             wrap: true,
             size: None,
+            // Larger than egui's default on purpose. This is read between
+            // games — often on a television or a handheld, from further away
+            // than the desk this was written at — so 1.0 is the wrong starting
+            // point even though it is the library's. 13pt body becomes 15.6,
+            // and it sits on the same 0.1 grid the keyboard shortcuts step
+            // along, so the first press of `-` is one step and not a jump.
+            zoom: 1.2,
             collapsed: Default::default(),
         }
     }
@@ -102,10 +116,33 @@ mod tests {
             anonymous: true,
             wrap: false,
             size: Some((1234.0, 567.0)),
+            zoom: 1.4,
             collapsed: [("Chain".to_string(), false)].into_iter().collect(),
         };
         save(&p, &state);
         assert_eq!(load(&p), state);
+    }
+
+    #[test]
+    fn a_first_run_gets_a_size_meant_for_the_far_side_of_a_room() {
+        // Not egui's 1.0. The whole reason this tool exists is to be read in
+        // the moment between clicking Play and playing, which is rarely at a
+        // desk — and someone who prefers the smaller default can press `-`,
+        // whereas someone who needs the larger one has to discover it.
+        assert!(UiState::default().zoom > 1.0);
+    }
+
+    #[test]
+    fn an_older_file_does_not_arrive_with_a_zoom_of_zero() {
+        // `serde(default)` fills a missing field with the FIELD's default,
+        // which for f32 is 0.0 — an invisible window. `#[serde(default)]` on
+        // the struct fills it from `Default::default()` instead, so this
+        // pins the difference rather than the syntax.
+        let p = scratch("nozoom");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "filter = \"DXVK\"\n").unwrap();
+
+        assert_eq!(load(&p).zoom, UiState::default().zoom);
     }
 
     #[test]
