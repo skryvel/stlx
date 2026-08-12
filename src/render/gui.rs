@@ -319,12 +319,20 @@ impl Inspector {
                 // focus at the START of a pass, so an event pushed while the
                 // frame is already drawing arrives too late to move anything —
                 // which is why the first attempt did nothing at all.
-                Nudge::Next => ui.ctx().memory_mut(|m| {
-                    m.move_focus(egui::FocusDirection::Next)
-                }),
-                Nudge::Previous => ui.ctx().memory_mut(|m| {
-                    m.move_focus(egui::FocusDirection::Previous)
-                }),
+                // Directional, so a d-pad means what it says. Mapping both
+                // axes onto tab order made left/right a duplicate of up/down.
+                Nudge::Up => {
+                    ui.ctx().memory_mut(|m| m.move_focus(egui::FocusDirection::Up))
+                }
+                Nudge::Down => {
+                    ui.ctx().memory_mut(|m| m.move_focus(egui::FocusDirection::Down))
+                }
+                Nudge::Left => {
+                    ui.ctx().memory_mut(|m| m.move_focus(egui::FocusDirection::Left))
+                }
+                Nudge::Right => {
+                    ui.ctx().memory_mut(|m| m.move_focus(egui::FocusDirection::Right))
+                }
                 // Activation IS event-driven: a focused widget checks for
                 // Enter when it is interacted with, which happens later in
                 // this same frame, so pushing it here is read in time.

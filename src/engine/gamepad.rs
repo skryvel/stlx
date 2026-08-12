@@ -27,8 +27,10 @@ use std::io::Read;
 /// belongs with the window that knows what focus means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Nudge {
-    Next,
-    Previous,
+    Up,
+    Down,
+    Left,
+    Right,
     Activate,
 }
 
@@ -38,11 +40,11 @@ const ABS_HAT0X: u16 = 0x10;
 const ABS_HAT0Y: u16 = 0x11;
 
 /// `BTN_DPAD_UP/DOWN/LEFT/RIGHT`. Plenty of devices report a d-pad as four
-/// buttons rather than as a hat axis, and a wheel is one of the likely ones —
-/// so hat axes alone meant "nothing happens" on exactly the hardware this was
-/// built for.
-const DPAD_PREVIOUS: &[u16] = &[0x220, 0x222];
-const DPAD_NEXT: &[u16] = &[0x221, 0x223];
+/// buttons rather than as a hat axis.
+const DPAD_UP: u16 = 0x220;
+const DPAD_DOWN: u16 = 0x221;
+const DPAD_LEFT: u16 = 0x222;
+const DPAD_RIGHT: u16 = 0x223;
 
 /// One `struct input_event`: a 16-byte timeval, then type, code, value.
 const EVENT_SIZE: usize = 24;
@@ -184,12 +186,12 @@ fn decode(bytes: &[u8], last_hat: &mut (i32, i32)) -> Vec<(u16, u16, i32, Option
             EV_KEY if value == 1 => {
                 // The d-pad first, where a device reports it as buttons;
                 // everything else is a press.
-                let nudge = if DPAD_NEXT.contains(&code) {
-                    Some(Nudge::Next)
-                } else if DPAD_PREVIOUS.contains(&code) {
-                    Some(Nudge::Previous)
-                } else {
-                    Some(Nudge::Activate)
+                let nudge = match code {
+                    DPAD_UP => Some(Nudge::Up),
+                    DPAD_DOWN => Some(Nudge::Down),
+                    DPAD_LEFT => Some(Nudge::Left),
+                    DPAD_RIGHT => Some(Nudge::Right),
+                    _ => Some(Nudge::Activate),
                 };
                 out.push((kind, code, value, nudge));
             }
@@ -198,11 +200,17 @@ fn decode(bytes: &[u8], last_hat: &mut (i32, i32)) -> Vec<(u16, u16, i32, Option
                     if code == ABS_HAT0X { &mut last_hat.0 } else { &mut last_hat.1 };
                 // Only the transition counts. A held direction repeats its
                 // value, and one press would otherwise walk the whole list.
+                // The two axes mean different things. Mapping both onto one
+                // "next/previous" made left/right a duplicate of up/down —
+                // half a d-pad doing nothing new.
+                let horizontal = code == ABS_HAT0X;
                 let nudge = if *previous != value {
                     *previous = value;
-                    match value {
-                        1 => Some(Nudge::Next),
-                        -1 => Some(Nudge::Previous),
+                    match (value, horizontal) {
+                        (1, false) => Some(Nudge::Down),
+                        (-1, false) => Some(Nudge::Up),
+                        (1, true) => Some(Nudge::Right),
+                        (-1, true) => Some(Nudge::Left),
                         // Back to centre: re-arms, means nothing.
                         _ => None,
                     }
@@ -252,7 +260,7 @@ mod tests {
             event(EV_ABS, ABS_HAT0Y, 1),
             event(EV_ABS, ABS_HAT0Y, 1),
         ]);
-        assert_eq!(nudges(&held, &mut hat), [Nudge::Next]);
+        assert_eq!(nudges(&held, &mut hat), [Nudge::Down]);
     }
 
     #[test]
@@ -263,7 +271,7 @@ mod tests {
             event(EV_ABS, ABS_HAT0Y, 0),
             event(EV_ABS, ABS_HAT0Y, 1),
         ]);
-        assert_eq!(nudges(&press_release_press, &mut hat), [Nudge::Next, Nudge::Next]);
+        assert_eq!(nudges(&press_release_press, &mut hat), [Nudge::Down, Nudge::Down]);
     }
 
     #[test]
@@ -278,15 +286,19 @@ mod tests {
         // next vertical one.
         let mut hat = (0, 0);
         let both = stream(&[event(EV_ABS, ABS_HAT0X, 1), event(EV_ABS, ABS_HAT0Y, 1)]);
-        assert_eq!(nudges(&both, &mut hat), [Nudge::Next, Nudge::Next]);
+        assert_eq!(nudges(&both, &mut hat), [Nudge::Right, Nudge::Down]);
     }
 
     #[test]
-    fn up_and_left_go_backwards() {
+    fn the_two_axes_mean_different_directions() {
+        // They used to collapse onto one next/previous, which made left and
+        // right a duplicate of up and down — half a d-pad doing nothing new.
         let mut hat = (0, 0);
-        assert_eq!(nudges(&event(EV_ABS, ABS_HAT0Y, -1), &mut hat), [Nudge::Previous]);
+        assert_eq!(nudges(&event(EV_ABS, ABS_HAT0Y, -1), &mut hat), [Nudge::Up]);
         let mut hat = (0, 0);
-        assert_eq!(nudges(&event(EV_ABS, ABS_HAT0X, -1), &mut hat), [Nudge::Previous]);
+        assert_eq!(nudges(&event(EV_ABS, ABS_HAT0X, -1), &mut hat), [Nudge::Left]);
+        let mut hat = (0, 0);
+        assert_eq!(nudges(&event(EV_ABS, ABS_HAT0X, 1), &mut hat), [Nudge::Right]);
     }
 
     #[test]
@@ -308,8 +320,9 @@ mod tests {
         // d-pad as BTN_DPAD_*. The device this was built for was the one it
         // did not work on.
         let mut hat = (0, 0);
-        assert_eq!(nudges(&event(EV_KEY, 0x221, 1), &mut hat), [Nudge::Next]);
-        assert_eq!(nudges(&event(EV_KEY, 0x220, 1), &mut hat), [Nudge::Previous]);
+        assert_eq!(nudges(&event(EV_KEY, 0x221, 1), &mut hat), [Nudge::Down]);
+        assert_eq!(nudges(&event(EV_KEY, 0x220, 1), &mut hat), [Nudge::Up]);
+        assert_eq!(nudges(&event(EV_KEY, 0x222, 1), &mut hat), [Nudge::Left]);
         // And a release still does nothing.
         assert!(nudges(&event(EV_KEY, 0x221, 0), &mut hat).is_empty());
     }
