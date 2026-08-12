@@ -30,7 +30,6 @@ pub enum Nudge {
     Next,
     Previous,
     Activate,
-    Back,
 }
 
 const EV_KEY: u16 = 0x01;
@@ -48,15 +47,18 @@ const DPAD_NEXT: &[u16] = &[0x221, 0x223];
 /// One `struct input_event`: a 16-byte timeval, then type, code, value.
 const EVENT_SIZE: usize = 24;
 
-/// Buttons that mean "do the thing".
+// **Every button activates**, and none cancels.
 ///
-/// `BTN_SOUTH`/`BTN_A` on a gamepad, `BTN_TRIGGER` on a joystick, and
-/// `BTN_TRIGGER_HAPPY1` — which is where wheels with many rim buttons put
-/// them. Being generous here costs a stray activation; being narrow costs a
-/// controller that does nothing at all, which is worse.
-const ACTIVATE: &[u16] = &[0x130, 0x120, 0x2c0];
-/// `BTN_EAST` on a pad, `BTN_THUMB` on a stick, `BTN_TRIGGER_HAPPY2`.
-const BACK: &[u16] = &[0x131, 0x121, 0x2c1];
+// Measured, after two rounds of guessing: a Logitech PRO wheel sends
+// 0x121-0x12b and 0x2c3-0x2c7, and a whitelist of 0x120, 0x130 and 0x2c0
+// matched not one of them. Picking codes out of a space that large is the same
+// mistake as a name table, so there is no list. A button is a button.
+//
+// Nothing maps to cancel. The obvious pairing is a second button meaning Back,
+// but Back is Escape and Escape refuses to launch the game: a wheel with
+// twenty-five buttons would be twenty-five ways to not start playing.
+// Cancelling stays deliberate.
+
 
 /// One raw event and what, if anything, it meant.
 ///
@@ -181,16 +183,14 @@ fn decode(bytes: &[u8], last_hat: &mut (i32, i32)) -> Vec<(u16, u16, i32, Option
             // Press only. A release is 0 and an autorepeat is 2; acting on
             // either would fire twice for one press.
             EV_KEY if value == 1 => {
-                let nudge = if ACTIVATE.contains(&code) {
-                    Some(Nudge::Activate)
-                } else if BACK.contains(&code) {
-                    Some(Nudge::Back)
-                } else if DPAD_NEXT.contains(&code) {
+                // The d-pad first, where a device reports it as buttons;
+                // everything else is a press.
+                let nudge = if DPAD_NEXT.contains(&code) {
                     Some(Nudge::Next)
                 } else if DPAD_PREVIOUS.contains(&code) {
                     Some(Nudge::Previous)
                 } else {
-                    None
+                    Some(Nudge::Activate)
                 };
                 out.push((kind, code, value, nudge));
             }
@@ -316,11 +316,28 @@ mod tests {
     }
 
     #[test]
-    fn a_wheel_or_stick_first_button_activates_too() {
-        // BTN_TRIGGER, what a joystick calls button one. The gate exists for
-        // people holding one of those as much as a gamepad.
+    fn every_button_activates_whatever_the_device_calls_it() {
+        // Measured from a real wheel: it sends 0x121-0x12b and 0x2c3-0x2c7,
+        // and a whitelist of 0x120/0x130/0x2c0 matched none of them. A list
+        // was the wrong shape, not the wrong contents.
         let mut hat = (0, 0);
-        assert_eq!(nudges(&event(EV_KEY, 0x120, 1), &mut hat), [Nudge::Activate]);
+        for code in [0x120u16, 0x121, 0x12b, 0x130, 0x2c0, 0x2c7] {
+            assert_eq!(
+                nudges(&event(EV_KEY, code, 1), &mut hat),
+                [Nudge::Activate],
+                "button 0x{code:x}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_button_cancels_the_launch() {
+        // Back was Escape, and Escape refuses to start the game. A wheel with
+        // twenty-five buttons would have been twenty-five ways to not play.
+        let mut hat = (0, 0);
+        for code in [0x121u16, 0x131, 0x2c1] {
+            assert_eq!(nudges(&event(EV_KEY, code, 1), &mut hat), [Nudge::Activate]);
+        }
     }
 
     #[test]
@@ -336,11 +353,8 @@ mod tests {
         // A wheel reports its steering axis constantly; none of it means
         // "move down a row".
         let mut hat = (0, 0);
-        let noise = stream(&[
-            event(EV_ABS, 0x00, 32_000),
-            event(0x04, 0x04, 12345),
-            event(EV_KEY, 0x2f0, 1),
-        ]);
+        // A wheel reports steering constantly, and none of it is navigation.
+        let noise = stream(&[event(EV_ABS, 0x00, 32_000), event(0x04, 0x04, 12345)]);
         assert!(nudges(&noise, &mut hat).is_empty());
     }
 }

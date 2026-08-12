@@ -314,40 +314,30 @@ impl Inspector {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
 
         for nudge in self.pad.poll() {
-            let event = match nudge {
-                Nudge::Next => egui::Event::Key {
-                    key: egui::Key::Tab,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                },
-                Nudge::Previous => egui::Event::Key {
-                    key: egui::Key::Tab,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: egui::Modifiers::SHIFT,
-                },
-                Nudge::Activate => egui::Event::Key {
-                    key: egui::Key::Enter,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                },
-                // Back is Escape, which this window already treats as Cancel.
-                Nudge::Back => egui::Event::Key {
-                    key: egui::Key::Escape,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            };
-            // Pushed at the top of the frame, before any widget is drawn, so
-            // everything below reads it this pass rather than the next.
-            ui.ctx().input_mut(|i| i.events.push(event));
+            match nudge {
+                // `move_focus` directly, NOT an injected Tab. egui resolves
+                // focus at the START of a pass, so an event pushed while the
+                // frame is already drawing arrives too late to move anything —
+                // which is why the first attempt did nothing at all.
+                Nudge::Next => ui.ctx().memory_mut(|m| {
+                    m.move_focus(egui::FocusDirection::Next)
+                }),
+                Nudge::Previous => ui.ctx().memory_mut(|m| {
+                    m.move_focus(egui::FocusDirection::Previous)
+                }),
+                // Activation IS event-driven: a focused widget checks for
+                // Enter when it is interacted with, which happens later in
+                // this same frame, so pushing it here is read in time.
+                Nudge::Activate => ui.ctx().input_mut(|i| {
+                    i.events.push(egui::Event::Key {
+                        key: egui::Key::Enter,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    })
+                }),
+            }
         }
     }
 
