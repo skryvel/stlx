@@ -47,6 +47,7 @@ pub fn inspect(input: &LaunchInput) -> (Vec<Fact>, Vec<EngineError>) {
                  as stutter rather than as an error."
                     .to_string()
             }),
+            offer: None,
         });
     }
 
@@ -81,6 +82,7 @@ fn ntsync(input: &LaunchInput) -> Fact {
                  /dev/ntsync world-accessible is missing."
                     .to_string(),
             ),
+            offer: None,
         },
     }
 }
@@ -107,6 +109,7 @@ fn open_files(input: &LaunchInput) -> Option<Fact> {
              as a crash partway in rather than as anything that mentions a limit."
                 .to_string()
         }),
+        offer: None,
     })
 }
 

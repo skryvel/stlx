@@ -1212,8 +1212,24 @@ impl Inspector {
         if facts.is_empty() {
             return None;
         }
-        let mut rows: Vec<Row> =
-            facts.iter().map(|f| Row::text(&f.what, &f.detail)).collect();
+        let mut rows: Vec<Row> = facts
+            .iter()
+            .map(|f| match &f.offer {
+                // The engine attached a variable that would change this fact,
+                // so the row IS that variable — and every command that works
+                // on a variable works here for nothing extra.
+                Some((key, value)) => Row {
+                    label: f.what.clone(),
+                    display: f.detail.clone(),
+                    value: Value::Var {
+                        key: key.clone(),
+                        value: value.clone(),
+                        settable: Settable::Offer,
+                    },
+                },
+                None => Row::text(&f.what, &f.detail),
+            })
+            .collect();
         for key in overrides {
             if let Some(v) = self.view().env.iter().find(|v| &v.key == key) {
                 rows.push(Row::text("override", format!("{}={}", v.key, v.value)));
@@ -1602,10 +1618,14 @@ const COMMANDS: &[Command] = &[
             Value::Var { settable: Settable::Theirs, .. } => {
                 Some("keep in settings".to_string())
             }
+            // Named outright, because nothing on screen shows the value yet.
+            Value::Var { key, value, settable: Settable::Offer } => {
+                Some(format!("set {key}={value} in settings"))
+            }
             _ => None,
         },
         act: |r| match &r.value {
-            Value::Var { key, value, settable: Settable::Theirs } => {
+            Value::Var { key, value, settable: Settable::Theirs | Settable::Offer } => {
                 Some(Act::Promote(key.clone(), value.clone()))
             }
             _ => None,
@@ -1635,6 +1655,10 @@ enum Settable {
     No,
     /// Somebody else set this; we can copy it into our own settings.
     Theirs,
+    /// Not set at all, and the engine says setting it would change something
+    /// it has just reported. The answer to "this run has no overlay — now
+    /// what", asked on the row that said so rather than in the editor.
+    Offer,
     /// We set this, at the given scope; we can take it back out.
     Ours(crate::render::edit::Scope),
 }

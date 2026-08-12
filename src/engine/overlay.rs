@@ -30,18 +30,37 @@ pub fn inspect(input: &LaunchInput, chain: &[ChainLink]) -> Vec<Fact> {
     let files = config_files(input, exe);
 
     // Nothing to say on a machine that does not use it.
-    if !in_chain && !by_env && files.is_empty() {
+    if !in_chain && !by_env && files.is_empty() && implicit_layer(input).is_none() {
         return Vec::new();
     }
 
-    let mut out = vec![Fact::plain(
-        "mangohud",
-        match (in_chain, by_env) {
-            (true, _) => "in this launch's command",
-            (false, true) => "enabled by MANGOHUD in the environment",
-            (false, false) => "not in this launch (configuration exists, though)",
+    // What `MANGOHUD=1` would actually switch on, if anything.
+    let layer = implicit_layer(input);
+
+    let mut out = vec![match (in_chain, by_env) {
+        (true, _) => Fact::plain("mangohud", "in this launch's command"),
+        (false, true) => Fact::plain("mangohud", "enabled by MANGOHUD in the environment"),
+        // Not on — but on most machines it is one variable away, and saying
+        // so is worth more than saying it is absent. The offer is attached
+        // only when the layer that reads that variable is really installed.
+        (false, false) => Fact {
+            what: "mangohud".to_string(),
+            detail: match &layer {
+                Some(_) => "not in this launch — its Vulkan layer is installed, so MANGOHUD=1 \
+                            is enough for a Vulkan game"
+                    .to_string(),
+                None => "not in this launch (configuration exists, though)".to_string(),
+            },
+            concern: None,
+            offer: layer
+                .is_some()
+                .then(|| ("MANGOHUD".to_string(), "1".to_string())),
         },
-    )];
+    }];
+
+    if let Some(path) = &layer {
+        out.push(Fact::plain("vulkan layer", path.clone()));
+    }
 
     // First wins, and saying which is the entire point.
     for (index, (what, path)) in files.iter().enumerate() {
@@ -54,10 +73,60 @@ pub fn inspect(input: &LaunchInput, chain: &[ChainLink]) -> Vec<Fact> {
                  and forgotten is the usual reason a global setting appears to do nothing."
                     .to_string()
             }),
+            offer: None,
         });
     }
 
     out
+}
+
+/// The Vulkan layer that `MANGOHUD=1` switches on, if it is installed.
+///
+/// **Found by what it declares, not by its name.** An implicit layer manifest
+/// names the variable that enables it, so the layer whose `enable_environment`
+/// is `MANGOHUD=1` *is* the definition of what setting that variable does —
+/// no filename matching, and it stays right if the file is ever renamed.
+///
+/// Worth reading rather than assuming, because our own hint text said this
+/// variable "only tells an already-loaded MangoHud to show itself" and that a
+/// wrapper was required. The manifest says otherwise: for a Vulkan game the
+/// loader loads the layer and the variable is the whole switch. The wrapper is
+/// for OpenGL, which needs `LD_PRELOAD` instead.
+fn implicit_layer(input: &LaunchInput) -> Option<String> {
+    let home = input.env.get("HOME").cloned().unwrap_or_default();
+    let dirs = [
+        format!("{home}/.local/share/vulkan/implicit_layer.d"),
+        "/usr/share/vulkan/implicit_layer.d".to_string(),
+        "/usr/local/share/vulkan/implicit_layer.d".to_string(),
+        "/etc/vulkan/implicit_layer.d".to_string(),
+    ];
+
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(input.resolve(&dir)) else { continue };
+        let mut paths: Vec<_> = entries
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "json"))
+            .collect();
+        paths.sort();
+
+        for path in paths {
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+            let enables = v
+                .get("layer")
+                .and_then(|l| l.get("enable_environment"))
+                .and_then(|e| e.get("MANGOHUD"))
+                .is_some();
+            if enables {
+                // The unrerooted path: this is a report about the machine, and
+                // a fixture's prefix would be noise in it.
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                return Some(format!("{dir}/{name}"));
+            }
+        }
+    }
+    None
 }
 
 /// The files MangoHud would consult, in the order it consults them.
@@ -119,25 +188,48 @@ mod tests {
         }
     }
 
-    fn input_with(home: &std::path::Path) -> LaunchInput {
+    /// A whole little machine under one directory.
+    ///
+    /// Rerooted rather than reading the real `/`, which these tests used to
+    /// do for HOME's sake. That was fine until the layer scan arrived and
+    /// started reading `/usr/share/vulkan` — on a machine with MangoHud
+    /// installed, "a machine without MangoHud" became untestable. What the
+    /// test finds is now only what the test wrote, absences included.
+    fn input_with(root: &std::path::Path) -> LaunchInput {
         let mut i = LaunchInput::from_fixture("tests/fixtures/slr-proton").unwrap();
-        i.env.insert("HOME".into(), home.display().to_string());
-        // The fixture reroots absolute paths; this test writes real files.
-        i.fs_root = std::path::PathBuf::from("/");
+        i.env.insert("HOME".into(), "/home/tester".into());
+        i.fs_root = root.to_path_buf();
         i
     }
 
-    fn scratch(name: &str) -> std::path::PathBuf {
+    /// Returns the root and the HOME inside it.
+    fn scratch(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
         let d = std::env::temp_dir().join(format!("stlx-mango-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(d.join(".config/MangoHud")).unwrap();
-        d
+        let home = d.join("home/tester");
+        std::fs::create_dir_all(home.join(".config/MangoHud")).unwrap();
+        (d, home)
+    }
+
+    /// MangoHud's implicit layer, as its package installs it.
+    fn install_layer(root: &std::path::Path) {
+        let dir = root.join("usr/share/vulkan/implicit_layer.d");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("MangoHud.x86_64.json"),
+            r#"{"file_format_version":"1.0.0","layer":{
+                 "name":"VK_LAYER_MANGOHUD_overlay_x86_64",
+                 "library_path":"/usr/lib/mangohud/libMangoHud.so",
+                 "enable_environment":{"MANGOHUD":"1"},
+                 "disable_environment":{"DISABLE_MANGOHUD":"1"}}}"#,
+        )
+        .unwrap();
     }
 
     #[test]
     fn a_machine_without_mangohud_gets_no_section() {
-        let home = scratch("none");
-        let i = input_with(&home);
+        let (root, _home) = scratch("none");
+        let i = input_with(&root);
         assert!(inspect(&i, &[game("/games/G.exe")]).is_empty());
     }
 
@@ -145,11 +237,11 @@ mod tests {
     fn a_per_game_file_is_reported_as_beating_the_global_one() {
         // The failure this exists for: a forgotten Game.conf silently wins and
         // the global file people are editing is never read.
-        let home = scratch("pergame");
+        let (root, home) = scratch("pergame");
         std::fs::write(home.join(".config/MangoHud/G.conf"), "fps\n").unwrap();
         std::fs::write(home.join(".config/MangoHud/MangoHud.conf"), "fps_limit=60\n").unwrap();
 
-        let i = input_with(&home);
+        let i = input_with(&root);
         let facts = inspect(&i, &[wrapper("/usr/bin/mangohud"), game("/games/G.exe")]);
         let what: Vec<&str> = facts.iter().map(|f| f.what.as_str()).collect();
 
@@ -161,10 +253,10 @@ mod tests {
     #[test]
     fn a_global_file_alone_carries_no_warning() {
         // Nothing is being shadowed, so there is nothing to warn about.
-        let home = scratch("global");
+        let (root, home) = scratch("global");
         std::fs::write(home.join(".config/MangoHud/MangoHud.conf"), "fps\n").unwrap();
 
-        let i = input_with(&home);
+        let i = input_with(&root);
         let facts = inspect(&i, &[wrapper("/usr/bin/mangohud"), game("/games/G.exe")]);
         assert_eq!(facts.len(), 2);
         assert_eq!(facts[1].what, "global");
@@ -175,10 +267,10 @@ mod tests {
     fn the_extension_is_replaced_and_not_appended() {
         // MangoHud looks for `Game.conf`, not `Game.exe.conf`. Getting this
         // backwards would report "no per-game config" for everyone who has one.
-        let home = scratch("stem");
+        let (root, home) = scratch("stem");
         std::fs::write(home.join(".config/MangoHud/G.conf"), "fps\n").unwrap();
 
-        let i = input_with(&home);
+        let i = input_with(&root);
         let files = config_files(&i, "G.exe");
         assert_eq!(files.len(), 1);
         assert!(files[0].1.ends_with("/G.conf"));
@@ -186,9 +278,54 @@ mod tests {
 
     #[test]
     fn mangohud_in_the_chain_is_recognised_by_name() {
-        let home = scratch("chain");
-        let i = input_with(&home);
+        let (root, _home) = scratch("chain");
+        let i = input_with(&root);
         let facts = inspect(&i, &[wrapper("/usr/bin/mangohud"), game("/games/G.exe")]);
         assert_eq!(facts[0].detail, "in this launch's command");
+    }
+
+    #[test]
+    fn an_installed_layer_turns_the_absence_into_an_offer() {
+        // The question this answers: "this run has no overlay — now what?"
+        // The layer being installed is what makes MANGOHUD=1 sufficient, so
+        // the offer rides on having found it rather than on wishful thinking.
+        let (root, _home) = scratch("offer");
+        install_layer(&root);
+
+        let i = input_with(&root);
+        let facts = inspect(&i, &[game("/games/G.exe")]);
+        let hud = &facts[0];
+
+        assert_eq!(hud.offer, Some(("MANGOHUD".to_string(), "1".to_string())));
+        assert!(hud.detail.contains("MANGOHUD=1"));
+        assert!(
+            facts.iter().any(|f| f.what == "vulkan layer"),
+            "say WHY the offer would work"
+        );
+    }
+
+    #[test]
+    fn no_layer_means_no_offer() {
+        // Setting the variable on a machine without the layer does nothing at
+        // all, and a button that does nothing is worse than no button.
+        let (root, home) = scratch("nolayer");
+        std::fs::write(home.join(".config/MangoHud/MangoHud.conf"), "fps\n").unwrap();
+
+        let i = input_with(&root);
+        let facts = inspect(&i, &[game("/games/G.exe")]);
+        assert_eq!(facts[0].offer, None);
+    }
+
+    #[test]
+    fn a_layer_is_found_by_what_it_declares_not_by_its_name() {
+        // Renaming the manifest must not lose it: the layer that names
+        // MANGOHUD as its enable_environment IS the one that variable turns on.
+        let (root, _home) = scratch("renamed");
+        install_layer(&root);
+        let dir = root.join("usr/share/vulkan/implicit_layer.d");
+        std::fs::rename(dir.join("MangoHud.x86_64.json"), dir.join("zz-overlay.json")).unwrap();
+
+        let i = input_with(&root);
+        assert!(inspect(&i, &[game("/games/G.exe")])[0].offer.is_some());
     }
 }

@@ -197,11 +197,13 @@ pub const HINTS: &[Hint] = &[
     // ---- Overlay -----------------------------------------------------
     Hint {
         name: "MANGOHUD",
-        hint: "Show the MangoHUD overlay. Needs mangohud in the launch — a wrapper, not just this.",
+        hint: "Show the MangoHUD overlay. Enough on its own for a Vulkan game, which is most of them.",
         details: Some(
-            "This variable only tells an already-loaded MangoHud to show itself. Getting the \
-             overlay into a game at all means running the game inside `mangohud`, which is \
-             what the wrappers setting is for.",
+            "MangoHud installs an implicit Vulkan layer whose manifest names this variable as \
+             its `enable_environment`, so for anything going through Vulkan — every DXVK or \
+             VKD3D title — setting it is the whole switch. The `mangohud` wrapper is for \
+             OpenGL, which needs LD_PRELOAD instead. The Overlay section says whether that \
+             layer is installed here.",
         ),
         kind: Kind::Toggle,
     },

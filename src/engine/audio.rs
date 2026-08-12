@@ -53,6 +53,7 @@ pub fn inspect(input: &LaunchInput) -> Vec<Fact> {
                  with no sound at all, or sound that crackles under load."
                     .to_string(),
             ),
+            offer: None,
         },
     });
 

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever the document shape changes. Old snapshots are DISCARDED,
 /// never migrated — they are derived and disposable (spec §5.1).
-pub const SCHEMA_VERSION: u32 = 9;
+pub const SCHEMA_VERSION: u32 = 10;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -156,12 +156,24 @@ pub struct Fact {
     pub detail: String,
     /// Set only where the absence has a known consequence.
     pub concern: Option<String>,
+    /// A variable that would change this fact, and what to set it to.
+    ///
+    /// The engine knows things the window cannot: that `MANGOHUD=1` is what
+    /// switches on the overlay, and — crucially — that it only works because
+    /// a Vulkan layer on this machine declares that variable as its
+    /// `enable_environment`. Offering the edit from here keeps that knowledge
+    /// where it was established, and the window stays a renderer of facts.
+    ///
+    /// Only set where the offer is known to work. An offer that does nothing
+    /// is worse than no button.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offer: Option<(String, String)>,
 }
 
 impl Fact {
     /// A fact with no opinion attached, which is most of them.
     pub fn plain(what: &str, detail: impl Into<String>) -> Self {
-        Fact { what: what.to_string(), detail: detail.into(), concern: None }
+        Fact { what: what.to_string(), detail: detail.into(), concern: None, offer: None }
     }
 }
 

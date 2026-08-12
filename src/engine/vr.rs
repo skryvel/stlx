@@ -89,6 +89,7 @@ fn active(input: &LaunchInput, installed: &[(String, String)]) -> Fact {
                     ),
                     (None, true) => None,
                 },
+                offer: None,
             }
         }
     }
@@ -198,6 +199,7 @@ fn openvr(input: &LaunchInput) -> Vec<Fact> {
                      behaviour is that runtime's rather than SteamVR's."
                         .to_string()
                 }),
+                offer: None,
             }
         })
         .collect()
