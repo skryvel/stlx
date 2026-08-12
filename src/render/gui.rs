@@ -292,9 +292,35 @@ impl eframe::App for Inspector {
             });
         }
 
+        // Above the scroll area, so it stays put.
+        //
+        // The filter is what you reach for BECAUSE the report is long, and it
+        // used to scroll away exactly when it became useful — having to go
+        // back to the top to narrow what you are reading is the opposite of
+        // what a filter is for. The notice rides along for the same reason it
+        // was put beside the edit: a `saved` that appears off-screen is
+        // indistinguishable from a button that did nothing.
+        let mut act = None;
+        egui::Panel::top("header").show(ui, |ui| act = self.top(ui));
+
         egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| self.body(ui));
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                if let Some(a) = self.body(ui) {
+                    act = Some(a);
+                }
+            });
         });
+
+        // One place performs, wherever the request came from. Two would be two
+        // things to keep in step, and the copy notice would only appear for
+        // half of them.
+        if let Some(act) = act {
+            if let Act::Copy(text) = &act {
+                ui.ctx().copy_text(text.clone());
+                self.notice = Some((true, "copied".to_string()));
+            }
+            self.perform(act);
+        }
     }
 }
 
@@ -406,7 +432,8 @@ impl Inspector {
         ui.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
-    fn body(&mut self, ui: &mut egui::Ui) {
+    /// The part that does not scroll: who this is, the controls, the filter.
+    fn top(&mut self, ui: &mut egui::Ui) -> Option<Act> {
         // `screen_rect` is the area egui is drawing into, which is the window's
         // inner size — and unlike `inner_rect` it is available on Wayland.
         //
@@ -432,20 +459,13 @@ impl Inspector {
             collapsed: self.collapsed.borrow().clone(),
         };
 
-        // Set once, inherited by every label below that does not override it.
-        // The alternative is threading a flag through every helper, and the
-        // helpers can read it back off the style when they need to know.
-        // Values only. Buttons and headers inherit this too, and a button in
-        // a narrow grid cell then folds its label into a column of letters —
-        // which is what happened to `remove`. Sections that place buttons set
-        // it back to Extend around them.
-        ui.style_mut().wrap_mode = Some(if self.wrap {
-            egui::TextWrapMode::Wrap
-        } else {
-            egui::TextWrapMode::Truncate
-        });
+        // Everything up here is a control, never a value, and a control that
+        // wraps folds `keep this snapshot` into a column of letters — which is
+        // what happened to `remove`. The wrap toggle governs the report below,
+        // not the buttons that set it.
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
 
-        let mut act = self.header(ui);
+        let act = self.header(ui);
 
         ui.horizontal(|ui| {
             ui.label("filter");
@@ -482,8 +502,25 @@ impl Inspector {
         if undo {
             self.undo();
         }
-        ui.separator();
+        act
+    }
 
+    /// Everything the filter applies to, and the only part that scrolls.
+    fn body(&mut self, ui: &mut egui::Ui) -> Option<Act> {
+        // Set once, inherited by every label below that does not override it.
+        // The alternative is threading a flag through every helper, and the
+        // helpers can read it back off the style when they need to know.
+        // Values only. Buttons and headers inherit this too, and a button in
+        // a narrow grid cell then folds its label into a column of letters —
+        // which is what happened to `remove`. Sections that place buttons set
+        // it back to Extend around them.
+        ui.style_mut().wrap_mode = Some(if self.wrap {
+            egui::TextWrapMode::Wrap
+        } else {
+            egui::TextWrapMode::Truncate
+        });
+
+        let mut act = None;
         self.applied(ui);
         self.windows_layer(ui);
         self.settings(ui);
@@ -506,14 +543,7 @@ impl Inspector {
         act = self.commands(ui).or(act);
         act = self.environment(ui).or(act);
         self.unresolved(ui);
-
-        if let Some(act) = act {
-            if let Act::Copy(text) = &act {
-                ui.ctx().copy_text(text.clone());
-                self.notice = Some((true, "copied".to_string()));
-            }
-            self.perform(act);
-        }
+        act
     }
 
     fn header(&mut self, ui: &mut egui::Ui) -> Option<Act> {
@@ -542,54 +572,64 @@ impl Inspector {
                     }
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // Selecting across the window and pressing Ctrl+C works —
-                // egui's labels are selectable — but it concatenates grid
-                // cells with no separator, so `pfx` and its path arrive as one
-                // word. This copies the SAME document the text report renders,
-                // which is the one already built to be pasted, and honours the
-                // anonymous toggle beside it.
-                if let Some(a) = help_menu(ui) {
-                    act = Some(a);
-                }
-                // Says whether the window can see a controller at all, and
-                // what it last understood.
-                if !self.pad.is_empty() {
-                    let text = match &self.pad_seen {
-                        Some(last) => format!("pad: {last}"),
-                        None => "pad: connected".to_string(),
-                    };
-                    ui.weak(text);
-                }
+        });
+        // Its own row, and a wrapping one.
+        //
+        // These shared the title's row, taking whatever was left after the
+        // name and the links. A right-to-left layout claims that remainder
+        // whether or not it fits, so once the controls needed more than was
+        // left they were drawn straight ON TOP of `PCGamingWiki` — and larger
+        // text is precisely what makes them need more. A row of their own
+        // cannot collide with the title, and `main_wrap` folds them onto a
+        // second line rather than off the edge when even that is not enough.
+        let controls = egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true);
+        ui.with_layout(controls, |ui| {
+            // Selecting across the window and pressing Ctrl+C works —
+            // egui's labels are selectable — but it concatenates grid
+            // cells with no separator, so `pfx` and its path arrive as one
+            // word. This copies the SAME document the text report renders,
+            // which is the one already built to be pasted, and honours the
+            // anonymous toggle beside it.
+            if let Some(a) = help_menu(ui) {
+                act = Some(a);
+            }
+            // Says whether the window can see a controller at all, and
+            // what it last understood.
+            if !self.pad.is_empty() {
+                let text = match &self.pad_seen {
+                    Some(last) => format!("pad: {last}"),
+                    None => "pad: connected".to_string(),
+                };
+                ui.weak(text);
+            }
+            if ui
+                .button("copy report")
+                .on_hover_text("the whole report, formatted; obeys the anonymous toggle")
+                .clicked()
+            {
+                act = Some(Act::Copy(crate::render::text::render(self.view())));
+            }
+            ui.checkbox(&mut self.anonymous, "anonymous")
+                .on_hover_text("replace your home, username and library paths, for pasting");
+            ui.checkbox(&mut self.wrap, "wrap")
+                .on_hover_text("off: one line per value, cut at the edge — hover for the rest");
+            text_size(ui);
+            // Only in `inspect`: in `review` the snapshot already exists
+            // and this window is not the thing that would write it.
+            //
+            // Nothing has been written yet — the snapshot is saved after
+            // this window closes — so unchecking this means the file is
+            // never created, rather than created and then deleted.
+            if self.mode == Mode::Inspect {
+                let mut keep = self.save.get();
                 if ui
-                    .button("copy report")
-                    .on_hover_text("the whole report, formatted; obeys the anonymous toggle")
-                    .clicked()
+                    .checkbox(&mut keep, "keep this snapshot")
+                    .on_hover_text("off: this launch leaves nothing on disk")
+                    .changed()
                 {
-                    act = Some(Act::Copy(crate::render::text::render(self.view())));
+                    self.save.set(keep);
                 }
-                ui.checkbox(&mut self.anonymous, "anonymous")
-                    .on_hover_text("replace your home, username and library paths, for pasting");
-                ui.checkbox(&mut self.wrap, "wrap")
-                    .on_hover_text("off: one line per value, cut at the edge — hover for the rest");
-                text_size(ui);
-                // Only in `inspect`: in `review` the snapshot already exists
-                // and this window is not the thing that would write it.
-                //
-                // Nothing has been written yet — the snapshot is saved after
-                // this window closes — so unchecking this means the file is
-                // never created, rather than created and then deleted.
-                if self.mode == Mode::Inspect {
-                    let mut keep = self.save.get();
-                    if ui
-                        .checkbox(&mut keep, "keep this snapshot")
-                        .on_hover_text("off: this launch leaves nothing on disk")
-                        .changed()
-                    {
-                        self.save.set(keep);
-                    }
-                }
-            });
+            }
         });
         if self.view().argv_lossy {
             ui.colored_label(
