@@ -30,6 +30,12 @@ fn main() {
         "prefix" => prefix(parsed),
         "tools" => tools(),
         "games" => games(),
+        // Asked for, so it goes to stdout and exits cleanly — a usage message
+        // on stderr with a failure code is for a mistake, not a question.
+        "help" => {
+            usage_to(&mut std::io::stdout());
+            std::process::exit(0);
+        }
         other => {
             eprintln!("stlx: unknown mode '{other}'");
             usage();
@@ -688,8 +694,16 @@ fn exec(command: &[OsString], env: &[(String, String)]) -> ! {
 }
 
 fn usage() {
-    eprintln!(
-        "usage:\n  \
+    usage_to(&mut std::io::stderr());
+}
+
+fn usage_to(out: &mut impl std::io::Write) {
+    let _ = writeln!(
+        out,
+        "stlx shows what a Steam launch is actually about to do, then runs it.\n\
+         Each launch it records is a SNAPSHOT, filed under a KEY — an appid for a\n\
+         Steam game, a name for anything else. `stlx games` lists them.\n\
+         \nusage:\n  \
          stlx %command%                                  inspect: show it, then run\n  \
          stlx snap [--no-redact] [--no-save] [--keep N] %command%\n                                                  silent: snapshot, then run\n  \
          stlx inspect [--no-redact] %command%            same as the bare form\n  \

@@ -83,6 +83,18 @@ pub fn parse(argv: &[OsString]) -> Result<Parsed, String> {
     // would turn `stlx isnpect %command%` into an attempt to exec `isnpect`,
     // and a typo saved in launch options would permanently stop that game
     // from starting (spec §9). A bad mode name stays a usage error.
+    // Asking for help is not a launch, and must not be mistaken for one: as a
+    // bare argument starting with `--` it used to be read as a command, and
+    // the answer was "inspect needs a command to run" followed by the usage.
+    if matches!(first.as_str(), "help" | "--help" | "-h") {
+        return Ok(Parsed {
+            mode: "help".to_string(),
+            options: Options::default(),
+            command: Vec::new(),
+            warnings: Vec::new(),
+        });
+    }
+
     let (mode, mut i) = if MODES.contains(&first.as_str()) {
         (first, 2)
     } else if looks_like_command(&first) {
@@ -162,7 +174,7 @@ fn starts_with_dashdash(arg: &OsStr) -> bool {
     arg.as_encoded_bytes().starts_with(b"--")
 }
 
-pub const MODES: &[&str] = &["snap", "inspect", "last", "diff", "prefix", "tools", "games"];
+pub const MODES: &[&str] = &["snap", "inspect", "last", "diff", "prefix", "tools", "games", "help"];
 
 /// Does this argument look like the start of a command rather than a typo?
 ///
@@ -180,6 +192,19 @@ mod tests {
     /// Test helper: build an OsString argv from string literals.
     fn osv(args: &[&str]) -> Vec<std::ffi::OsString> {
         args.iter().map(std::ffi::OsString::from).collect()
+    }
+
+    #[test]
+    fn asking_for_help_is_not_mistaken_for_a_launch() {
+        // `--help` starts with `--`, which `looks_like_command` accepts, so it
+        // used to be read as a bare `inspect` with a flag — and the answer to
+        // a question was "inspect needs a command to run" on stderr.
+        for arg in ["help", "--help", "-h"] {
+            let p = parse(&osv(&["stlx", arg])).unwrap();
+            assert_eq!(p.mode, "help", "{arg}");
+            assert!(p.command.is_empty());
+            assert!(p.warnings.is_empty(), "{arg} produced a complaint");
+        }
     }
 
     #[test]

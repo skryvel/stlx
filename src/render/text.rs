@@ -265,6 +265,13 @@ pub fn render_games(games: &[GameLine]) -> String {
             .to_string();
     }
 
+    // What a snapshot IS, once. Every line below talks about them, and a
+    // reader who has only ever run `stlx games` has never been told.
+    let _ = writeln!(
+        o,
+        "Each time a game starts under stlx, it records a SNAPSHOT: everything that was\n\
+         true about that launch — the Proton, the prefix, the environment, the hardware.\n"
+    );
     let _ = writeln!(o, "{} game(s) recorded.\n", games.len());
     let _ = writeln!(o, "  {:<26} {:<34} {:>9}  LAST SEEN", "KEY", "GAME", "SNAPSHOTS");
 
@@ -282,15 +289,31 @@ pub fn render_games(games: &[GameLine]) -> String {
         }
     }
 
+    // A real key from the list, not a placeholder. `<key>` makes a reader
+    // work out both what to substitute and whether it is the same one in
+    // every line; a key they can see above and paste answers both at once.
+    let k = &games[0].key;
+    let examples = [
+        (format!("stlx last {k}"), "show that game's newest snapshot"),
+        (format!("stlx last {k} --json"), "the whole thing, for a tool"),
+        (format!("stlx diff {k}"), "what changed between its last two launches"),
+        (format!("stlx prefix {k}"), "what is inside its wine prefix"),
+    ];
+    // Width from the longest, so the descriptions line up whatever the key is.
+    let width = examples.iter().map(|(c, _)| c.chars().count()).max().unwrap_or(0);
+
     let _ = writeln!(
         o,
-        "\nThe KEY is what every other command takes:\n\
-         \n  stlx last <key>              the newest snapshot\n  \
-         stlx last <key> --anonymous  the same, safe to paste\n  \
-         stlx diff <key>              what changed since last time (needs 2)\n  \
-         stlx prefix <key>            what is inside the wine prefix\n\
-         \nA Steam game is filed under its appid; anything else under a name \
-         derived\nfrom its launcher."
+        "\nThe KEY in the first column is what every other command takes — the same one \
+         each time:\n"
+    );
+    for (command, what) in &examples {
+        let _ = writeln!(o, "  {command:<width$}  {what}");
+    }
+    let _ = writeln!(
+        o,
+        "\nA Steam game is filed under its appid; anything else under a name derived\n\
+         from its launcher. `stlx help` lists every command."
     );
     o
 }
