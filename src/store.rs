@@ -61,6 +61,22 @@ pub fn load_latest(roots: &[PathBuf], key: &str) -> Option<Snapshot> {
     best
 }
 
+/// Whether anything is filed under `key` that we simply cannot read.
+///
+/// The difference between "you have never run this" and "you ran this, but an
+/// older stlx wrote it" — advice that is wrong in one of the two cases. Old
+/// snapshots being discarded is deliberate (spec §5.1), telling someone their
+/// game has never launched when it has is not.
+pub fn has_unreadable(roots: &[PathBuf], key: &str) -> bool {
+    roots.iter().any(|root| {
+        std::fs::read_dir(snapshot_dir(root, key))
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok())
+            .any(|e| read_valid(&e.path()).is_none())
+    })
+}
+
 /// Every valid snapshot for `appid` across all `roots`, oldest first.
 ///
 /// Roots are merged into one sequence, because under Flatpak Steam a game's
@@ -180,6 +196,23 @@ mod tests {
         let mut s = Snapshot::empty(appid);
         s.recorded_at_unix = ts;
         s
+    }
+
+    #[test]
+    fn an_older_snapshot_is_not_the_same_as_no_snapshot() {
+        // Discarding it is right — a stale observation is replaced by taking
+        // another, never migrated. Telling someone their game has never
+        // launched when it has is not: it sends them to check launch options
+        // for a problem that is not there.
+        let root = tmpdir("stale");
+        let dir = snapshot_dir(&root, "813780");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("1000.json"), r#"{"schema":1,"appid":813780}"#).unwrap();
+
+        let roots = vec![root.clone()];
+        assert!(load_latest(&roots, "813780").is_none(), "not readable, so not offered");
+        assert!(has_unreadable(&roots, "813780"), "but it is there, and that is the answer");
+        assert!(!has_unreadable(&roots, "440"), "a game with nothing filed has nothing stale");
     }
 
     #[test]

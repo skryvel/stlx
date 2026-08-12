@@ -478,6 +478,18 @@ fn last(parsed: stlx::cli::Parsed) -> ! {
             }
             std::process::exit(0);
         }
+        // Told apart, because the advice differs and one of the two answers
+        // would be a lie: a game whose snapshots are all from an older stlx
+        // HAS launched, and saying otherwise sends someone to check their
+        // launch options for a problem that is not there.
+        None if stlx::store::has_unreadable(&read_roots(), &key) => {
+            eprintln!(
+                "stlx: {key} has snapshots, but they were written by an older stlx.\n\
+                 They are not migrated — a stale observation is replaced by taking\n\
+                 another one. Start the game once and it will be filed again.\n"
+            );
+            std::process::exit(1);
+        }
         None => {
             eprintln!(
                 "stlx: nothing filed under {key} — it has never launched under stlx.\n\

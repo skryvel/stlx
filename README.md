@@ -99,6 +99,28 @@ stlx diff 813780              # what changed since last time
 `diff` is the "it worked yesterday" tool — it is a structural diff, so it says
 *Proton changed* rather than making you spot it in two walls of text.
 
+Non-Steam games work too — a Lutris or Heroic launch is filed under a stable key
+rather than an appid, since `0` is not an identity:
+
+```
+stlx games             # everything recorded, and the key to pass to last/diff
+```
+
+### In the window
+
+Every value has a menu, on left click or right: copy it, copy the whole line,
+open the file or its folder, promote it into your settings, or open the
+documentation for whatever it belongs to. The same commands are single
+keypresses on the focused row, and `?` lists them.
+
+Right-click a section heading to keep it above the report while you scroll the
+rest. `Tab` moves between values, and so does a gamepad — the wait-for-input
+case above happens exactly when a mouse is out of reach:
+
+```
+stlx controller        # what your gamepad actually sends, if it seems not to
+```
+
 ### Look inside the prefix
 
 ```
@@ -147,6 +169,11 @@ only ever be a snapshot of theirs.
 **It is an offer, not a catalog.** It will never be a browsable tree that implies
 completeness. You can also promote any variable you can see in the report straight
 into your settings, which beats typing names into an empty form.
+
+Where a fact has a variable that would change it, the row that reports the fact
+offers it. The overlay section says whether MangoHud's Vulkan layer is installed
+and, if it is, will set `MANGOHUD=1` for you — the offer appears only when it
+would actually work.
 
 ### Choosing a Proton
 
