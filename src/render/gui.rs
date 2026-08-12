@@ -277,6 +277,15 @@ impl eframe::App for Inspector {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label("The game is waiting.");
+                    // Said out loud, because closing a window that has a
+                    // Cancel button usually MEANS cancel, and here it does
+                    // not. The cardinal rule decides it (spec §9): only an
+                    // explicit instruction stops a launch, and a window shut
+                    // by a stray Alt+F4, a compositor restart or a habit is
+                    // not one. Losing a launch you asked Steam for is the
+                    // worse mistake of the two, and it is the one you cannot
+                    // undo from here — continuing, you just quit the game.
+                    ui.weak("Closing this window continues; Esc cancels.");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("  Continue  ").clicked() {
                             self.decision.set(Outcome::Continue);
