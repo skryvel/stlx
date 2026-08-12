@@ -153,7 +153,7 @@ pub fn show(
         // window that will not open is worse than one you must use a mouse on.
         pad: crate::engine::gamepad::Reader::open(&probe),
         pad_seen: None,
-        collapsed: std::cell::RefCell::new(ui_state.collapsed.clone()),
+        collapsed: Collapsed::new(ui_state.collapsed.clone(), ui_state.pinned.clone()),
         undo: Vec::new(),
         state: std::rc::Rc::clone(&final_state),
         filter: ui_state.filter.clone(),
@@ -465,7 +465,8 @@ impl Inspector {
             // Ctrl+- change it without going through our buttons, and a field
             // would remember the wrong number for exactly those readers.
             zoom,
-            collapsed: self.collapsed.borrow().clone(),
+            pinned: self.collapsed.pin(),
+            collapsed: self.collapsed.snapshot(),
         };
 
         // Everything up here is a control, never a value, and a control that
@@ -511,7 +512,26 @@ impl Inspector {
         if undo {
             self.undo();
         }
-        act
+
+        // The pinned section, if there is one: the same sections drawn with
+        // the pass flag flipped, so exactly one of them renders here and the
+        // scroll below skips it. Capped, because a pinned section that fills
+        // the window would leave nothing to read beside it — the failure the
+        // pin exists to avoid.
+        if self.collapsed.pin().is_some() {
+            ui.separator();
+            self.collapsed.pinning.set(true);
+            let cap = ui.ctx().viewport_rect().height() * 0.4;
+            let pinned = egui::ScrollArea::vertical()
+                .id_salt("pinned")
+                .max_height(cap)
+                .show(ui, |ui| self.body(ui))
+                .inner;
+            self.collapsed.pinning.set(false);
+            pinned.or(act)
+        } else {
+            act
+        }
     }
 
     /// Everything the filter applies to, and the only part that scrolls.
@@ -529,29 +549,74 @@ impl Inspector {
             egui::TextWrapMode::Truncate
         });
 
+        // Each section draws in exactly one of the two passes, so the guard is
+        // here at the call sites rather than inside the sections: several of
+        // them draw something OUTSIDE their collapsing header — the warning
+        // under a fact, the reset button under the change list — which a gate
+        // inside the header would have let through into both.
+        //
+        // The three headings carrying a live count ("Settings (0)") never
+        // reach `section_open`, so nothing can pin them and `drawing` answers
+        // "body pass only" for them without a special case.
         let mut act = None;
-        self.applied(ui);
-        self.windows_layer(ui);
-        self.settings(ui);
-        self.runtime(ui);
-        act = self.chain(ui).or(act);
-        act = self.prefix(ui).or(act);
-        act = self.storage(ui).or(act);
-        act = self.gpu(ui).or(act);
-        act = self.vulkan(ui).or(act);
-        act = self.kernel(ui).or(act);
-        act = self.facts(ui, "VR", &self.view().vr, crate::engine::vr::OVERRIDES).or(act);
-        act = self
-            .facts(ui, "Audio", &self.view().audio, crate::engine::audio::OVERRIDES)
-            .or(act);
-        act = self
-            .facts(ui, "Overlay", &self.view().overlay, crate::engine::overlay::OVERRIDES)
-            .or(act);
-        self.input_devices(ui);
-        act = self.logs(ui).or(act);
-        act = self.commands(ui).or(act);
-        act = self.environment(ui).or(act);
-        self.unresolved(ui);
+        if self.collapsed.drawing("Changed by stlx") {
+            self.applied(ui);
+        }
+        if self.collapsed.drawing("Windows layer") {
+            self.windows_layer(ui);
+        }
+        if self.collapsed.drawing("Settings") {
+            self.settings(ui);
+        }
+        if self.collapsed.drawing("Runtime") {
+            self.runtime(ui);
+        }
+        if self.collapsed.drawing("Chain") {
+            act = self.chain(ui).or(act);
+        }
+        if self.collapsed.drawing("Prefix") {
+            act = self.prefix(ui).or(act);
+        }
+        if self.collapsed.drawing("Storage") {
+            act = self.storage(ui).or(act);
+        }
+        if self.collapsed.drawing("GPU") {
+            act = self.gpu(ui).or(act);
+        }
+        if self.collapsed.drawing("Vulkan") {
+            act = self.vulkan(ui).or(act);
+        }
+        if self.collapsed.drawing("Kernel") {
+            act = self.kernel(ui).or(act);
+        }
+        if self.collapsed.drawing("VR") {
+            act = self.facts(ui, "VR", &self.view().vr, crate::engine::vr::OVERRIDES).or(act);
+        }
+        if self.collapsed.drawing("Audio") {
+            act = self
+                .facts(ui, "Audio", &self.view().audio, crate::engine::audio::OVERRIDES)
+                .or(act);
+        }
+        if self.collapsed.drawing("Overlay") {
+            act = self
+                .facts(ui, "Overlay", &self.view().overlay, crate::engine::overlay::OVERRIDES)
+                .or(act);
+        }
+        if self.collapsed.drawing("Input devices") {
+            self.input_devices(ui);
+        }
+        if self.collapsed.drawing("Logs") {
+            act = self.logs(ui).or(act);
+        }
+        if self.collapsed.drawing("Commands") {
+            act = self.commands(ui).or(act);
+        }
+        if self.collapsed.drawing("Environment") {
+            act = self.environment(ui).or(act);
+        }
+        if self.collapsed.drawing("Unresolved") {
+            self.unresolved(ui);
+        }
         act
     }
 
@@ -1822,6 +1887,7 @@ fn help_menu(ui: &mut egui::Ui) -> Option<Act> {
             }
         });
         ui.add_space(4.0);
+        ui.weak("Right click a value for its menu, or a section heading to keep it on screen.");
         ui.weak("Ctrl and + or - change the text size, as they do in a browser.");
         ui.weak("Esc closes the window without starting the game.");
     });
@@ -1926,7 +1992,67 @@ fn run_detached(command: &str) -> (bool, String) {
 /// freeze today's defaults into everyone's file the first time they opened the
 /// window, and a later improvement to what opens by default would never reach
 /// them.
-pub(crate) type Collapsed = std::cell::RefCell<std::collections::BTreeMap<String, bool>>;
+/// What the reader has decided about sections: which are shut, and which one
+/// is kept above the report.
+///
+/// One value passed to every section rather than two, because they answer the
+/// same question — where does this section go — and every call site already
+/// takes it.
+#[derive(Default)]
+pub struct Collapsed {
+    /// Only what was CHANGED, so a later improvement to what opens by default
+    /// still reaches anyone who has opened the window once.
+    remembered: std::cell::RefCell<std::collections::BTreeMap<String, bool>>,
+    /// The section pinned above the scroll.
+    pin: std::cell::RefCell<Option<String>>,
+    /// Which of the two passes is being drawn.
+    ///
+    /// The window draws its sections twice: once into the pinned panel, where
+    /// all but the pinned one skip themselves, and once into the scroll, where
+    /// only the pinned one does. Two passes over one list rather than a second
+    /// list of what is pinnable — a list that would drift the first time a
+    /// section was added.
+    pinning: std::cell::Cell<bool>,
+}
+
+impl Collapsed {
+    pub(crate) fn new(
+        remembered: std::collections::BTreeMap<String, bool>,
+        pin: Option<String>,
+    ) -> Self {
+        Collapsed {
+            remembered: std::cell::RefCell::new(remembered),
+            pin: std::cell::RefCell::new(pin),
+            pinning: std::cell::Cell::new(false),
+        }
+    }
+
+    /// Whether this section belongs to the pass being drawn.
+    ///
+    /// The pinned section draws in the pinned pass and nowhere else; every
+    /// other section draws in the body pass and nowhere else. A title that
+    /// nothing can pin — the three headings carrying a live count — is simply
+    /// never the pinned one, so it falls out as "body pass only" for free.
+    pub(crate) fn drawing(&self, title: &str) -> bool {
+        (self.pin.borrow().as_deref() == Some(title)) == self.pinning.get()
+    }
+
+    fn is_pinned(&self, title: &str) -> bool {
+        self.pin.borrow().as_deref() == Some(title)
+    }
+
+    fn set_pin(&self, title: Option<&str>) {
+        *self.pin.borrow_mut() = title.map(str::to_string);
+    }
+
+    fn pin(&self) -> Option<String> {
+        self.pin.borrow().clone()
+    }
+
+    fn snapshot(&self) -> std::collections::BTreeMap<String, bool> {
+        self.remembered.borrow().clone()
+    }
+}
 
 pub(crate) fn section(
     ui: &mut egui::Ui,
@@ -1955,15 +2081,29 @@ pub(crate) fn section_open(
     body: impl FnOnce(&mut egui::Ui),
 ) {
     // A remembered choice beats relevance; relevance decides the rest.
-    let default = remembered.borrow().get(title).copied().unwrap_or(open);
+    let default = remembered.remembered.borrow().get(title).copied().unwrap_or(open);
     let response = egui::CollapsingHeader::new(title).default_open(default).show(ui, body);
+
+    // Right click to pin, on the heading. A left click already toggles the
+    // section, and stealing that for pinning would make the common gesture
+    // the rare one.
+    let pinned = remembered.is_pinned(title);
+    egui::Popup::context_menu(&response.header_response)
+        .id(egui::Id::new(("pin", title)))
+        .show(|ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            let label = if pinned { "unpin" } else { "keep above the report" };
+            if ui.button(label).clicked() {
+                remembered.set_pin((!pinned).then_some(title));
+            }
+        });
 
     // `default_open` only applies the first time egui sees this header, so
     // afterwards its state IS the reader's. A state that differs from what we
     // asked for is therefore something they did, and worth keeping.
     let now = response.openness > 0.5;
     if now != default {
-        remembered.borrow_mut().insert(title.to_string(), now);
+        remembered.remembered.borrow_mut().insert(title.to_string(), now);
     }
 }
 
@@ -2223,6 +2363,57 @@ impl eframe::App for Gate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_section_draws_in_exactly_one_pass() {
+        // The whole safety property. Drawing in both would duplicate every
+        // widget id in it — the "First use of widget ID" failure this window
+        // has already hit three times — and drawing in neither would make a
+        // section vanish the moment something else was pinned.
+        let state = Collapsed::new(Default::default(), Some("Chain".to_string()));
+
+        for title in ["Chain", "Prefix", "Environment", "Settings"] {
+            let mut drawn = 0;
+            for pass in [false, true] {
+                state.pinning.set(pass);
+                drawn += u32::from(state.drawing(title));
+            }
+            assert_eq!(drawn, 1, "{title} drew {drawn} times, not once");
+        }
+    }
+
+    #[test]
+    fn the_pinned_section_is_the_one_the_pinned_pass_draws() {
+        let state = Collapsed::new(Default::default(), Some("Storage".to_string()));
+
+        state.pinning.set(true);
+        assert!(state.drawing("Storage"), "the pinned pass draws the pinned one");
+        assert!(!state.drawing("Chain"));
+
+        state.pinning.set(false);
+        assert!(!state.drawing("Storage"), "and the scroll below skips it");
+        assert!(state.drawing("Chain"));
+    }
+
+    #[test]
+    fn pinning_nothing_leaves_every_section_in_the_body() {
+        // The ordinary case, and the one a first run gets.
+        let state = Collapsed::new(Default::default(), None);
+        state.pinning.set(false);
+        assert!(state.drawing("Chain") && state.drawing("Environment"));
+        state.pinning.set(true);
+        assert!(!state.drawing("Chain"), "nothing is pinned, so the panel is empty");
+    }
+
+    #[test]
+    fn a_heading_that_carries_a_count_is_never_pinned() {
+        // `Settings (0)` reaches egui, not `section_open`, so nothing can pin
+        // it — and it must therefore fall out as body-only rather than
+        // disappearing when something else is pinned.
+        let state = Collapsed::new(Default::default(), Some("Settings (0)".to_string()));
+        state.pinning.set(false);
+        assert!(state.drawing("Settings"), "still drawn where it always was");
+    }
 
     fn row_text() -> Row {
         Row::text("label", "some text")

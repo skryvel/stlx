@@ -38,6 +38,13 @@ pub struct UiState {
     /// its own. egui already binds Ctrl+= / Ctrl+- / Ctrl+0 to this, so the
     /// buttons in the header drive the same value the keyboard does.
     pub zoom: f32,
+    /// The section kept above the report, if any.
+    ///
+    /// One, not a list, and vertical rather than a second column: the report
+    /// is wide — a third of the value rows in a real one are over 60
+    /// characters — so splitting the width makes rows wrap that do not today,
+    /// while height is what a window has spare.
+    pub pinned: Option<String>,
     /// Sections explicitly opened or shut, by title.
     ///
     /// Only what was CHANGED. Recording every section's state would freeze
@@ -62,6 +69,7 @@ impl Default for UiState {
             // and it sits on the same 0.1 grid the keyboard shortcuts step
             // along, so the first press of `-` is one step and not a jump.
             zoom: 1.2,
+            pinned: None,
             collapsed: Default::default(),
         }
     }
@@ -117,6 +125,7 @@ mod tests {
             wrap: false,
             size: Some((1234.0, 567.0)),
             zoom: 1.4,
+            pinned: Some("Chain".to_string()),
             collapsed: [("Chain".to_string(), false)].into_iter().collect(),
         };
         save(&p, &state);
