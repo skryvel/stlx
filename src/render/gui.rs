@@ -647,63 +647,70 @@ impl Inspector {
                 }
             }
         });
-        // Its own row, and a wrapping one.
+        // Its own row.
         //
         // These shared the title's row, taking whatever was left after the
         // name and the links. A right-to-left layout claims that remainder
         // whether or not it fits, so once the controls needed more than was
         // left they were drawn straight ON TOP of `PCGamingWiki` — and larger
         // text is precisely what makes them need more. A row of their own
-        // cannot collide with the title, and `main_wrap` folds them onto a
-        // second line rather than off the edge when even that is not enough.
-        let controls = egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true);
-        ui.with_layout(controls, |ui| {
-            // Selecting across the window and pressing Ctrl+C works —
-            // egui's labels are selectable — but it concatenates grid
-            // cells with no separator, so `pfx` and its path arrive as one
-            // word. This copies the SAME document the text report renders,
-            // which is the one already built to be pasted, and honours the
-            // anonymous toggle beside it.
-            if let Some(a) = help_menu(ui) {
-                act = Some(a);
-            }
-            // Says whether the window can see a controller at all, and
-            // what it last understood.
-            if !self.pad.is_empty() {
-                let text = match &self.pad_seen {
-                    Some(last) => format!("pad: {last}"),
-                    None => "pad: connected".to_string(),
-                };
-                ui.weak(text);
-            }
-            if ui
-                .button("copy report")
-                .on_hover_text("the whole report, formatted; obeys the anonymous toggle")
-                .clicked()
-            {
-                act = Some(Act::Copy(crate::render::text::render(self.view())));
-            }
-            ui.checkbox(&mut self.anonymous, "anonymous")
-                .on_hover_text("replace your home, username and library paths, for pasting");
-            ui.checkbox(&mut self.wrap, "wrap")
-                .on_hover_text("off: one line per value, cut at the edge — hover for the rest");
-            text_size(ui);
-            // Only in `inspect`: in `review` the snapshot already exists
-            // and this window is not the thing that would write it.
-            //
-            // Nothing has been written yet — the snapshot is saved after
-            // this window closes — so unchecking this means the file is
-            // never created, rather than created and then deleted.
-            if self.mode == Mode::Inspect {
-                let mut keep = self.save.get();
-                if ui
-                    .checkbox(&mut keep, "keep this snapshot")
-                    .on_hover_text("off: this launch leaves nothing on disk")
-                    .changed()
-                {
-                    self.save.set(keep);
+        // cannot collide with the title.
+        //
+        // **Inside a `horizontal_wrapped`, which is not decoration.** A
+        // right-to-left layout claims the parent's whole remaining rect, and
+        // the parent here is the panel — so on its own it took the entire
+        // window, centred these controls in the middle of it, and pushed the
+        // filter and every section out of the window. It only ever worked
+        // before because the title's row was constraining its height.
+        ui.horizontal_wrapped(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Selecting across the window and pressing Ctrl+C works —
+                // egui's labels are selectable — but it concatenates grid
+                // cells with no separator, so `pfx` and its path arrive as one
+                // word. This copies the SAME document the text report renders,
+                // which is the one already built to be pasted, and honours the
+                // anonymous toggle beside it.
+                if let Some(a) = help_menu(ui) {
+                    act = Some(a);
                 }
-            }
+                // Says whether the window can see a controller at all, and
+                // what it last understood.
+                if !self.pad.is_empty() {
+                    let text = match &self.pad_seen {
+                        Some(last) => format!("pad: {last}"),
+                        None => "pad: connected".to_string(),
+                    };
+                    ui.weak(text);
+                }
+                if ui
+                    .button("copy report")
+                    .on_hover_text("the whole report, formatted; obeys the anonymous toggle")
+                    .clicked()
+                {
+                    act = Some(Act::Copy(crate::render::text::render(self.view())));
+                }
+                ui.checkbox(&mut self.anonymous, "anonymous")
+                    .on_hover_text("replace your home, username and library paths, for pasting");
+                ui.checkbox(&mut self.wrap, "wrap")
+                    .on_hover_text("off: one line per value, cut at the edge — hover for the rest");
+                text_size(ui);
+                // Only in `inspect`: in `review` the snapshot already exists
+                // and this window is not the thing that would write it.
+                //
+                // Nothing has been written yet — the snapshot is saved after
+                // this window closes — so unchecking this means the file is
+                // never created, rather than created and then deleted.
+                if self.mode == Mode::Inspect {
+                    let mut keep = self.save.get();
+                    if ui
+                        .checkbox(&mut keep, "keep this snapshot")
+                        .on_hover_text("off: this launch leaves nothing on disk")
+                        .changed()
+                    {
+                        self.save.set(keep);
+                    }
+                }
+            });
         });
         if self.view().argv_lossy {
             ui.colored_label(
