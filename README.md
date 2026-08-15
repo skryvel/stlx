@@ -121,6 +121,8 @@ rest. `Tab` moves between values, and so does a gamepad — see
 
 ```
 stlx prefix 813780     # Windows version, .NET, DLL overrides, installed programs
+                       # which graphics DLLs are DXVK, VKD3D or wine's own
+                       # and what a delete would cost you: saves, AppData, Temp
 stlx tools             # every compatibility tool installed, and what each one is
 ```
 

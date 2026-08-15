@@ -397,6 +397,29 @@ pub fn render_prefix(d: &crate::engine::prefix_details::PrefixDetails) -> String
         let _ = writeln!(o, "  {v}");
     }
 
+    if !d.dlls.is_empty() {
+        section(&mut o, "GRAPHICS DLLS");
+        for dll in &d.dlls {
+            let provider = dll.provider.as_deref().unwrap_or("not recognised");
+            let over = dll
+                .override_setting
+                .as_deref()
+                .map(|s| format!("  [{s}]"))
+                .unwrap_or_default();
+            let _ = writeln!(
+                o,
+                "  {:<11} {:<13} {:>9}{}",
+                dll.name,
+                provider,
+                crate::render::size(dll.bytes),
+                over
+            );
+            if let Some(target) = &dll.links_to {
+                let _ = writeln!(o, "  {:<11}   -> {target}", "");
+            }
+        }
+    }
+
     section(&mut o, &format!("DLL OVERRIDES ({})", d.dll_overrides.len()));
     for (dll, setting) in &d.dll_overrides {
         let _ = writeln!(o, "  {dll:<44} {setting}");

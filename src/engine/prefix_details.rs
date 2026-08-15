@@ -27,7 +27,32 @@ pub struct PrefixDetails {
     pub installed: Vec<String>,
     /// What lives inside the prefix that nothing else would put back.
     pub user_data: Vec<UserData>,
+    /// The graphics DLLs, and what is actually in each file.
+    pub dlls: Vec<Dll>,
     pub errors: Vec<EngineError>,
+}
+
+/// One graphics DLL in the prefix, and what the file turns out to be.
+///
+/// **The question is "did my substitution take", and the file answers it.**
+/// A d3d11.dll of the right name proves nothing: Proton installs DXVK by
+/// putting its DLL where wine's would be, so the two are the same path and
+/// only the contents differ. Nothing in the prefix records which won.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Dll {
+    pub name: String,
+    /// Where the file is, in Linux terms — the thing you would `ls`.
+    pub path: String,
+    /// The link's target, when it is one. Proton links some prefixes into its
+    /// own tree, and then the answer is somewhere else entirely.
+    pub links_to: Option<String>,
+    /// What the bytes say it is: "DXVK", "VKD3D-Proton", "wine builtin", or
+    /// nothing when no marker is found.
+    pub provider: Option<String>,
+    pub bytes: u64,
+    /// The override in force, if any — `native`, `builtin,native`. Without one
+    /// a native DLL sitting in system32 may never be loaded at all.
+    pub override_setting: Option<String>,
 }
 
 /// One of the Windows user directories, and what is in it.
@@ -122,6 +147,107 @@ fn weigh(dir: &Path, depth: usize) -> (usize, u64) {
     (files, bytes)
 }
 
+/// The DLLs worth asking about: the translation layers people substitute.
+///
+/// Not every DLL in system32 — there are two thousand, and the question is
+/// never about `kernel32`. These are the ones a substitution goes wrong in.
+const GRAPHICS_DLLS: &[&str] = &[
+    "d3d8", "d3d9", "d3d10core", "d3d11", "d3d12", "d3d12core", "dxgi", "nvapi", "nvapi64",
+];
+
+/// Markers each project leaves in its own binary, in the order they decide.
+///
+/// **Names its own environment variables.** `DXVK_HUD` and `VKD3D_CONFIG` are
+/// strings those projects must carry because they read those variables, and
+/// wine's PE builder stamps "Wine builtin DLL" into everything it makes. A
+/// version number would be better still, but the strings are cut up by the
+/// section layout — `dxvk-pr` and `t a DXVK` is what a scan actually finds —
+/// and half a version is worse than an honest project name.
+///
+/// Order matters: vkd3d-proton's d3d12core carries DXVK's name too, so the
+/// more specific marker is asked first.
+/// Two tiers, in this order.
+///
+/// The strong markers are names a project must carry because it reads that
+/// variable. The weak ones are just the project's name in a string, which is
+/// enough only once "Wine builtin DLL" has been ruled out — every wine DLL
+/// carries that stamp, so anything without it is not wine's.
+///
+/// The tiers exist because the small forwarders carry nothing else: measured
+/// on a real prefix, `d3d12` is 112 KB of vkd3d-proton shim whose only clue is
+/// the word `vkd3d`. `d3d10core` has no marker at all and is reported as
+/// unrecognised rather than assumed — its size says forwarder, and a guess
+/// dressed as a finding is the thing this codebase keeps removing.
+const MARKERS: &[(&str, &str)] = &[
+    ("Wine builtin DLL", "wine builtin"),
+    ("DXVK_NVAPI", "DXVK-NVAPI"),
+    ("VKD3D_CONFIG", "VKD3D-Proton"),
+    ("DXVK_CONFIG_FILE", "DXVK"),
+    ("DXVK_HUD", "DXVK"),
+    ("vkd3d", "VKD3D-Proton"),
+    ("dxvk", "DXVK"),
+];
+
+/// What the graphics DLLs in this prefix actually are.
+fn dlls(pfx: &Path, overrides: &[(String, String)]) -> Vec<Dll> {
+    let system32 = pfx.join("drive_c/windows/system32");
+    let mut out = Vec::new();
+
+    for name in GRAPHICS_DLLS {
+        let path = system32.join(format!("{name}.dll"));
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let links_to = std::fs::read_link(&path)
+            .ok()
+            .map(|t| t.display().to_string());
+        let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(meta.len());
+
+        out.push(Dll {
+            name: (*name).to_string(),
+            path: path.display().to_string(),
+            links_to,
+            provider: provider(&path),
+            bytes,
+            override_setting: overrides
+                .iter()
+                .find(|(dll, _)| dll.eq_ignore_ascii_case(name))
+                .map(|(_, setting)| setting.clone()),
+        });
+    }
+    out
+}
+
+/// Which project built this DLL, by what it carries.
+///
+/// Read in chunks rather than whole: these are five to seven megabytes each
+/// and there are nine of them, and the answer is a substring search that has
+/// no reason to hold any of it in memory.
+fn provider(path: &Path) -> Option<String> {
+    use std::io::Read;
+
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut window = vec![0u8; 1 << 20];
+    let mut carry = Vec::new();
+
+    loop {
+        let read = file.read(&mut window).ok()?;
+        if read == 0 {
+            return None;
+        }
+        // The carry is the tail of the last chunk, so a marker split across a
+        // boundary is still found — the bug this shape exists to avoid.
+        carry.extend_from_slice(&window[..read]);
+        for (marker, name) in MARKERS {
+            if carry.windows(marker.len()).any(|w| w == marker.as_bytes()) {
+                return Some((*name).to_string());
+            }
+        }
+        let keep = carry.len().saturating_sub(32);
+        carry.drain(..keep);
+    }
+}
+
 pub fn inspect(pfx: &Path) -> PrefixDetails {
     let mut d = PrefixDetails { pfx_path: pfx.display().to_string(), ..Default::default() };
 
@@ -163,6 +289,11 @@ pub fn inspect(pfx: &Path) -> PrefixDetails {
     if let Some(s) = registry::section(&user, r"Software\\Wine\\DllOverrides") {
         d.dll_overrides = s.into_iter().collect();
     }
+
+    // After the overrides, because each DLL carries the one that governs it:
+    // a DXVK file in system32 that nothing overrides to `native` is a file
+    // wine will not load, which looks exactly like a substitution that failed.
+    d.dlls = dlls(pfx, &d.dll_overrides);
 
     // Installed programs, from the uninstall tree.
     let uninstall = r"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\";
@@ -282,5 +413,86 @@ mod user_data_tests {
         let found = user_data(&pfx);
         let names: Vec<&str> = found.iter().map(|d| d.what.as_str()).collect();
         assert_eq!(names, ["Temp", "AppData", "Documents"]);
+    }
+}
+
+#[cfg(test)]
+mod dll_tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("stlx-dll-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    /// A DLL-shaped file carrying a marker somewhere inside it.
+    fn fake(dir: &Path, name: &str, marker: &str, at: usize) {
+        let mut body = vec![b'\0'; at];
+        body.extend_from_slice(marker.as_bytes());
+        body.extend_from_slice(&[b'\0'; 64]);
+        std::fs::write(dir.join(format!("{name}.dll")), body).unwrap();
+    }
+
+    #[test]
+    fn each_project_is_named_by_what_its_own_binary_carries() {
+        let pfx = scratch("providers");
+        let sys = pfx.join("drive_c/windows/system32");
+        std::fs::create_dir_all(&sys).unwrap();
+        fake(&sys, "d3d11", "DXVK_HUD", 4096);
+        fake(&sys, "d3d12core", "VKD3D_CONFIG", 4096);
+        fake(&sys, "d3d9", "Wine builtin DLL", 512);
+        fake(&sys, "dxgi", "something else entirely", 512);
+
+        let found = dlls(&pfx, &[]);
+        let named = |n: &str| {
+            found.iter().find(|d| d.name == n).unwrap().provider.clone()
+        };
+        assert_eq!(named("d3d11").as_deref(), Some("DXVK"));
+        assert_eq!(named("d3d12core").as_deref(), Some("VKD3D-Proton"));
+        assert_eq!(named("d3d9").as_deref(), Some("wine builtin"));
+        assert_eq!(named("dxgi"), None, "an unknown DLL is not guessed at");
+    }
+
+    #[test]
+    fn wine_wins_over_a_weak_marker() {
+        // wine's own d3d11 mentions dxvk in passing — a warning string, a
+        // symbol name — and the weak tier would call it DXVK. Every wine DLL
+        // carries the builtin stamp, so that is asked first and settles it.
+        let pfx = scratch("weak");
+        let sys = pfx.join("drive_c/windows/system32");
+        std::fs::create_dir_all(&sys).unwrap();
+        let mut body = b"dxvk is not installed".to_vec();
+        body.extend_from_slice(b"Wine builtin DLL");
+        std::fs::write(sys.join("d3d11.dll"), body).unwrap();
+
+        assert_eq!(dlls(&pfx, &[])[0].provider.as_deref(), Some("wine builtin"));
+    }
+
+    #[test]
+    fn a_marker_across_a_read_boundary_is_still_found() {
+        // The file is read a megabyte at a time; a marker landing on the seam
+        // would vanish, and the DLL would report as unrecognised for a reason
+        // that has nothing to do with the DLL.
+        let pfx = scratch("boundary");
+        let sys = pfx.join("drive_c/windows/system32");
+        std::fs::create_dir_all(&sys).unwrap();
+        fake(&sys, "d3d11", "DXVK_HUD", (1 << 20) - 4);
+
+        assert_eq!(dlls(&pfx, &[])[0].provider.as_deref(), Some("DXVK"));
+    }
+
+    #[test]
+    fn the_override_that_governs_a_dll_travels_with_it() {
+        // A DXVK file that nothing overrides to `native` is a file wine will
+        // not load, which looks exactly like a substitution that failed.
+        let pfx = scratch("overrides");
+        let sys = pfx.join("drive_c/windows/system32");
+        std::fs::create_dir_all(&sys).unwrap();
+        fake(&sys, "d3d11", "DXVK_HUD", 16);
+
+        let overrides = vec![("d3d11".to_string(), "native".to_string())];
+        assert_eq!(dlls(&pfx, &overrides)[0].override_setting.as_deref(), Some("native"));
+        assert_eq!(dlls(&pfx, &[])[0].override_setting, None);
     }
 }
