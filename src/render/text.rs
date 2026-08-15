@@ -402,6 +402,28 @@ pub fn render_prefix(d: &crate::engine::prefix_details::PrefixDetails) -> String
         let _ = writeln!(o, "  {dll:<44} {setting}");
     }
 
+    if !d.user_data.is_empty() {
+        section(&mut o, "YOURS INSIDE THE PREFIX");
+        for u in &d.user_data {
+            let _ = writeln!(
+                o,
+                "  {:<14} {:>9}  {} files",
+                u.what,
+                crate::render::size(u.bytes),
+                u.files
+            );
+        }
+        // Proton rebuilds a missing prefix on the next launch; it does not
+        // rebuild this. Said here because "delete the prefix and relaunch" is
+        // the most repeated advice on every forum, and it is good advice
+        // exactly until it costs somebody their saves.
+        let _ = writeln!(
+            o,
+            "\n  Deleting the prefix loses these. Proton builds a new prefix on the next\n  \
+             launch, but nothing puts this back."
+        );
+    }
+
     section(&mut o, &format!("INSTALLED ({})", d.installed.len()));
     for p in &d.installed {
         let _ = writeln!(o, "  {p}");
