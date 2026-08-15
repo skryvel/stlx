@@ -499,6 +499,9 @@ impl Inspector {
             collapsed: self.collapsed.snapshot(),
         };
 
+        // Set once per frame, before anything reads it.
+        self.collapsed.filtering.set(!self.filter.is_empty());
+
         // Everything up here is a control, never a value, and a control that
         // wraps folds `keep this snapshot` into a column of letters — which is
         // what happened to `remove`. The wrap toggle governs the report below,
@@ -1504,6 +1507,11 @@ impl Inspector {
                     egui::CollapsingHeader::new(heading)
                         .id_salt(origin)
                         .default_open(open)
+                        // See `section_open`: a group collapsed before the
+                        // filter was typed would otherwise report a count and
+                        // hide the match — `inherited (1)` with the one
+                        // variable you searched for behind it.
+                        .open((!self.filter.is_empty()).then_some(true))
                         .show(ui, |ui| {
                             grid(ui, &format!("env-{origin}"), 2, |ui| {
                                 for (row, (truth, v)) in group.iter().enumerate() {
@@ -2050,6 +2058,13 @@ pub struct Collapsed {
     /// list of what is pinnable — a list that would drift the first time a
     /// section was added.
     pinning: std::cell::Cell<bool>,
+    /// Whether a filter is narrowing the report this frame.
+    ///
+    /// Lives here because it changes what "collapsed" means: while filtering,
+    /// what survived is what you asked for, and hiding it behind a heading you
+    /// shut ten minutes ago is not a preference being honoured, it is the
+    /// filter appearing not to work.
+    filtering: std::cell::Cell<bool>,
 }
 
 impl Collapsed {
@@ -2061,6 +2076,7 @@ impl Collapsed {
             remembered: std::cell::RefCell::new(remembered),
             pin: std::cell::RefCell::new(pin),
             pinning: std::cell::Cell::new(false),
+            filtering: std::cell::Cell::new(false),
         }
     }
 
@@ -2119,7 +2135,14 @@ pub(crate) fn section_open(
 ) {
     // A remembered choice beats relevance; relevance decides the rest.
     let default = remembered.remembered.borrow().get(title).copied().unwrap_or(open);
-    let response = egui::CollapsingHeader::new(title).default_open(default).show(ui, body);
+    // While filtering, forced rather than defaulted: `default_open` only
+    // applies the first time egui sees a header, so a section shut before the
+    // filter was typed stays shut and swallows its own matches.
+    let forced = remembered.filtering.get().then_some(true);
+    let response = egui::CollapsingHeader::new(title)
+        .default_open(default)
+        .open(forced)
+        .show(ui, body);
 
     // Right click to pin, on the heading. A left click already toggles the
     // section, and stealing that for pinning would make the common gesture
@@ -2138,8 +2161,10 @@ pub(crate) fn section_open(
     // `default_open` only applies the first time egui sees this header, so
     // afterwards its state IS the reader's. A state that differs from what we
     // asked for is therefore something they did, and worth keeping.
+    // Not while forced: the filter opened it, not the reader, and recording
+    // that would leave every section pinned open once the filter cleared.
     let now = response.openness > 0.5;
-    if now != default {
+    if forced.is_none() && now != default {
         remembered.remembered.borrow_mut().insert(title.to_string(), now);
     }
 }
@@ -2602,6 +2627,48 @@ mod window {
             image.save(&path).expect("to write the image");
             println!("wrote {}", path.display());
         }
+    }
+
+    /// The README's animation: one filter narrowing the whole report.
+    ///
+    /// Frames only — the generator writes numbered PNGs and `tools/demo.sh`
+    /// hands them to ffmpeg. Splitting it there keeps the encoder's dozen
+    /// flags out of a Rust test, and means the timing can be retuned without
+    /// re-rendering anything.
+    ///
+    /// Scripted by setting the filter directly rather than by simulating
+    /// keystrokes: what is being demonstrated is what the filter DOES, and
+    /// driving the text field would make the recording depend on focus,
+    /// key repeat and cursor position — three things that can break the video
+    /// without anything being wrong with the window.
+    #[test]
+    fn demo_frames() {
+        let Some(dir) = std::env::var_os("STLX_DEMO") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).expect("somewhere to put them");
+
+        // Typed one character at a time, then held, then cleared — the shape
+        // of actually using it.
+        let typed = "PROTON_";
+        let mut script: Vec<String> = vec![String::new(); 6];
+        for i in 1..=typed.len() {
+            script.push(typed[..i].to_string());
+        }
+        script.extend(std::iter::repeat_n(typed.to_string(), 6));
+        script.extend(std::iter::repeat_n(String::new(), 5));
+
+        let mut h = harness(crate::uistate::UiState::default());
+        for (frame, filter) in script.iter().enumerate() {
+            h.state_mut().filter.clone_from(filter);
+            h.run_steps(2);
+            let image = h.render().expect("a GPU to render with");
+            image
+                .save(dir.join(format!("{frame:03}.png")))
+                .expect("to write the frame");
+        }
+        println!("wrote {} frames to {}", script.len(), dir.display());
     }
 
     #[test]

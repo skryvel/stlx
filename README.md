@@ -83,6 +83,8 @@ attached controllers, log destinations, commands, and all ~170 environment
 variables grouped by **where they came from** — Steam's, your launch options, or
 stlx's own settings. There is one filter box over everything.
 
+![Typing in the filter box narrows the whole report](docs/img/filter.gif)
+
 Continue starts the game. Cancel (or `Esc`) does not.
 
 ### Or stay out of the way
@@ -265,7 +267,8 @@ Every image here is **generated, from a recorded launch**, and regenerating them
 is one command:
 
 ```sh
-STLX_SCREENSHOTS=docs/img cargo test --lib screenshots
+STLX_SCREENSHOTS=docs/img cargo test --lib screenshots   # the stills
+tools/demo.sh                                            # the animation
 ```
 
 The window is rendered headless — no compositor, no window manager — by
