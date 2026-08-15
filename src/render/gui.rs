@@ -1342,6 +1342,35 @@ impl Inspector {
         };
         let mut act = rows_section(ui, "Prefix", &self.filter, &rows, true, true, &self.board);
 
+        // Directly under the two rows it is about, before anything else this
+        // section grew: read after the DLL list it made no sense, because the
+        // "these two" it names were then eight rows up.
+        //
+        // Said plainly, because it is the difference between "this starts in
+        // two seconds" and "this rebuilds the prefix first" — and, when the
+        // Proton about to run is the older one, between keeping what is
+        // installed in the prefix and not.
+        if let Some(p) = &self.view().prefix
+            && p.exists
+            && let (Some(made), Some(wants)) = (&p.made_by, &p.wants)
+            && made != wants
+            && matches(&self.filter, &["Prefix", made, wants])
+        {
+            indented(ui, |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(
+                            "Proton compares these two and they differ, so it will work on the \
+                             prefix before the game starts — an upgrade, or a fresh prefix if \
+                             the Proton about to run is older than the one that built this. \
+                             Anything installed into it by hand goes with it.",
+                        )
+                        .color(ui.visuals().warn_fg_color),
+                    )
+                    .wrap(),
+                );
+            });
+        }
         // Offered where the prefix is, because that is what it is about, and
         // only when there is a prefix to read.
         if self.view().prefix.as_ref().is_some_and(|p| p.exists)
@@ -1391,31 +1420,6 @@ impl Inspector {
             });
         }
 
-        // Said plainly, because it is the difference between "this starts in
-        // two seconds" and "this rebuilds the prefix first" — and, when the
-        // Proton about to run is the older one, between keeping what is
-        // installed in the prefix and not.
-        if let Some(p) = &self.view().prefix
-            && p.exists
-            && let (Some(made), Some(wants)) = (&p.made_by, &p.wants)
-            && made != wants
-            && matches(&self.filter, &["Prefix", made, wants])
-        {
-            indented(ui, |ui| {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(
-                            "Proton compares these two and they differ, so it will work on the \
-                             prefix before the game starts — an upgrade, or a fresh prefix if \
-                             the Proton about to run is older than the one that built this. \
-                             Anything installed into it by hand goes with it.",
-                        )
-                        .color(ui.visuals().warn_fg_color),
-                    )
-                    .wrap(),
-                );
-            });
-        }
         act
     }
 
@@ -3154,6 +3158,14 @@ mod window {
                 },
                 None,
             );
+            // A prefix built by a different Proton, which is the case the
+            // warning exists for and the order it has to read in.
+            if let Some(p) = app.truth.prefix.as_mut() {
+                p.exists = true;
+                p.made_by = Some("11.0-100".to_string());
+                p.wants = Some("CachyOS-11.0-100".to_string());
+            }
+            app.anon = app.scrubber.snapshot(&app.truth);
             app.dlls = Some(vec![
                 crate::engine::prefix_details::Dll {
                     name: "d3d9".into(),
