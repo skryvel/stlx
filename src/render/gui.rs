@@ -68,6 +68,8 @@ enum Act {
     Promote(String, String),
     /// Drop a variable we put there, from the scope holding it.
     Unset(String, crate::render::edit::Scope),
+    /// Exchange a variable's value with the one set aside at that scope.
+    Swap(String, crate::render::edit::Scope),
     /// Hand a path or a URL to the desktop.
     Open(String),
     /// Run a reconstructed command. `Review` only — see `perform`.
@@ -1095,6 +1097,32 @@ impl Inspector {
                     },
                 ));
             }
+            Act::Swap(key, scope) => {
+                self.checkpoint();
+                if let Some(editing) = self.editing.as_mut() {
+                    let now = crate::render::edit::swap_env(
+                        &mut editing.config,
+                        &self.key,
+                        scope,
+                        &key,
+                    );
+                    self.notice = Some((
+                        true,
+                        match now {
+                            crate::render::edit::Swapped::Now(Some(v)) => {
+                                format!("{key} is now {v}")
+                            }
+                            crate::render::edit::Swapped::Now(None) => {
+                                format!("{key} set aside; it applies to nothing")
+                            }
+                            crate::render::edit::Swapped::Nothing => {
+                                format!("nothing set aside for {key}")
+                            }
+                        },
+                    ));
+                }
+                self.save();
+            }
             Act::Unset(key, scope) => {
                 self.checkpoint();
                 if let Some(editing) = self.editing.as_mut() {
@@ -1580,6 +1608,27 @@ impl Inspector {
         act
     }
 
+    /// What a variable's row can do about itself, given where it came from.
+    ///
+    /// The value set aside travels with it, so the command that swaps them can
+    /// name the one it would bring back rather than saying "the other value"
+    /// — the row menus and the buttons both read better for it.
+    fn settable(&self, editable: bool, origin: &str, key: &str) -> Settable {
+        let scope = match (editable, origin) {
+            (false, _) => return Settable::No,
+            (true, "config-game") => edit::Scope::Game,
+            (true, "config-default") => edit::Scope::Default,
+            (true, _) => return Settable::Theirs,
+        };
+        let other = self
+            .editing
+            .as_ref()
+            .and_then(|e| edit::get(&e.config, &self.key, scope))
+            .and_then(|s| s.alt.get(key))
+            .cloned();
+        Settable::Ours(scope, other)
+    }
+
     fn environment(&mut self, ui: &mut egui::Ui) -> Option<Act> {
         let needle_empty = self.filter.is_empty();
         let any = needle_empty
@@ -1620,12 +1669,7 @@ impl Inspector {
                         if v.redacted {
                             continue;
                         }
-                        let settable = match (editable, origin) {
-                            (false, _) => Settable::No,
-                            (true, "config-game") => Settable::Ours(edit::Scope::Game),
-                            (true, "config-default") => Settable::Ours(edit::Scope::Default),
-                            (true, _) => Settable::Theirs,
-                        };
+                        let settable = self.settable(editable, origin, &v.key);
                         self.board.record(
                             "env",
                             Row::var(&v.key, &v.value, &truth.value, settable),
@@ -1669,16 +1713,7 @@ impl Inspector {
                                         // empty form, without storing the
                                         // other 169. The origin says which
                                         // direction the row can go.
-                                        let settable = match (editable, origin) {
-                                            (false, _) => Settable::No,
-                                            (true, "config-game") => {
-                                                Settable::Ours(edit::Scope::Game)
-                                            }
-                                            (true, "config-default") => {
-                                                Settable::Ours(edit::Scope::Default)
-                                            }
-                                            (true, _) => Settable::Theirs,
-                                        };
+                                        let settable = self.settable(editable, origin, &v.key);
                                         // The DISPLAYED value, with the truthful
                                         // one behind it, so "keep in settings"
                                         // stores what the variable really is
@@ -1930,16 +1965,37 @@ const COMMANDS: &[Command] = &[
             _ => None,
         },
     },
+    // The same operation the settings editor offers, reachable from the row
+    // that shows the value — and therefore pinnable as a button, which is
+    // what makes A-against-B one press.
+    Command {
+        key: egui::Key::S,
+        label: |r| match &r.value {
+            Value::Var { settable: Settable::Ours(_, Some(other)), .. } => {
+                Some(format!("use {other} instead"))
+            }
+            Value::Var { settable: Settable::Ours(_, None), .. } => {
+                Some("set aside, keeping the value".to_string())
+            }
+            _ => None,
+        },
+        act: |r| match &r.value {
+            Value::Var { key, settable: Settable::Ours(scope, _), .. } => {
+                Some(Act::Swap(key.clone(), *scope))
+            }
+            _ => None,
+        },
+    },
     Command {
         key: egui::Key::R,
         label: |r| match &r.value {
-            Value::Var { settable: Settable::Ours(scope), .. } => {
+            Value::Var { settable: Settable::Ours(scope, _), .. } => {
                 Some(format!("remove from settings ({})", scope.label()))
             }
             _ => None,
         },
         act: |r| match &r.value {
-            Value::Var { key, settable: Settable::Ours(scope), .. } => {
+            Value::Var { key, settable: Settable::Ours(scope, _), .. } => {
                 Some(Act::Unset(key.clone(), *scope))
             }
             _ => None,
@@ -1969,6 +2025,9 @@ fn docs_of(row: &Row) -> Option<&'static str> {
 /// every row can be copied, so it can never be why this one was kept.
 const BUTTON_ORDER: &[egui::Key] = &[
     egui::Key::K,
+    // Before remove: swapping is the reversible one, and it is the reason a
+    // setting gets kept as a button at all — one press to try the other value.
+    egui::Key::S,
     egui::Key::R,
     egui::Key::O,
     egui::Key::F,
@@ -1977,7 +2036,7 @@ const BUTTON_ORDER: &[egui::Key] = &[
 ];
 
 /// What a row lets you do to settings, if anything.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Settable {
     /// Not editable, or not a variable.
     No,
@@ -1987,8 +2046,10 @@ enum Settable {
     /// it has just reported. The answer to "this run has no overlay — now
     /// what", asked on the row that said so rather than in the editor.
     Offer,
-    /// We set this, at the given scope; we can take it back out.
-    Ours(crate::render::edit::Scope),
+    /// We set this, at the given scope; we can take it back out, and swap it
+    /// with the value set aside — `None` when there is nothing on the other
+    /// side, which is what makes the same command mean "set aside".
+    Ours(crate::render::edit::Scope, Option<String>),
 }
 
 fn value_menu(
@@ -2177,6 +2238,7 @@ fn generic_label(cmd: &Command) -> String {
         egui::Key::D => "copy the folder path".to_string(),
         egui::Key::W => "open its documentation".to_string(),
         egui::Key::B => "keep this row as a button".to_string(),
+        egui::Key::S => "swap it with the value set aside".to_string(),
         egui::Key::K => "keep this variable in settings".to_string(),
         egui::Key::R => "remove this variable from settings".to_string(),
         _ => "—".to_string(),
@@ -3040,6 +3102,52 @@ mod window {
     }
 
     #[test]
+    fn a_setting_we_own_offers_its_other_value_as_a_button() {
+        // The case the whole toggle exists for: one press to try the other
+        // RUST_LOG, one to go back. The launch has to CONTAIN the variable for
+        // there to be a row — config alone is not enough, which is why the
+        // snapshot carries it here exactly as `apply` would have left it.
+        let mut snap = recorded();
+        snap.env.push(crate::snapshot::EnvVar {
+            key: "RUST_LOG".to_string(),
+            value: "warn".to_string(),
+            origin: "config-game".to_string(),
+            redacted: false,
+        });
+
+        let state = crate::uistate::UiState {
+            buttons: vec![crate::uistate::Button {
+                section: "env".into(),
+                label: "RUST_LOG".into(),
+            }],
+            ..Default::default()
+        };
+        let mut app = Inspector::new(
+            snap,
+            Mode::Inspect,
+            Some(mid_experiment()),
+            true,
+            crate::engine::input::LaunchInput::from_process(Vec::new(), true),
+            &state,
+        );
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1100.0, 900.0))
+            .build_eframe(move |_cc| {
+                std::mem::replace(&mut app, inspector(Default::default()))
+            });
+        h.run_steps(4);
+
+        let labels: Vec<String> = drawn(&h).into_iter().map(|(l, _)| l).collect();
+        assert!(
+            labels
+                .iter()
+                .any(|l| l.starts_with("RUST_LOG:") && l.contains("xrizer=all,trace")),
+            "the button should offer the value set aside, by name:\n{}",
+            labels.join("\n")
+        );
+    }
+
+    #[test]
     fn a_pinned_row_becomes_a_button_and_an_absent_one_does_not() {
         // `Overlay/mangohud` is pinned too and must NOT appear: this recording
         // has no MangoHud, and a button for something not in the launch would
@@ -3174,7 +3282,7 @@ mod tests {
             row_path("/nonexistent/thing"),
             row_var(Settable::No),
             row_var(Settable::Theirs),
-            row_var(Settable::Ours(edit::Scope::Game)),
+            row_var(Settable::Ours(edit::Scope::Game, None)),
         ];
         for row in &rows {
             for cmd in COMMANDS {
