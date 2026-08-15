@@ -31,14 +31,8 @@ Configuring a Steam game on Linux means answering questions no tool answers dire
 - Which Vulkan driver got picked?
 - Am I inside the Steam Linux Runtime? Flatpak Steam? Neither?
 
-The state of the art recommended on wikis and forums is
-`bash -c "echo LOOKHERE %command%"` followed by grepping the Steam console log.
-
-SteamTinkerLaunch can *set* most of the underlying variables but never *shows* the
-resulting state, and it is effectively stalled — last feature work late 2024, and a
-Yad 15 incompatibility that breaks every dialog on current distros has sat unmerged
-since 2025. **stlx is not a fork and not a replacement.** The gap it goes after is
-observability, which is a different gap.
+stlx answers all of them from the launch itself, in a window that opens before the
+game does.
 
 ---
 
@@ -62,8 +56,7 @@ That is a real launch, and every fact in the report comes out of it.
 
 **Any failure still starts the game.** A missing file, an unparseable config, a
 panic in the engine, no display to open a window on — all of it falls through to
-`exec`. A tool that sits in a launch path and can prevent a launch gets uninstalled
-the first time it misbehaves, and rightly.
+`exec`.
 
 The one exception is you clicking Cancel, which is an instruction rather than a
 failure.
@@ -144,7 +137,7 @@ explicitly, lists in a **Changed by stlx** section, and can undo.
 
 Settings live in `~/.config/stlx/config.toml` — stlx's own file. **Steam's
 configuration is never written.** With no config file at all, stlx is a pure
-inspector, which is the point: nothing needs initialising.
+inspector — there is nothing to initialise.
 
 ```toml
 version = 1
@@ -161,21 +154,19 @@ PROTON_LOG = "1"
 ```
 
 Everything here is also editable in the window, and every edit says whether it
-applies to **this game** or **every game** — which was the first question on the
-list above.
+applies to **this game** or **every game**.
 
 ### Environment variables, with an explanation
 
 The window offers a short list of variables worth knowing about, each with a plain
 sentence saying what it does and when to reach for it, and details behind a click.
 Checkboxes for toggles, dropdowns for closed vocabularies, multi-select for things
-like `DXVK_HUD`, presets for open ones like `RUST_LOG` and `WINEDEBUG`. Free text is
-always available, because those vocabularies belong to other people and our copy can
-only ever be a snapshot of theirs.
+like `DXVK_HUD`, presets for open ones like `RUST_LOG` and `WINEDEBUG`, and free
+text everywhere.
 
-**It is an offer, not a catalog.** It will never be a browsable tree that implies
-completeness. You can also promote any variable you can see in the report straight
-into your settings, which beats typing names into an empty form.
+It is a short list rather than a catalog. You can also promote any variable you can
+see in the report straight into your settings, which beats typing names into an
+empty form.
 
 Where a fact has a variable that would change it, the row that reports the fact
 offers it. The overlay section says whether MangoHud's Vulkan layer is installed
@@ -186,8 +177,7 @@ would actually work.
 
 Steam's *force a specific compatibility tool* dropdown holds one value. stlx gives
 that choice back per game, previews what Steam would otherwise pick, and sorts tools
-that want a different runtime than your launch has to the bottom, with the caveat
-spelled out rather than hidden.
+that want a different runtime than your launch has to the bottom, saying so on each.
 
 ### Waiting for something first
 
@@ -231,13 +221,11 @@ Not "write it and delete it" — it is never written.
 - **Snapshots**: `~/.local/state/stlx/snapshots/<appid>/`, newest 10 per game.
 - **Settings**: `~/.config/stlx/config.toml`.
 
-Snapshots are *derived and disposable*. They are never migrated across versions —
-an older one is ignored, not upgraded, because the correct response to a stale
-observation is to take another one.
+Snapshots are *derived and disposable*: an older one is ignored rather than
+migrated, and stlx says so and files a fresh one next launch.
 
-Config is the opposite: it is yours. If a future version cannot parse it, it is
-**moved aside** rather than migrated or dropped, loudly, and stlx carries on with
-defaults.
+Config is yours. If a future version cannot parse it, it is **moved aside** rather
+than migrated or dropped, loudly, and stlx carries on with defaults.
 
 ---
 
@@ -256,8 +244,8 @@ runtime (Wayland or X11, and GL), which any machine running Steam already has.
 
 There is also an engine-only build with no window, which links fully statically
 against musl and has no dynamic dependencies at all. `snap`, `last`, `diff` and
-the text report work; the window does not, and the feature flag makes that
-exclusion deliberate rather than a runtime surprise.
+the text report work; the window is not included, and the feature flag says so at
+build time rather than at launch.
 
 ---
 
@@ -272,29 +260,20 @@ tools/demo.sh                                            # the animation
 ```
 
 The window is rendered headless — no compositor, no window manager — by
-`egui_kittest`, from `tests/fixtures/slr-proton`. That matters twice over. The
-pictures cannot go stale while the interface changes, because they are made by
-the same code the tests run; and nobody's desktop appears in them, because the
-paths belong to a fixture that was scrubbed by hand rather than to whoever
-happened to take the screenshot. A screenshot of a running window always carries
-a real home directory, and no amount of care at capture time fixes that.
-
-The same harness asserts that the window is not blank, which is not a
-hypothetical: a layout mistake that left the report empty reached a tagged
-release, because the only way to see this window was to look at it.
+`egui_kittest`, from `tests/fixtures/slr-proton`. So the pictures keep up with the
+interface, and the paths in them belong to a recorded fixture rather than to
+anyone's desktop. The same harness checks the layout in the test suite.
 
 ## What this is not
 
 - **Not a fork of SteamTinkerLaunch.** Different goal, no shared code.
 - **Not a launcher.** It never decides *whether* to start a game, only reports and
   adjusts how.
-- **Not a manager of Steam's configuration.** Building a snapshot reads exactly two
-  of Steam's files, each scoped to one field, because a merged environment cannot
-  say who set a variable and an appid is not a game's name. `stlx tools` and `stlx
-  prefix` read more, on request, and report what they found. Nothing is ever
-  written back.
-- **Not a winetricks or a mod-tool replacement.** Those are maintained and useful;
-  wrapping them may make sense one day, absorbing them does not.
+- **Not a manager of Steam's configuration.** Building a snapshot reads two of
+  Steam's files, each scoped to one field; `stlx tools` and `stlx prefix` read more
+  on request. Nothing is ever written back.
+- **Not a winetricks or a mod-tool replacement.** Wrapping them may make sense one
+  day; absorbing them does not.
 
 ## Status
 
