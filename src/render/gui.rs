@@ -1225,6 +1225,23 @@ impl Inspector {
         if kept.is_empty() {
             return None;
         }
+        // Built before the header: see `storage`. Args belong WITH the
+        // command, not below its version — `proton waitforexitandrun` is one
+        // thought, and splitting it across three rows made the reader
+        // reassemble it.
+        let rows: Vec<Row> = kept
+            .iter()
+            .map(|(truth, link)| {
+                let mut line = link.path.clone();
+                if !link.args.is_empty() {
+                    line.push(' ');
+                    line.push_str(&link.args.join(" "));
+                }
+                Row::path(&link.role, &line, &truth.path)
+            })
+            .collect();
+        self.board.record_all("chain", &rows);
+
         let mut act = None;
         section(ui, "Chain", &self.board, |ui| {
             // A Grid, not horizontal+indent: a horizontal layout leaves the
@@ -1233,18 +1250,9 @@ impl Inspector {
             // value. A grid is the only one of the three that gives aligned
             // columns AND wrapping.
             grid(ui, "chain", 2, |ui| {
-                for (row, (truth, link)) in kept.iter().enumerate() {
+                for (row, ((_, link), r)) in kept.iter().zip(rows.iter()).enumerate() {
                     ui.label(egui::RichText::new(&link.role).strong());
-                    // Args belong WITH the command, not below its version:
-                    // `proton waitforexitandrun` is one thought, and splitting
-                    // it across three rows made the reader reassemble it.
-                    let mut line = link.path.clone();
-                    if !link.args.is_empty() {
-                        line.push(' ');
-                        line.push_str(&link.args.join(" "));
-                    }
-                    let r = Row::path(&link.role, &line, &truth.path);
-                    if let Some(a) = value_menu(ui, "chain", row, &r, &self.board) {
+                    if let Some(a) = value_menu(ui, "chain", row, r, &self.board) {
                         act = Some(a);
                     }
                     ui.end_row();
@@ -1343,15 +1351,25 @@ impl Inspector {
         if kept.is_empty() {
             return None;
         }
+        // Built before the header, not inside it. A collapsed section never
+        // runs its body, and a row that was never built cannot be a button —
+        // so a button would have stopped working the moment its section was
+        // shut, which is exactly when you most want one.
+        //
+        // The mount arrives as its own field, so nothing has to be split back
+        // out of the formatted line.
+        let rows: Vec<Row> = kept
+            .iter()
+            .map(|(shown, mount)| Row::path(&shown.what, shown.where_(), mount))
+            .collect();
+        self.board.record_all("storage", &rows);
+
         let mut act = None;
         section(ui, "Storage", &self.board, |ui| {
             grid(ui, "storage", 2, |ui| {
-                for (row, (shown, mount)) in kept.iter().enumerate() {
+                for (row, ((shown, _), r)) in kept.iter().zip(rows.iter()).enumerate() {
                     label_cell(ui, &shown.what);
-                    // The mount arrives as its own field, so nothing has to be
-                    // split back out of the formatted line.
-                    let r = Row::path(&shown.what, shown.where_(), mount);
-                    if let Some(a) = value_menu(ui, "storage", row, &r, &self.board) {
+                    if let Some(a) = value_menu(ui, "storage", row, r, &self.board) {
                         act = Some(a);
                     }
                     ui.end_row();
@@ -1541,9 +1559,27 @@ impl Inspector {
         if kept.is_empty() {
             return None;
         }
+        // Built before the header: see `storage`. The proton log is the row
+        // most worth keeping as a button, and Logs is a section people shut.
+        //
+        // A log target that is not an absolute path is a description of where
+        // the output goes — `(stderr)`, `(next to the executable)` — not a
+        // place. The engine already writes one or the other; this reads which.
+        let rows: Vec<Row> = kept
+            .iter()
+            .map(|(truth, log)| {
+                if truth.path.starts_with('/') {
+                    Row::path(&log.what, &log.path, &truth.path)
+                } else {
+                    Row::note(&log.what, &log.path)
+                }
+            })
+            .collect();
+        self.board.record_all("logs", &rows);
+
         let mut act = None;
         section(ui, "Logs", &self.board, |ui| {
-            for (row, (truth, log)) in kept.iter().enumerate() {
+            for (row, ((_, log), r)) in kept.iter().zip(rows.iter()).enumerate() {
                 ui.horizontal(|ui| {
                     let (text, colour) = if log.enabled {
                         ("on", ui.visuals().text_color())
@@ -1555,16 +1591,7 @@ impl Inspector {
                         egui::Label::new(egui::RichText::new(text).color(colour)),
                     );
                     ui.add_sized([70.0, 18.0], egui::Label::new(&log.what));
-                    // A log target that is not an absolute path is a
-                    // description of where the output goes — `(stderr)`,
-                    // `(next to the executable)` — not a place. The engine
-                    // already writes one or the other; this reads which.
-                    let r = if truth.path.starts_with('/') {
-                        Row::path(&log.what, &log.path, &truth.path)
-                    } else {
-                        Row::note(&log.what, &log.path)
-                    };
-                    if let Some(a) = value_menu(ui, "logs", row, &r, &self.board) {
+                    if let Some(a) = value_menu(ui, "logs", row, r, &self.board) {
                         act = Some(a);
                     }
                 });
@@ -2425,6 +2452,14 @@ impl Board {
         self.seen.borrow_mut().push(row);
     }
 
+    /// Remember several at once, for a section that builds its rows before
+    /// deciding whether to draw them.
+    fn record_all<'a>(&self, section: &str, rows: impl IntoIterator<Item = &'a Row>) {
+        for row in rows {
+            self.record(section, row.clone());
+        }
+    }
+
     /// The rows the last frame drew, for the buttons to be made of.
     fn take_seen(&self) -> Vec<Row> {
         std::mem::take(&mut *self.seen.borrow_mut())
@@ -3126,6 +3161,35 @@ mod window {
                 .expect("to write the frame");
         }
         println!("wrote {} frames to {}", script.len(), dir.display());
+    }
+
+    #[test]
+    fn a_button_survives_its_section_being_shut() {
+        // The reason the sections build their rows before their headers. A
+        // collapsed section never runs its body, so a row built inside one
+        // does not exist — and a button would have stopped working at exactly
+        // the moment it earned its place: when you had tidied the report away.
+        let state = crate::uistate::UiState {
+            buttons: vec![crate::uistate::Button {
+                section: "logs".into(),
+                label: "proton".into(),
+            }],
+            collapsed: [
+                ("Logs".to_string(), false),
+                ("Chain".to_string(), false),
+                ("Storage".to_string(), false),
+            ]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        let labels: Vec<String> = drawn(&harness(state)).into_iter().map(|(l, _)| l).collect();
+
+        assert!(
+            labels.iter().any(|l| l.starts_with("proton:")),
+            "the button vanished with its section:\n{}",
+            labels.join("\n")
+        );
     }
 
     #[test]
