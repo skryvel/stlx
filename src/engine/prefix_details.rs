@@ -188,6 +188,21 @@ const MARKERS: &[(&str, &str)] = &[
     ("dxvk", "DXVK"),
 ];
 
+/// The graphics DLLs and the overrides governing them, for a caller that
+/// wants only this.
+///
+/// Split out for the window, which asks on a click rather than on open: the
+/// registry is megabytes and each DLL is several more, and a launch-time
+/// report that reads them would make every launch pay for a question most
+/// launches are not asking.
+pub fn graphics(pfx: &Path) -> Vec<Dll> {
+    let overrides: Vec<(String, String)> =
+        registry::section(&pfx.join("user.reg"), r"Software\\Wine\\DllOverrides")
+            .map(|s| s.into_iter().collect())
+            .unwrap_or_default();
+    dlls(pfx, &overrides)
+}
+
 /// What the graphics DLLs in this prefix actually are.
 fn dlls(pfx: &Path, overrides: &[(String, String)]) -> Vec<Dll> {
     let system32 = pfx.join("drive_c/windows/system32");

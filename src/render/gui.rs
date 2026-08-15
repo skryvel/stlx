@@ -70,6 +70,8 @@ enum Act {
     Unset(String, crate::render::edit::Scope),
     /// Exchange a variable's value with the one set aside at that scope.
     Swap(String, crate::render::edit::Scope),
+    /// Go and look at the graphics DLLs in the prefix.
+    ReadDlls,
     /// Hand a path or a URL to the desktop.
     Open(String),
     /// Run a reconstructed command. `Review` only — see `perform`.
@@ -192,6 +194,14 @@ struct Inspector {
     pad: crate::engine::gamepad::Reader,
     /// Sections the reader has explicitly opened or shut.
     board: Board,
+    /// The graphics DLLs, once somebody has asked for them.
+    ///
+    /// **Read on a click, not on open.** The registry is megabytes and each
+    /// DLL is several more; doing that while a game waits would make every
+    /// launch pay for a question most launches are not asking. `None` is "not
+    /// asked yet", which is a different thing from an empty answer — a prefix
+    /// with no graphics DLLs in it is a real and interesting result.
+    dlls: Option<Vec<crate::engine::prefix_details::Dll>>,
     /// The last thing the controller asked for, shown in the header.
     ///
     /// Because "nothing happens" has two very different causes — the window
@@ -261,6 +271,7 @@ impl Inspector {
             // window that will not open is worse than one needing a mouse.
             pad: crate::engine::gamepad::Reader::open(&probe),
             pad_seen: None,
+            dlls: None,
             board: Board::new(
                 ui_state.collapsed.clone(),
                 ui_state.pinned.clone(),
@@ -1105,6 +1116,27 @@ impl Inspector {
                     },
                 ));
             }
+            Act::ReadDlls => {
+                // The truthful path, never the view's: an anonymised report
+                // reads `<root1>/…`, which is not a directory anywhere.
+                let found = self
+                    .truth
+                    .prefix
+                    .as_ref()
+                    .filter(|p| p.exists)
+                    .map(|p| {
+                        crate::engine::prefix_details::graphics(std::path::Path::new(&p.pfx_path))
+                    })
+                    .unwrap_or_default();
+                self.notice = Some((
+                    true,
+                    match found.len() {
+                        0 => "no graphics DLLs in this prefix".to_string(),
+                        n => format!("read {n} graphics DLLs"),
+                    },
+                ));
+                self.dlls = Some(found);
+            }
             Act::Swap(key, scope) => {
                 self.checkpoint();
                 if let Some(editing) = self.editing.as_mut() {
@@ -1308,7 +1340,56 @@ impl Inspector {
             ],
             _ => vec![Row::text("prefix", "none")],
         };
-        let act = rows_section(ui, "Prefix", &self.filter, &rows, true, true, &self.board);
+        let mut act = rows_section(ui, "Prefix", &self.filter, &rows, true, true, &self.board);
+
+        // Offered where the prefix is, because that is what it is about, and
+        // only when there is a prefix to read.
+        if self.view().prefix.as_ref().is_some_and(|p| p.exists)
+            && matches(&self.filter, &["Prefix", "dll", "dxvk", "vkd3d", "graphics"])
+        {
+            indented(ui, |ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                match &self.dlls {
+                    None => {
+                        if ui
+                            .button("read the graphics DLLs")
+                            .on_hover_text(
+                                "which of d3d9, d3d11, dxgi and the rest are DXVK, VKD3D or \
+                                 wine's own — a few megabytes to read, so only when asked",
+                            )
+                            .clicked()
+                        {
+                            act = Some(Act::ReadDlls);
+                        }
+                    }
+                    Some(dlls) if dlls.is_empty() => {
+                        ui.weak("no graphics DLLs in this prefix");
+                    }
+                    Some(dlls) => {
+                        grid(ui, "prefix-dlls", 3, |ui| {
+                            for dll in dlls {
+                                label_cell(ui, &dll.name);
+                                match &dll.provider {
+                                    // The whole question: whose file is this.
+                                    Some(p) => ui.monospace(p),
+                                    None => ui.weak("not recognised"),
+                                };
+                                let over = dll
+                                    .override_setting
+                                    .as_deref()
+                                    .map(|s| format!("override: {s}"))
+                                    .unwrap_or_default();
+                                ui.weak(format!(
+                                    "{}   {over}",
+                                    crate::render::size(dll.bytes)
+                                ));
+                                ui.end_row();
+                            }
+                        });
+                    }
+                }
+            });
+        }
 
         // Said plainly, because it is the difference between "this starts in
         // two seconds" and "this rebuilds the prefix first" — and, when the
@@ -3065,6 +3146,53 @@ mod window {
         ];
 
         {
+            // The lazy read, after the click that pays for it.
+            let mut app = inspector_editing(
+                crate::uistate::UiState {
+                    filter: "Prefix".to_string(),
+                    ..Default::default()
+                },
+                None,
+            );
+            app.dlls = Some(vec![
+                crate::engine::prefix_details::Dll {
+                    name: "d3d9".into(),
+                    path: String::new(),
+                    links_to: None,
+                    provider: Some("DXVK".into()),
+                    bytes: 6_900_000,
+                    override_setting: Some("native".into()),
+                },
+                crate::engine::prefix_details::Dll {
+                    name: "d3d12core".into(),
+                    path: String::new(),
+                    links_to: None,
+                    provider: Some("VKD3D-Proton".into()),
+                    bytes: 5_800_000,
+                    override_setting: Some("native".into()),
+                },
+                crate::engine::prefix_details::Dll {
+                    name: "d3d10core".into(),
+                    path: String::new(),
+                    links_to: None,
+                    provider: None,
+                    bytes: 135_168,
+                    override_setting: None,
+                },
+            ]);
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(1100.0, 420.0))
+                .build_eframe(move |cc| {
+                    cc.egui_ctx.set_zoom_factor(1.2);
+                    std::mem::replace(&mut app, inspector(Default::default()))
+                });
+            h.run_steps(4);
+            let path = dir.join("dlls.png");
+            h.render().expect("a GPU").save(&path).expect("to write");
+            println!("wrote {}", path.display());
+        }
+
+        {
             // The buttons, made of rows from this very fixture.
             let mut app = inspector_editing(
                 crate::uistate::UiState {
@@ -3170,6 +3298,57 @@ mod window {
                 .expect("to write the frame");
         }
         println!("wrote {} frames to {}", script.len(), dir.display());
+    }
+
+    #[test]
+    fn the_dlls_are_read_on_a_click_and_not_before() {
+        use egui_kittest::kittest::Queryable;
+
+        // A prefix with one recognisable DLL in it, so the click has something
+        // truthful to find.
+        let pfx = std::env::temp_dir().join(format!("stlx-lazy-{}", std::process::id()));
+        let sys = pfx.join("drive_c/windows/system32");
+        let _ = std::fs::remove_dir_all(&pfx);
+        std::fs::create_dir_all(&sys).unwrap();
+        std::fs::write(sys.join("d3d11.dll"), b"....DXVK_HUD....").unwrap();
+
+        let mut snap = recorded();
+        snap.prefix = Some(crate::snapshot::Prefix {
+            compat_data_path: pfx.display().to_string(),
+            pfx_path: pfx.display().to_string(),
+            exists: true,
+            made_by: None,
+            wants: None,
+        });
+
+        let mut app = Inspector::new(
+            snap,
+            Mode::Inspect,
+            None,
+            true,
+            crate::engine::input::LaunchInput::from_process(Vec::new(), true),
+            &crate::uistate::UiState::default(),
+        );
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1100.0, 900.0))
+            .build_eframe(move |_cc| {
+                std::mem::replace(&mut app, inspector(Default::default()))
+            });
+        harness.run_steps(4);
+
+        // Asserted on the app rather than on the drawn labels: the
+        // accessibility tree carries interactive nodes, and the answer here is
+        // plain text. Learned the hard way — the first version of this test
+        // could not see the result it was checking for.
+        assert!(harness.state().dlls.is_none(), "nothing read before the click");
+
+        harness.get_by_label("read the graphics DLLs").click();
+        harness.run_steps(4);
+
+        let found = harness.state().dlls.as_ref().expect("the click reads them");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "d3d11");
+        assert_eq!(found[0].provider.as_deref(), Some("DXVK"));
     }
 
     #[test]
