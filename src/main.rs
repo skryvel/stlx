@@ -30,6 +30,7 @@ fn main() {
         "prefix" => prefix(parsed),
         "tools" => tools(),
         "games" => games(),
+        "bundle" => bundle(parsed),
         "controller" => controller(parsed),
         // Asked for, so it goes to stdout and exits cleanly — a usage message
         // on stderr with a failure code is for a mistake, not a question.
@@ -694,6 +695,92 @@ fn return_kind(kind: u16) -> &'static str {
 }
 
 /// What has been recorded, and under what key.
+/// Everything someone needs to look at a crash, scrubbed, in one directory.
+///
+/// **The point is that it is one gesture, repeatable.** The logs a Proton
+/// problem needs are scattered — Proton's beside the home directory, DXVK's
+/// next to the executable, others wherever a tool decided — and the person
+/// helping you asks for a different one each round. Collecting them by hand is
+/// tedious once and infuriating on the third update to the same issue.
+///
+/// Scrubbed on the way out, and said out loud to be best effort: a snapshot's
+/// rules are built from what stlx knows about this launch, and a game's log is
+/// somebody else's file that can name things nothing here has ever seen.
+fn bundle(parsed: stlx::cli::Parsed) -> ! {
+    let Some(key) = parsed.command.first().map(|a| a.to_string_lossy().into_owned()) else {
+        eprintln!("stlx: bundle needs a game key (an appid, or what `stlx games` lists)");
+        usage();
+        std::process::exit(2);
+    };
+    let roots = read_roots();
+    let Some(snap) = stlx::store::load_latest(&roots, &key) else {
+        if stlx::store::has_unreadable(&roots, &key) {
+            eprintln!("stlx: {key} has snapshots, but they were written by an older stlx.");
+        } else {
+            eprintln!("stlx: nothing filed under {key} — start the game once under stlx first.");
+        }
+        std::process::exit(1);
+    };
+
+    let scrubber = stlx::anon::Scrubber::from_snapshot(&snap);
+    let clean = scrubber.snapshot(&snap);
+    let dir = roots[0]
+        .join("stlx")
+        .join("bundles")
+        .join(format!("{key}-{}", snap.recorded_at_unix));
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        eprintln!("stlx: could not make {}: {e}", dir.display());
+        std::process::exit(1);
+    }
+
+    let mut wrote: Vec<String> = Vec::new();
+    let write = |name: &str, body: String, wrote: &mut Vec<String>| {
+        if std::fs::write(dir.join(name), body).is_ok() {
+            wrote.push(name.to_string());
+        }
+    };
+    write("report.txt", stlx::render::text::render(&clean), &mut wrote);
+    write(
+        "snapshot.json",
+        serde_json::to_string_pretty(&clean).unwrap_or_default(),
+        &mut wrote,
+    );
+
+    // The logs THIS launch names, rather than a hunt through the filesystem.
+    // A target that is not an absolute path is a description of where output
+    // went — `(stderr)` — and there is no file to copy.
+    for log in &snap.logs {
+        if !log.path.starts_with('/') {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&log.path) else {
+            continue;
+        };
+        let name = format!("{}.log", log.what);
+        write(&name, scrubber.text(&text), &mut wrote);
+    }
+
+    let _ = std::fs::write(
+        dir.join("README.txt"),
+        format!(
+            "stlx bundle for {key}\n\n\
+             Every file here has been scrubbed: home directory, username, library paths and \n\
+             anything shaped like a network address are replaced. That is best effort, not a \n\
+             guarantee — a game's log can name things stlx has never seen. Read it before \n\
+             posting it.\n\n\
+             Contents:\n{}\n",
+            wrote.iter().map(|n| format!("  {n}")).collect::<Vec<_>>().join("\n")
+        ),
+    );
+
+    println!("{}", dir.display());
+    for name in &wrote {
+        println!("  {name}");
+    }
+    println!("\nScrubbed, best effort. Read it before posting it.");
+    std::process::exit(0);
+}
+
 fn games() -> ! {
     let roots = read_roots();
     let now = std::time::SystemTime::now()
@@ -798,6 +885,7 @@ fn usage_to(out: &mut impl std::io::Write) {
          stlx prefix <appid>                             what is inside the wine prefix\n  \
          stlx tools                                      which compatibility tools are installed\n  \
          stlx games                                      what has been recorded, and its key\n  \
+         stlx bundle <key>                               its logs and report, scrubbed, in one folder\n  \
          stlx controller [SECONDS]                       what your controller actually sends\n\n  \
          --wait-vr [SECONDS]            hold until a VR runtime is ready (default 120)\n  \
          --wait-input [SECONDS|NAME]    hold until a controller is attached"

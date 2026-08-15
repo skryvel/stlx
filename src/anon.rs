@@ -112,7 +112,7 @@ impl Scrubber {
         for (from, to) in &self.words {
             out = replace_word(&out, from, to);
         }
-        out
+        addresses(&out)
     }
 
     /// The same snapshot with every human-readable string scrubbed.
@@ -206,6 +206,98 @@ fn replace_word(haystack: &str, from: &str, to: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// Replace anything shaped like a network address.
+///
+/// **Shape, not a list.** A snapshot's rules are built from things we know —
+/// this home, this username, these library roots — which is right for a report
+/// we produced. A game's log is somebody else's file and can name a machine on
+/// your network, a licence server or a lobby; nothing in the launch tells us
+/// what those are, so the only handle is what an address looks like.
+///
+/// IPv4 only, and deliberately. A dotted quad is unambiguous; the shapes that
+/// would catch IPv6 also catch timestamps, GPU register dumps and version
+/// strings, and a scrubber that eats half a log is one nobody uses.
+fn addresses(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() && (i == 0 || !is_address_char(bytes[i - 1])) {
+            let start = i;
+            let mut fields = 0;
+            let mut j = i;
+            while fields < 4 {
+                let digits = j;
+                while j < bytes.len() && bytes[j].is_ascii_digit() && j - digits < 3 {
+                    j += 1;
+                }
+                if j == digits {
+                    break;
+                }
+                fields += 1;
+                if fields < 4 {
+                    if j < bytes.len() && bytes[j] == b'.' {
+                        j += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            // Four fields AND nothing address-shaped continuing: `1.2.3.4.5`
+            // is a version, and `192.168.1.10` is not.
+            if fields == 4 && (j >= bytes.len() || !is_address_char(bytes[j])) {
+                out.push_str("<address>");
+                i = j;
+                continue;
+            }
+            out.push_str(&s[start..j.min(start + 1)]);
+            i = start + 1;
+            continue;
+        }
+        let ch = s[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn is_address_char(b: u8) -> bool {
+    b.is_ascii_digit() || b == b'.'
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::*;
+
+    #[test]
+    fn addresses_go_and_version_numbers_stay() {
+        // The whole risk in scrubbing by shape: a log is full of numbers that
+        // look like addresses and are not, and a scrubber that eats them is
+        // one nobody uses.
+        assert_eq!(addresses("connect 192.168.1.10:7777"), "connect <address>:7777");
+        assert_eq!(addresses("from 10.0.0.1 ok"), "from <address> ok");
+
+        assert_eq!(addresses("dxvk 2.4.1"), "dxvk 2.4.1");
+        assert_eq!(addresses("version 1.2.3.4.5"), "version 1.2.3.4.5");
+        assert_eq!(addresses("proton 11.0-100"), "proton 11.0-100");
+        assert_eq!(addresses("at 0.016 ms"), "at 0.016 ms");
+    }
+
+    #[test]
+    fn the_text_scrubber_runs_it() {
+        let mut snap = crate::snapshot::Snapshot::empty(1);
+        snap.env.push(crate::snapshot::EnvVar {
+            key: "HOME".to_string(),
+            value: "/home/tester".to_string(),
+            origin: "steam".to_string(),
+            redacted: false,
+        });
+        let s = Scrubber::from_snapshot(&snap);
+        assert!(s.text("host 203.0.113.7 said no").contains("<address>"));
+    }
 }
 
 #[cfg(test)]

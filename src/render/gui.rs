@@ -499,7 +499,12 @@ impl Inspector {
 
         let mut act = None;
         let mut drew = false;
-        ui.horizontal_wrapped(|ui| {
+        // Collapsible, like every other block that takes room at the top. A
+        // strip that grows with use and cannot be folded away is a strip that
+        // eventually costs more than it saves — and this one is above the
+        // report, so it spends the space the report wants.
+        section_open(ui, "Buttons", true, &self.board, |ui| {
+            ui.horizontal_wrapped(|ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             for want in self.board.buttons() {
                 let Some(row) = seen
@@ -531,6 +536,7 @@ impl Inspector {
                         }
                     });
             }
+            });
         });
         if drew {
             ui.add_space(2.0);
