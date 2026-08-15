@@ -1241,8 +1241,20 @@ impl Inspector {
         let rows = match (&self.truth.prefix, &self.view().prefix) {
             (Some(t), Some(p)) if p.exists => {
                 let mut r = vec![Row::path("pfx", &p.pfx_path, &t.pfx_path)];
-                if let Some(v) = &p.wine_version {
-                    r.push(Row::text("wine version", v.clone()));
+                if let Some(v) = &p.made_by {
+                    r.push(Row::text("made by", v.clone()));
+                }
+                // Only when it differs. Saying "this launch wants the same
+                // thing that built it" on every launch is noise, and the row
+                // exists for the moment it is NOT the same.
+                match (&p.made_by, &p.wants) {
+                    (Some(made), Some(wants)) if made != wants => {
+                        r.push(Row::text("this launch wants", wants.clone()));
+                    }
+                    (None, Some(wants)) => {
+                        r.push(Row::text("this launch wants", wants.clone()));
+                    }
+                    _ => {}
                 }
                 r
             }
@@ -1252,7 +1264,34 @@ impl Inspector {
             ],
             _ => vec![Row::text("prefix", "none")],
         };
-        rows_section(ui, "Prefix", &self.filter, &rows, true, true, &self.board)
+        let act = rows_section(ui, "Prefix", &self.filter, &rows, true, true, &self.board);
+
+        // Said plainly, because it is the difference between "this starts in
+        // two seconds" and "this rebuilds the prefix first" — and, when the
+        // Proton about to run is the older one, between keeping what is
+        // installed in the prefix and not.
+        if let Some(p) = &self.view().prefix
+            && p.exists
+            && let (Some(made), Some(wants)) = (&p.made_by, &p.wants)
+            && made != wants
+            && matches(&self.filter, &["Prefix", made, wants])
+        {
+            indented(ui, |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(
+                            "Proton compares these two and they differ, so it will work on the \
+                             prefix before the game starts — an upgrade, or a fresh prefix if \
+                             the Proton about to run is older than the one that built this. \
+                             Anything installed into it by hand goes with it.",
+                        )
+                        .color(ui.visuals().warn_fg_color),
+                    )
+                    .wrap(),
+                );
+            });
+        }
+        act
     }
 
     fn storage(&self, ui: &mut egui::Ui) -> Option<Act> {

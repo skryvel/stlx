@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever the document shape changes. Old snapshots are DISCARDED,
 /// never migrated — they are derived and disposable (spec §5.1).
-pub const SCHEMA_VERSION: u32 = 10;
+pub const SCHEMA_VERSION: u32 = 11;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -106,7 +106,18 @@ pub struct Prefix {
     pub compat_data_path: String,
     pub pfx_path: String,
     pub exists: bool,
-    pub wine_version: Option<String>,
+    /// The version string the prefix carries, written by whatever built it.
+    ///
+    /// Named for what it is. It was `wine_version`, which is wrong twice
+    /// over: `CachyOS-11.0-100` is not a wine version, and the number that
+    /// matters is not wine's but the one Proton compares against its own.
+    pub made_by: Option<String>,
+    /// What the Proton about to run calls the prefix layout it wants.
+    ///
+    /// Read from that tool's own script, where it is a declared constant, not
+    /// guessed from the tool's name — a build id and a prefix version are
+    /// different strings and only one of them is compared.
+    pub wants: Option<String>,
 }
 
 /// One thing stlx's config did to this launch.

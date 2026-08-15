@@ -175,7 +175,7 @@ fn chain(o: &mut String, old: &Snapshot, new: &Snapshot) -> usize {
 
 fn prefix(o: &mut String, old: &Snapshot, new: &Snapshot) -> usize {
     let facts = |s: &Snapshot| {
-        s.prefix.as_ref().map(|p| (p.exists, p.wine_version.clone(), p.pfx_path.clone()))
+        s.prefix.as_ref().map(|p| (p.exists, p.made_by.clone(), p.pfx_path.clone()))
     };
     let (a, b) = (facts(old), facts(new));
     if a == b {

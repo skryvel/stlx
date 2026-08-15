@@ -58,7 +58,7 @@ pub fn build_snapshot(input: &LaunchInput) -> Snapshot {
     snap.runtime = runtime;
     snap.errors.extend(errs);
 
-    let (prefix, errs) = prefix::resolve(input);
+    let (prefix, errs) = prefix::resolve(input, &snap.chain);
     snap.prefix = prefix;
     snap.errors.extend(errs);
 

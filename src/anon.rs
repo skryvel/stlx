@@ -414,7 +414,8 @@ mod tests {
             compat_data_path: "/home/user/compatdata/1".to_string(),
             pfx_path: "/home/user/compatdata/1/pfx".to_string(),
             exists: true,
-            wine_version: None,
+            made_by: None,
+            wants: None,
         });
 
         let scrubbed = Scrubber::from_snapshot(&original).snapshot(&original);

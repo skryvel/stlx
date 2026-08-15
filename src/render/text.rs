@@ -56,8 +56,17 @@ pub fn render(snap: &Snapshot) -> String {
     match &snap.prefix {
         Some(p) if p.exists => {
             let _ = writeln!(o, "  {}", p.pfx_path);
-            if let Some(v) = &p.wine_version {
-                let _ = writeln!(o, "  wine version   {v}");
+            if let Some(v) = &p.made_by {
+                let _ = writeln!(o, "  made by        {v}");
+            }
+            if let Some(w) = &p.wants
+                && p.made_by.as_ref() != Some(w)
+            {
+                let _ = writeln!(o, "  this launch    {w}");
+                let _ = writeln!(
+                    o,
+                    "  ! Proton compares these and will rebuild the prefix when they differ."
+                );
             }
         }
         Some(p) => {

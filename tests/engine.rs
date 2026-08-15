@@ -297,7 +297,7 @@ fn shell_into_prefix_does_not_depend_on_the_spike() {
 
 #[test]
 fn prefix_is_reported_for_a_proton_game() {
-    let (prefix, _) = stlx::engine::prefix::resolve(&load(BEAMNG));
+    let (prefix, _) = stlx::engine::prefix::resolve(&load(BEAMNG), &[]);
     let p = prefix.expect("BeamNG has a prefix");
     assert!(p.exists);
     assert!(p.pfx_path.ends_with("/pfx"));
@@ -307,10 +307,10 @@ fn prefix_is_reported_for_a_proton_game() {
 fn a_compatdata_directory_does_not_imply_a_wine_prefix() {
     // Steam sets STEAM_COMPAT_DATA_PATH for native launches too, and creates an
     // EMPTY compatdata directory. Reporting a prefix here would be a lie.
-    let (prefix, _) = stlx::engine::prefix::resolve(&load(NATIVE));
+    let (prefix, _) = stlx::engine::prefix::resolve(&load(NATIVE), &[]);
     let p = prefix.expect("the variable is set, so the section exists");
     assert!(!p.exists, "no pfx inside compatdata for a native game");
-    assert_eq!(p.wine_version, None);
+    assert_eq!(p.made_by, None);
 }
 
 #[test]
