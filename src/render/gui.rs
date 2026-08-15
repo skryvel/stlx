@@ -186,6 +186,13 @@ struct Inspector {
     /// Light instead of dark. Persisted, because a room does not change back
     /// between launches.
     light: bool,
+    /// The top edge of the report's visible area, in the same coordinates the
+    /// sections record themselves in.
+    ///
+    /// Not the scroll offset: sections are laid out INSIDE the scroll area, so
+    /// their rectangles are already shifted by it. Comparing an offset against
+    /// screen positions found nothing at all, which is how this was caught.
+    report_top: f32,
     /// Set by an action that ends the window, closed by the frame that drew
     /// it — `perform` has no `Ui`, and a viewport command needs one.
     closing: bool,
@@ -278,6 +285,7 @@ impl Inspector {
             anonymous: ui_state.anonymous,
             light: ui_state.light,
             closing: false,
+            report_top: 0.0,
             wrap: ui_state.wrap,
             mode,
             editing,
@@ -386,11 +394,13 @@ impl Inspector {
             // maximised window empty — with the scrollbar drawn at the
             // content's edge rather than the window's, which is what it looked
             // like from the outside.
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                if let Some(a) = self.body(ui) {
-                    act = Some(a);
-                }
-            });
+            let out = egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| self.body(ui));
+            if let Some(a) = out.inner {
+                act = Some(a);
+            }
+            self.report_top = out.inner_rect.min.y;
         });
 
         // One place performs, wherever the request came from. Two would be two
@@ -727,6 +737,24 @@ impl Inspector {
         }
 
         let act = self.buttons(ui).or(act);
+
+        // The heading of wherever you are, kept where you can see it. The
+        // report is long and its sections are tall, so by the time a value is
+        // interesting the thing that says what KIND of value it is has
+        // scrolled away.
+        // Read from what the last frame recorded, THEN cleared, so this
+        // frame's sections start a fresh record. Without the clearing every
+        // frame added another copy of every section, for as long as the
+        // window stayed open.
+        let here = self.board.section_at(self.report_top + 1.0);
+        self.board.take_spans();
+        if let Some(here) = here {
+            ui.horizontal(|ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                ui.weak("in");
+                ui.label(egui::RichText::new(here).strong());
+            });
+        }
 
         // The pinned section, if there is one: the same sections drawn with
         // the pass flag flipped, so exactly one of them renders here and the
@@ -2659,6 +2687,13 @@ pub struct Board {
     /// shut ten minutes ago is not a preference being honoured, it is the
     /// filter appearing not to work.
     filtering: std::cell::Cell<bool>,
+    /// Where each section was drawn this frame, in order.
+    ///
+    /// For the heading that stays put while you scroll: which section you are
+    /// inside is a question about rectangles, and the rectangles only exist
+    /// once the report has been drawn. Read on the next frame, like the
+    /// buttons — one frame behind a scroll is not something an eye can catch.
+    spans: std::cell::RefCell<Vec<(String, egui::Rect)>>,
     /// The scrubber, when the report is being shown anonymised.
     ///
     /// Menu labels name paths — `open /home/you/…` — and are built from the
@@ -2688,10 +2723,28 @@ impl Board {
             pin: std::cell::RefCell::new(pin),
             pinning: std::cell::Cell::new(false),
             filtering: std::cell::Cell::new(false),
+            spans: std::cell::RefCell::new(Vec::new()),
             scrub: std::cell::RefCell::new(None),
             buttons: std::cell::RefCell::new(buttons),
             seen: std::cell::RefCell::new(Vec::new()),
         }
+    }
+
+    /// The section a given height is inside, if any.
+    ///
+    /// The LAST one that starts above the line: sections are drawn in order,
+    /// so the one you are inside is the last that began before where you are
+    /// looking.
+    fn section_at(&self, y: f32) -> Option<String> {
+        self.spans
+            .borrow()
+            .iter()
+            .rfind(|(_, rect)| rect.min.y <= y && rect.max.y > y)
+            .map(|(title, _)| title.clone())
+    }
+
+    fn take_spans(&self) -> Vec<(String, egui::Rect)> {
+        std::mem::take(&mut *self.spans.borrow_mut())
     }
 
     /// What to show for a string that may name a real path.
@@ -2814,10 +2867,22 @@ pub(crate) fn section_open(
     // applies the first time egui sees a header, so a section shut before the
     // filter was typed stays shut and swallows its own matches.
     let forced = board.filtering.get().then_some(true);
+    let before = ui.next_widget_position().y;
     let response = egui::CollapsingHeader::new(title)
         .default_open(default)
         .open(forced)
         .show(ui, body);
+
+    // Recorded whether open or shut: a shut section is still somewhere you
+    // can be scrolled past, and a heading that vanished over one would be a
+    // heading that lies about where you are.
+    board.spans.borrow_mut().push((
+        title.to_string(),
+        egui::Rect::from_min_max(
+            egui::pos2(0.0, before),
+            egui::pos2(f32::INFINITY, ui.next_widget_position().y),
+        ),
+    ));
 
     // Right click to pin, on the heading. A left click already toggles the
     // section, and stealing that for pinning would make the common gesture
@@ -3529,6 +3594,37 @@ mod window {
                 .expect("to write the frame");
         }
         println!("wrote {} frames to {}", script.len(), dir.display());
+    }
+
+    #[test]
+    fn the_heading_follows_the_scroll() {
+        // The report is long and its sections are tall, so by the time a
+        // value is interesting the thing that says what KIND of value it is
+        // has scrolled away.
+        let h = harness(crate::uistate::UiState::default());
+
+        // Against the geometry the window actually recorded, since the bug
+        // this replaces was a coordinate-space mistake: an offset compared
+        // against screen positions, which matched nothing anywhere.
+        let spans = h.state().board.spans.borrow().clone();
+        assert!(spans.len() > 3, "the report should have sections: {spans:?}");
+
+        for (title, rect) in &spans {
+            let inside = h.state().board.section_at(rect.min.y + 1.0);
+            assert_eq!(
+                inside.as_deref(),
+                Some(title.as_str()),
+                "a point just inside {title} should be in {title}"
+            );
+        }
+
+        // And the top of the report is the first section, which is what the
+        // heading says before anybody scrolls.
+        let first = &spans[0];
+        assert_eq!(
+            h.state().board.section_at(first.1.min.y + 1.0).as_deref(),
+            Some(first.0.as_str())
+        );
     }
 
     #[test]
