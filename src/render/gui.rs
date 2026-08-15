@@ -2420,7 +2420,13 @@ mod window {
     fn recorded() -> Snapshot {
         let input =
             crate::engine::input::LaunchInput::from_fixture("tests/fixtures/slr-proton").unwrap();
-        crate::engine::build_snapshot(&input)
+        let mut snap = crate::engine::build_snapshot(&input);
+        // The recording is Hades. A name normally comes from Steam's appinfo,
+        // which a fixture has no copy of, so it is supplied here rather than
+        // published as "(unknown game)" — it is the truth about this launch,
+        // not decoration.
+        snap.game_name = Some("Hades".to_string());
+        snap
     }
 
     fn inspector(state: crate::uistate::UiState) -> Inspector {
@@ -2553,6 +2559,49 @@ mod window {
             labels.len(),
             labels.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>().join("\n")
         );
+    }
+
+    /// The images in the README, made from a recording.
+    ///
+    /// **Not a test — a generator**, which is why it is inert unless asked.
+    /// Run it with a destination and it writes PNGs:
+    ///
+    /// ```sh
+    /// STLX_SCREENSHOTS=docs/img cargo test --lib screenshots
+    /// ```
+    ///
+    /// The whole point is that nobody's desktop is in them. The window is
+    /// rendered from `tests/fixtures/slr-proton`, a launch recorded and
+    /// scrubbed by hand, so the home directory, username and library paths in
+    /// the picture belong to the fixture and cannot leak a real one — which a
+    /// screenshot taken of a running window always can, and which no amount of
+    /// care at capture time fixes.
+    #[test]
+    fn screenshots() {
+        let Some(dir) = std::env::var_os("STLX_SCREENSHOTS") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).expect("somewhere to put them");
+
+        // Anonymised as well, belt and braces: the fixture is already
+        // scrubbed, and this is what the report looks like when someone
+        // pastes it into a bug report, which is the honest thing to show.
+        let shots: [(&str, crate::uistate::UiState); 2] = [
+            ("window", crate::uistate::UiState::default()),
+            (
+                "anonymous",
+                crate::uistate::UiState { anonymous: true, ..Default::default() },
+            ),
+        ];
+
+        for (name, state) in shots {
+            let mut h = harness(state);
+            let image = h.render().expect("a GPU to render with");
+            let path = dir.join(format!("{name}.png"));
+            image.save(&path).expect("to write the image");
+            println!("wrote {}", path.display());
+        }
     }
 
     #[test]

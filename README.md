@@ -13,6 +13,11 @@ stlx %command%
 That is the whole installation. One binary, no daemon, no service, no package.
 Uninstalling is deleting it.
 
+![The stlx window, showing a Proton launch](docs/img/anonymous.png)
+
+*Generated from a recorded launch, not a desktop: see [Screenshots](#screenshots).
+This is the anonymous view, which is why the paths read `<home>` and `<root1>`.*
+
 ---
 
 ## Why
@@ -203,6 +208,12 @@ already safe. `--anonymous` additionally replaces your home directory, username 
 library paths at *render* time, so what you paste is scrubbed while what you keep
 stays truthful.
 
+The difference, on the same launch — what you see, and what you paste:
+
+| `wrap` on, anonymous off | anonymous on |
+| --- | --- |
+| ![](docs/img/window.png) | ![](docs/img/anonymous.png) |
+
 If you would rather leave nothing behind at all:
 
 ```
@@ -247,6 +258,27 @@ the text report work; the window does not, and the feature flag makes that
 exclusion deliberate rather than a runtime surprise.
 
 ---
+
+## Screenshots
+
+Every image here is **generated, from a recorded launch**, and regenerating them
+is one command:
+
+```sh
+STLX_SCREENSHOTS=docs/img cargo test --lib screenshots
+```
+
+The window is rendered headless — no compositor, no window manager — by
+`egui_kittest`, from `tests/fixtures/slr-proton`. That matters twice over. The
+pictures cannot go stale while the interface changes, because they are made by
+the same code the tests run; and nobody's desktop appears in them, because the
+paths belong to a fixture that was scrubbed by hand rather than to whoever
+happened to take the screenshot. A screenshot of a running window always carries
+a real home directory, and no amount of care at capture time fixes that.
+
+The same harness asserts that the window is not blank, which is not a
+hypothetical: a layout mistake that left the report empty reached a tagged
+release, because the only way to see this window was to look at it.
 
 ## What this is not
 
