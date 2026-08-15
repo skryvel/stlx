@@ -114,12 +114,8 @@ documentation for whatever it belongs to. The same commands are single
 keypresses on the focused row, and `?` lists them.
 
 Right-click a section heading to keep it above the report while you scroll the
-rest. `Tab` moves between values, and so does a gamepad — the wait-for-input
-case above happens exactly when a mouse is out of reach:
-
-```
-stlx controller        # what your gamepad actually sends, if it seems not to
-```
+rest. `Tab` moves between values, and so does a gamepad — see
+[Away from a desk](#away-from-a-desk).
 
 ### Look inside the prefix
 
@@ -127,6 +123,41 @@ stlx controller        # what your gamepad actually sends, if it seems not to
 stlx prefix 813780     # Windows version, .NET, DLL overrides, installed programs
 stlx tools             # every compatibility tool installed, and what each one is
 ```
+
+---
+
+## Away from a desk
+
+The moments this is most useful are the ones where a keyboard is least reachable:
+a headset half on, a wheel in your hands, a Deck on the sofa.
+
+**Hold the launch until something is ready.**
+
+```
+stlx --wait-vr %command%              # until an OpenXR runtime is configured
+stlx --wait-input Logitech %command%  # until that wheel is plugged in
+```
+
+A VR game started before its runtime opens into a session it cannot use, and many
+games enumerate controllers once at startup and never notice one plugged in later.
+Both are a re-launch you did not need. Every wait is **bounded, visible, skippable
+and opt-in**, and expiry starts the game — the cardinal rule holds here too.
+
+**Drive the window with a gamepad.** `stlx` reads `/dev/input` directly, so a pad or
+a wheel moves between values, opens their menus and runs the commands on them with no
+mouse involved. Every button activates; none of them cancels, so a stray press cannot
+cost you the launch.
+
+```
+stlx controller        # what your gamepad actually sends, if it seems not to
+```
+
+The text starts larger than a desktop app's for the same reason, and `-` and `+`
+change it.
+
+**On a Steam Deck**: the binary's glibc floor covers SteamOS, the default window fits
+1280×800, and the whole interface is reachable from the pad. **I have not run it on a
+Deck yet** — it is built for one, not proven on one, and reports are welcome.
 
 ---
 
@@ -156,6 +187,14 @@ PROTON_LOG = "1"
 Everything here is also editable in the window, and every edit says whether it
 applies to **this game** or **every game**.
 
+![Two settings, one applying and one set aside](docs/img/settings.png)
+
+A setting can be **set aside** rather than removed: the value stays, nothing is
+applied, and a global default underneath applies again. Set aside a value, type a
+different one, and the button alternates between the two — which is what testing two
+`RUST_LOG` settings actually is. One variable, two states, nothing named or switched
+as a set.
+
 ### Environment variables, with an explanation
 
 The window offers a short list of variables worth knowing about, each with a plain
@@ -178,17 +217,6 @@ would actually work.
 Steam's *force a specific compatibility tool* dropdown holds one value. stlx gives
 that choice back per game, previews what Steam would otherwise pick, and sorts tools
 that want a different runtime than your launch has to the bottom, saying so on each.
-
-### Waiting for something first
-
-```
-stlx --wait-vr %command%              # hold until an OpenXR runtime is configured
-stlx --wait-input Logitech %command%  # hold until that wheel is plugged in
-```
-
-Games that start into an unusable VR session, or that enumerate controllers once at
-startup and never notice one plugged in later. Every wait is **bounded, visible,
-skippable and opt-in**, and expiry starts the game.
 
 ---
 
