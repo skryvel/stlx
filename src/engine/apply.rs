@@ -200,7 +200,17 @@ fn swap_windows_layer(
 
     applied.changes.push(Change {
         what: "windows layer".to_string(),
-        detail: format!("{} instead of {}", chosen.display_name, current.display_name),
+        // A rolling choice says so, and says what it came out as. Otherwise
+        // the report shows a build nobody picked by name and the reason is
+        // invisible — which is the same complaint that put "Steam's choice —
+        // <name>" in the picker.
+        detail: match name.strip_prefix(ct::NEWEST) {
+            Some(family) => format!(
+                "newest {family} — {} — instead of {}",
+                chosen.display_name, current.display_name
+            ),
+            None => format!("{} instead of {}", chosen.display_name, current.display_name),
+        },
         scope: scope.to_string(),
     });
 }

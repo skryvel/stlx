@@ -57,11 +57,102 @@ impl CompatTool {
 ///
 /// Both are accepted because config is hand-editable and "Proton 8.0" is what
 /// someone will type, while `Proton-stl` is what a picker writes.
+/// A choice that resolves at launch instead of naming one build.
+///
+/// `newest:proton-cachyos` means "whichever proton-cachyos is installed now".
+/// Written this way so the config file stays readable and hand-editable: the
+/// alternative was storing a masked pattern, which nobody could type.
+pub const NEWEST: &str = "newest:";
+
 pub fn find<'a>(tools: &'a [CompatTool], name: &str) -> Option<&'a CompatTool> {
+    if let Some(prefix) = name.strip_prefix(NEWEST) {
+        return newest(tools, prefix);
+    }
     tools
         .iter()
         .find(|t| t.name == name)
         .or_else(|| tools.iter().find(|t| t.display_name == name))
+}
+
+/// The newest installed tool whose name starts with `prefix`.
+///
+/// **The point is the forgetting.** Installing a newer proton-cachyos does not
+/// change what Steam runs, and the second half of that job — going back into
+/// the dropdown — is the half that gets skipped. A choice that resolves at
+/// launch cannot be out of date.
+///
+/// Windows layers only: "newest" among things that cannot run a game is not
+/// an answer to anything.
+pub fn newest<'a>(tools: &'a [CompatTool], prefix: &str) -> Option<&'a CompatTool> {
+    let prefix = prefix.to_ascii_lowercase();
+    tools
+        .iter()
+        .filter(|t| t.is_windows_layer())
+        .filter(|t| t.name.to_ascii_lowercase().starts_with(&prefix))
+        .max_by(|a, b| natural_cmp(&a.name, &b.name))
+}
+
+/// The family a tool belongs to: its name up to the first number.
+///
+/// `proton-cachyos-11.0-20260703-slr-x86_64` is `proton-cachyos`, and
+/// `GE-Proton9-25` is `GE-Proton`. Structural rather than a list of known
+/// projects — a build of something nobody here has heard of still groups with
+/// its own siblings.
+pub fn family(name: &str) -> Option<String> {
+    let head: String = name.chars().take_while(|c| !c.is_ascii_digit()).collect();
+    let head = head.trim_end_matches(['-', '_', '.', ' ']);
+    (!head.is_empty() && head.len() < name.len()).then(|| head.to_string())
+}
+
+/// Compare names the way versions are meant to sort.
+///
+/// Digit runs compare as numbers, everything else as text, so `GE-Proton10-1`
+/// is newer than `GE-Proton9-25`. Plain string ordering gets that backwards,
+/// and it would pick the older build every time for the one project whose
+/// major version has gone past nine.
+fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+
+    let (mut x, mut y) = (a.as_bytes(), b.as_bytes());
+    loop {
+        match (x.first(), y.first()) {
+            (None, None) => return Ordering::Equal,
+            (None, _) => return Ordering::Less,
+            (_, None) => return Ordering::Greater,
+            (Some(p), Some(q)) => {
+                if p.is_ascii_digit() && q.is_ascii_digit() {
+                    let (a_digits, a_rest) = split_digits(x);
+                    let (b_digits, b_rest) = split_digits(y);
+                    // Compared as numbers, so leading zeros and differing
+                    // widths do not decide it.
+                    match a_digits.cmp(&b_digits) {
+                        Ordering::Equal => {
+                            x = a_rest;
+                            y = b_rest;
+                        }
+                        other => return other,
+                    }
+                } else {
+                    match p.to_ascii_lowercase().cmp(&q.to_ascii_lowercase()) {
+                        Ordering::Equal => {
+                            x = &x[1..];
+                            y = &y[1..];
+                        }
+                        other => return other,
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn split_digits(s: &[u8]) -> (u128, &[u8]) {
+    let end = s.iter().position(|c| !c.is_ascii_digit()).unwrap_or(s.len());
+    let value = std::str::from_utf8(&s[..end])
+        .ok()
+        .and_then(|t| t.parse::<u128>().ok())
+        .unwrap_or(0);
+    (value, &s[end..])
 }
 
 /// The tool a command is currently going to run through, if any.
@@ -441,5 +532,75 @@ mod tests {
         let (tools, errors) = list(Path::new("/nonexistent/steam"), &[]);
         assert!(tools.is_empty());
         assert_eq!(errors.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod newest_tests {
+    use super::*;
+
+    fn tool(name: &str, layer: Option<&str>) -> CompatTool {
+        CompatTool {
+            name: name.to_string(),
+            display_name: name.to_string(),
+            source: "compatibilitytools.d".to_string(),
+            path: PathBuf::from("/nowhere").join(name),
+            layer: layer.map(str::to_string),
+            requires_appid: None,
+            version: None,
+            commandline: Some("/proton %verb%".to_string()),
+        }
+    }
+
+    #[test]
+    fn the_newest_build_of_a_family_wins() {
+        // The whole feature: install a newer one and the choice follows,
+        // because the half of the job that gets skipped is going back into
+        // the dropdown.
+        let tools = vec![
+            tool("proton-cachyos-11.0-20260506-slr-x86_64", Some("proton")),
+            tool("proton-cachyos-11.0-20260703-slr-x86_64", Some("proton")),
+            tool("GE-Proton9-25", Some("proton")),
+        ];
+        let found = find(&tools, "newest:proton-cachyos").unwrap();
+        assert_eq!(found.name, "proton-cachyos-11.0-20260703-slr-x86_64");
+    }
+
+    #[test]
+    fn ten_is_newer_than_nine() {
+        // Plain string ordering says otherwise, and would pick the older
+        // build for every project whose major version has gone past nine.
+        let tools = vec![
+            tool("GE-Proton9-25", Some("proton")),
+            tool("GE-Proton10-1", Some("proton")),
+        ];
+        assert_eq!(find(&tools, "newest:GE-Proton").unwrap().name, "GE-Proton10-1");
+    }
+
+    #[test]
+    fn only_things_that_can_run_a_game_are_candidates() {
+        // "Newest" among things that cannot run a game answers nothing.
+        let tools = vec![
+            tool("proton-cachyos-11.0-20260703-slr-x86_64", Some("proton")),
+            tool("proton-cachyos-99-runtime", Some("container-runtime")),
+        ];
+        let found = find(&tools, "newest:proton-cachyos").unwrap();
+        assert_eq!(found.name, "proton-cachyos-11.0-20260703-slr-x86_64");
+    }
+
+    #[test]
+    fn a_family_nobody_has_installed_resolves_to_nothing() {
+        // And the caller already says "Steam's choice stands" for that, which
+        // is the right thing to do with a rule that matches nothing.
+        let tools = vec![tool("GE-Proton9-25", Some("proton"))];
+        assert!(find(&tools, "newest:proton-cachyos").is_none());
+    }
+
+    #[test]
+    fn a_family_is_the_name_up_to_its_first_number() {
+        assert_eq!(family("proton-cachyos-11.0-20260703-slr-x86_64").as_deref(), Some("proton-cachyos"));
+        assert_eq!(family("GE-Proton9-25").as_deref(), Some("GE-Proton"));
+        // Nothing to group by, so nothing offered.
+        assert_eq!(family("SteamTinkerLaunch"), None);
     }
 }

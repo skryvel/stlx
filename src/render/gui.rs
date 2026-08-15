@@ -1008,6 +1008,40 @@ impl Inspector {
             .map(|(t, fits)| (t.name.clone(), t.display_name.clone(), *fits))
             .collect();
 
+        // A rolling choice per family, offered only where it would ever
+        // change anything: one build installed and "newest" is the same
+        // option twice. Resolved to a name here so the row can say which one
+        // it means today — a rule you cannot see the effect of is a rule you
+        // will not trust with a launch.
+        let mut families: Vec<(String, String, String)> = Vec::new();
+        for (tool, _) in &offered {
+            let Some(family) = crate::engine::compat_tools::family(&tool.name) else {
+                continue;
+            };
+            if families.iter().any(|(f, _, _)| *f == family) {
+                continue;
+            }
+            let builds = offered
+                .iter()
+                .filter(|(t, _)| {
+                    crate::engine::compat_tools::family(&t.name).as_deref() == Some(&family)
+                })
+                .count();
+            if builds < 2 {
+                continue;
+            }
+            let all: Vec<crate::engine::compat_tools::CompatTool> =
+                offered.iter().map(|(t, _)| (*t).clone()).collect();
+            let Some(now) = crate::engine::compat_tools::newest(&all, &family) else {
+                continue;
+            };
+            families.push((
+                format!("{}{family}", crate::engine::compat_tools::NEWEST),
+                format!("newest {family} — now {}", now.display_name),
+                now.name.clone(),
+            ));
+        }
+
         // "Steam's choice" names something you otherwise cannot see, and
         // silently getting Proton 5.0 is exactly the surprise this exists to
         // prevent. So it says which one.
@@ -1027,10 +1061,16 @@ impl Inspector {
         let label = current
             .as_deref()
             .map(|name| {
-                usable
+                families
                     .iter()
-                    .find(|(n, _, _)| n == name)
-                    .map(|(_, d, _)| d.clone())
+                    .find(|(rule, _, _)| rule == name)
+                    .map(|(_, display, _)| display.clone())
+                    .or_else(|| {
+                        usable
+                            .iter()
+                            .find(|(n, _, _)| n == name)
+                            .map(|(_, d, _)| d.clone())
+                    })
                     // Configured but not installed. Saying so beats silently
                     // showing Steam's choice as though nothing were set.
                     .unwrap_or_else(|| format!("{name} — not installed"))
@@ -1054,6 +1094,15 @@ impl Inspector {
                         // time and must be reachable again after choosing.
                         if ui.selectable_label(current.is_none(), &steams).clicked() {
                             picked = Some(None);
+                        }
+                        for (rule, display, _) in &families {
+                            let selected = current.as_deref() == Some(rule.as_str());
+                            if ui.selectable_label(selected, display).clicked() {
+                                picked = Some(Some(rule.clone()));
+                            }
+                        }
+                        if !families.is_empty() {
+                            ui.separator();
                         }
                         let mut separated = false;
                         for (name, display, fits) in &usable {
