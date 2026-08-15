@@ -186,6 +186,12 @@ struct Inspector {
     /// Light instead of dark. Persisted, because a room does not change back
     /// between launches.
     light: bool,
+    /// Where the report is scrolled to, so a page can be added to it.
+    report_offset: f32,
+    /// How far the next frame should scroll the report, from a paging key.
+    scroll_by: f32,
+    /// The height of the report's visible area, for what a page means.
+    viewport_height: f32,
     /// The top edge of the report's visible area, in the same coordinates the
     /// sections record themselves in.
     ///
@@ -285,6 +291,9 @@ impl Inspector {
             anonymous: ui_state.anonymous,
             light: ui_state.light,
             closing: false,
+            report_offset: 0.0,
+            scroll_by: 0.0,
+            viewport_height: 0.0,
             report_top: 0.0,
             wrap: ui_state.wrap,
             mode,
@@ -347,6 +356,7 @@ impl Inspector {
 
         self.gamepad(ui);
         self.escape(ui);
+        self.paging(ui);
 
         if self.mode == Mode::Inspect {
             egui::Panel::bottom("actions").show(ui, |ui| {
@@ -394,9 +404,16 @@ impl Inspector {
             // maximised window empty — with the scrollbar drawn at the
             // content's edge rather than the window's, which is what it looked
             // like from the outside.
-            let out = egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| self.body(ui));
+            let scroll = std::mem::take(&mut self.scroll_by);
+            let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+            if scroll != 0.0 {
+                area = area.vertical_scroll_offset(
+                    (self.report_offset + scroll).max(0.0),
+                );
+            }
+            let out = area.show(ui, |ui| self.body(ui));
+            self.report_offset = out.state.offset.y;
+            self.viewport_height = out.inner_rect.height();
             if let Some(a) = out.inner {
                 act = Some(a);
             }
@@ -491,6 +508,36 @@ impl Inspector {
     /// What is on screen: the truth, or the version safe to paste.
     fn view(&self) -> &Snapshot {
         if self.anonymous { &self.anon } else { &self.truth }
+    }
+
+    /// Space pages down, shift and space pages up.
+    ///
+    /// **Only when nothing has the keyboard.** Space activates whatever is
+    /// focused — that is how a row opens its menu — so taking it
+    /// unconditionally would break the thing it is meant to sit beside. With
+    /// no focus there is nothing to activate and the browser meaning is the
+    /// obvious one.
+    ///
+    /// Done by moving the scroll area rather than by sending keys, because
+    /// egui's own Page keys act on the focused widget too.
+    fn paging(&mut self, ui: &mut egui::Ui) {
+        if ui.ctx().memory(|m| m.focused()).is_some() {
+            return;
+        }
+        let (down, up) = ui.input(|i| {
+            (
+                i.key_pressed(egui::Key::Space) && !i.modifiers.shift,
+                (i.key_pressed(egui::Key::Space) && i.modifiers.shift)
+                    || i.key_pressed(egui::Key::Backspace),
+            )
+        });
+        if !down && !up {
+            return;
+        }
+        // A page, less a couple of lines, so the row you were reading is
+        // still on screen to tell you where you are.
+        let page = (self.viewport_height - 60.0).max(80.0);
+        self.scroll_by = if down { page } else { -page };
     }
 
     /// Turn what the controller asked for into the keys this window already
@@ -811,6 +858,12 @@ impl Inspector {
         if self.board.drawing("Settings") {
             self.settings(ui);
         }
+        // With the other things that DO something, rather than after every
+        // fact in the report: it was at the bottom, which is where you put
+        // what nobody needs.
+        if self.board.drawing("Tools") {
+            act = self.helpers(ui).or(act);
+        }
         if self.board.drawing("Runtime") {
             self.runtime(ui);
         }
@@ -856,9 +909,6 @@ impl Inspector {
         }
         if self.board.drawing("Environment") {
             act = self.environment(ui).or(act);
-        }
-        if self.board.drawing("Tools") {
-            act = self.helpers(ui).or(act);
         }
         if self.board.drawing("Unresolved") {
             self.unresolved(ui);
@@ -1360,6 +1410,7 @@ impl Inspector {
             Act::Instead(program) => {
                 self.decision.set(Outcome::Cancel);
                 let mut command = std::process::Command::new(&program);
+                detach(&mut command);
                 if let Some(prefix) = self
                     .truth
                     .prefix
@@ -2553,6 +2604,7 @@ fn help_menu(ui: &mut egui::Ui) -> Option<Act> {
         });
         ui.add_space(4.0);
         ui.weak("Right click a value for its menu, or a section heading to keep it on screen.");
+        ui.weak("Space pages down and shift with it pages up, when no row is focused.");
         ui.weak("Ctrl and + or - change the text size, as they do in a browser.");
         ui.weak("Esc closes the window without starting the game.");
     });
@@ -2645,8 +2697,35 @@ fn open_externally(target: &str) -> (bool, String) {
 /// A shell because the reconstructed strings are shell syntax — they contain
 /// `VAR=value` prefixes and quoting that only a shell resolves. That is also
 /// why this is offered on the tool's own output and nowhere else.
+/// Put a child in its own session, out of Steam's reach.
+///
+/// **Measured, not precautionary.** stlx runs behind Valve's `reaper`, which
+/// kills a process GROUP — so a helper spawned as an ordinary child inherits
+/// that group and two things follow. Steam goes on showing the game as
+/// running, because from its side something in the group still is; and when
+/// the group is killed the helper dies with it, which is why winetricks
+/// appeared and vanished and corectrl never appeared at all.
+///
+/// `setsid` makes the child a session leader with no controlling terminal and
+/// no membership in our group. It outlives us, which for a program somebody
+/// asked to open is the whole point.
+fn detach(command: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: `setsid` is async-signal-safe and this runs in the child
+    // between fork and exec, which is the only place it is allowed.
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+}
+
 fn run_detached(command: &str) -> (bool, String) {
-    match std::process::Command::new("sh").arg("-c").arg(command).spawn() {
+    let mut sh = std::process::Command::new("sh");
+    sh.arg("-c").arg(command);
+    detach(&mut sh);
+    match sh.spawn() {
         Ok(child) => (true, format!("started (pid {})", child.id())),
         Err(e) => (false, format!("could not start: {e}")),
     }
@@ -3594,6 +3673,48 @@ mod window {
                 .expect("to write the frame");
         }
         println!("wrote {} frames to {}", script.len(), dir.display());
+    }
+
+    #[test]
+    fn space_pages_the_report_but_not_over_a_focused_row() {
+        // Space activates whatever has the keyboard — that is how a row opens
+        // its menu — so paging can only have the key when nothing does.
+        let mut h = harness(crate::uistate::UiState::default());
+        let before = h.state().report_offset;
+
+        h.key_press(egui::Key::Space);
+        h.run_steps(3);
+        let paged = h.state().report_offset;
+        assert!(paged > before, "space should page down when nothing is focused");
+
+        h.event_modifiers(
+            egui::Event::Key {
+                key: egui::Key::Space,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::SHIFT,
+            },
+            egui::Modifiers::SHIFT,
+        );
+        h.run_steps(3);
+        assert!(
+            h.state().report_offset < paged,
+            "shift and space should page back up"
+        );
+
+        // With a row focused it belongs to the row.
+        use egui_kittest::kittest::Queryable;
+        h.get_by_label_contains("CachyOS-11.0-100").focus();
+        h.run_steps(2);
+        let held = h.state().report_offset;
+        h.key_press(egui::Key::Space);
+        h.run_steps(3);
+        assert_eq!(
+            h.state().report_offset,
+            held,
+            "a focused row keeps space for its own menu"
+        );
     }
 
     #[test]
