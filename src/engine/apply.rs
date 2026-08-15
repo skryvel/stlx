@@ -40,19 +40,38 @@ pub struct Applied {
 ///
 /// Where both can be produced they must agree, which is what the
 /// `describe_matches_apply` test is for.
-pub fn describe(settings: &ResolvedSettings, current_layer: Option<&str>) -> Vec<Change> {
+pub fn describe(
+    settings: &ResolvedSettings,
+    current_layer: Option<&str>,
+    tools: &[crate::engine::compat_tools::CompatTool],
+) -> Vec<Change> {
+    use crate::engine::compat_tools as ct;
+
     let mut out = Vec::new();
 
     if let Some(r) = &settings.compat_tool {
+        // A rolling choice is a rule, and the rule alone is not an answer:
+        // `newest:proton-cachyos` on screen tells you what you asked for and
+        // not what you are getting. Resolved here the same way the launch
+        // resolves it, so the list and the launch cannot disagree.
+        let chosen = match r.value.strip_prefix(ct::NEWEST) {
+            Some(family) => match ct::find(tools, &r.value) {
+                Some(t) => format!("newest {family} — {}", t.display_name),
+                None => format!("newest {family} — none installed"),
+            },
+            None => r.value.clone(),
+        };
         // Choosing what Steam already chose is not a change, and saying it is
         // would put a permanent entry in everyone's list.
-        let redundant = current_layer.is_some_and(|c| c == r.value);
+        let redundant = current_layer.is_some_and(|c| {
+            c == r.value || ct::find(tools, &r.value).is_some_and(|t| t.name == c)
+        });
         if !redundant {
             out.push(Change {
                 what: "windows layer".to_string(),
                 detail: match current_layer {
-                    Some(cur) => format!("{} instead of {cur}", r.value),
-                    None => r.value.clone(),
+                    Some(cur) => format!("{chosen} instead of {cur}"),
+                    None => chosen,
                 },
                 scope: scope(r.origin).to_string(),
             });
@@ -501,7 +520,7 @@ mod tests {
         let settings = cfg.resolve("1145360");
         let mut i = input_running(&current);
         let applied = apply(&mut i, &settings, &tools);
-        let described = describe(&settings, Some("proton-current"));
+        let described = describe(&settings, Some("proton-current"), &tools);
 
         let flatten = |cs: &[Change]| -> Vec<String> {
             cs.iter().map(|c| format!("{}|{}|{}", c.what, c.scope, c.detail)).collect()

@@ -12,6 +12,7 @@
 
 use crate::snapshot::Snapshot;
 
+#[derive(Clone)]
 pub struct Scrubber {
     /// Literal → placeholder, longest literal first.
     paths: Vec<(String, String)>,

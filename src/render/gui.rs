@@ -404,6 +404,18 @@ impl Inspector {
         f(&self.truth).iter().zip(f(self.view()).iter())
     }
 
+    /// Text on its way to the screen, scrubbed if the view is.
+    ///
+    /// For the things that are NOT rows: notices, labels built from truthful
+    /// values. The rows themselves come from the anonymised snapshot already.
+    fn view_text(&self, text: &str) -> String {
+        if self.anonymous {
+            self.scrubber.text(text)
+        } else {
+            text.to_string()
+        }
+    }
+
     /// What is on screen: the truth, or the version safe to paste.
     fn view(&self) -> &Snapshot {
         if self.anonymous { &self.anon } else { &self.truth }
@@ -596,6 +608,8 @@ impl Inspector {
 
         // Set once per frame, before anything reads it.
         self.board.filtering.set(!self.filter.is_empty());
+        *self.board.scrub.borrow_mut() =
+            self.anonymous.then(|| self.scrubber.clone());
 
         // Applied every frame rather than on the change: egui's theme is
         // context state, and setting it only when the checkbox moves would
@@ -877,6 +891,7 @@ impl Inspector {
                 crate::engine::apply::describe(
                     &e.config.resolve(&self.key),
                     e.steam_choice.as_ref().map(|t| t.name.as_str()),
+                    &e.tools,
                 ),
                 e.config.games.contains_key(&key),
             ),
@@ -1230,7 +1245,13 @@ impl Inspector {
                 }
                 self.save();
             }
-            Act::Open(target) => self.notice = Some(open_externally(&target)),
+            Act::Open(target) => {
+                // Scrubbed on the way to the notice, never on the way to
+                // xdg-open: `<home>/…` is not a path anything can open, and a
+                // real one on screen is the anonymising not working.
+                let (ok, message) = open_externally(&target);
+                self.notice = Some((ok, self.view_text(&message)));
+            }
             // Deliberately not offered while a game is waiting: `%command%` is
             // already about to start this title, and a second copy launched
             // from the window that is holding the first is a footgun with no
@@ -2318,6 +2339,11 @@ fn value_menu(
         for cmd in COMMANDS {
             if (cmd.label)(row).is_some() && ui.input(|i| i.key_pressed(cmd.key)) {
                 act = (cmd.act)(row);
+                // Shut the menu the key was advertised in. Every menu anyone
+                // has used closes when an item is invoked by its accelerator,
+                // and one that stays open reads as a key that did nothing —
+                // which is exactly how this was reported.
+                egui::Popup::close_id(ui.ctx(), popup_id);
             }
         }
     }
@@ -2354,6 +2380,7 @@ fn value_menu(
             ui.push_id(popup_id, |ui| {
                 for cmd in COMMANDS {
                     let Some(label) = (cmd.label)(row) else { continue };
+                    let label = board.shown(&label);
                     // The key beside the name, so the keyboard is
                     // discoverable from the same place the mouse is.
                     if ui.button(format!("{label}   {:?}", cmd.key)).clicked() {
@@ -2532,6 +2559,13 @@ pub struct Board {
     /// shut ten minutes ago is not a preference being honoured, it is the
     /// filter appearing not to work.
     filtering: std::cell::Cell<bool>,
+    /// The scrubber, when the report is being shown anonymised.
+    ///
+    /// Menu labels name paths — `open /home/you/…` — and are built from the
+    /// TRUTH, because that is what the command has to act on. Shown as-is they
+    /// put the real path on screen beside a row that reads `<home>/…`, which
+    /// is the anonymising quietly not working.
+    scrub: std::cell::RefCell<Option<crate::anon::Scrubber>>,
     /// Rows kept as buttons above the report, by where they were drawn.
     buttons: std::cell::RefCell<Vec<crate::uistate::Button>>,
     /// Every actionable row the report drew, refilled each frame.
@@ -2554,8 +2588,17 @@ impl Board {
             pin: std::cell::RefCell::new(pin),
             pinning: std::cell::Cell::new(false),
             filtering: std::cell::Cell::new(false),
+            scrub: std::cell::RefCell::new(None),
             buttons: std::cell::RefCell::new(buttons),
             seen: std::cell::RefCell::new(Vec::new()),
+        }
+    }
+
+    /// What to show for a string that may name a real path.
+    fn shown(&self, text: &str) -> String {
+        match &*self.scrub.borrow() {
+            Some(s) => s.text(text),
+            None => text.to_string(),
         }
     }
 
@@ -3426,6 +3469,44 @@ mod window {
             h.state().notice.as_ref().map(|(_, m)| m.as_str()),
             Some("copied"),
             "C with the menu open should copy"
+        );
+        // And the menu goes away, because every menu anyone has used does.
+        // Without this the key looks like it did nothing: the answer is on the
+        // clipboard, and the thing you are looking at has not moved. Checked
+        // by looking for the menu's own entries rather than for popup state,
+        // since "can I still see it" is the actual complaint.
+        let entries: Vec<String> = drawn(&h).into_iter().map(|(l, _)| l).collect();
+        assert!(
+            !entries.iter().any(|l| l.starts_with("copy value")),
+            "the menu should close when a key runs one of its entries:\n{}",
+            entries.join("\n")
+        );
+    }
+
+    #[test]
+    fn an_anonymous_view_does_not_leak_a_path_through_a_menu() {
+        use egui_kittest::kittest::Queryable;
+
+        // The row read `<home>/…` while the menu beside it offered to open
+        // `/home/you/…`, and the notice afterwards named the real path too.
+        // Anonymising that stops at the edge of the report is anonymising
+        // that does not work.
+        let state = crate::uistate::UiState { anonymous: true, ..Default::default() };
+        let mut h = harness(state);
+        h.get_by_label_contains("steam-1145360.log").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+
+        let entries: Vec<String> = drawn(&h).into_iter().map(|(l, _)| l).collect();
+        let joined = entries.join("\n");
+        assert!(
+            joined.contains("open") && joined.contains("<home>"),
+            "the menu should offer the scrubbed path:\n{joined}"
+        );
+        assert!(
+            !joined.contains("/home/user/"),
+            "a real path reached the menu:\n{joined}"
         );
     }
 
