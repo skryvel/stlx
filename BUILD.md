@@ -82,15 +82,37 @@ and a statically linked musl binary cannot `dlopen`, so building *with* the
 "The wayland library could not be loaded". The feature flag exists to make that
 exclusion deliberate rather than accidental.
 
+## Documentation images
+
+```sh
+STLX_SCREENSHOTS=docs/img cargo test --lib screenshots   # stills
+tools/demo.sh                                            # the animation, needs ffmpeg
+```
+
+Both render the window **headless** through `egui_kittest` — no compositor, no
+window manager — from `tests/fixtures/slr-proton`. Neither is run by an ordinary
+`cargo test`: without its environment variable each one returns immediately, so
+the images change when somebody decides to change them.
+
+Rendering needs a GPU: the harness goes through wgpu, which on Linux means a
+Vulkan device. A machine without one (a CI container, usually) wants Mesa's
+software rasterizer — `vulkan-swrast` on Arch, `mesa-vulkan-drivers` on Debian —
+and nothing else changes.
+
 ## Tests
 
 ```sh
 cargo test
 ```
 
-No Steam, no GPU and no game required — the engine's whole correctness surface
-is `(argv, environ, filesystem) → snapshot`, and the fixtures under
+No Steam and no game required — the engine's whole correctness surface is
+`(argv, environ, filesystem) → snapshot`, and the fixtures under
 `tests/fixtures/` are recorded from real launches.
+
+The window's tests are the exception, and they still need no game: they lay the
+whole interface out headlessly and assert on where things landed, because two
+layout regressions got past review by being invisible in the source. They do not
+render, so they need no GPU — only the image generators above do.
 
 `tests/fixtures/synthetic-loader/` is the one exception: hand-built, and it
 tests only the loader's mechanics. Never assert engine behaviour against it.
