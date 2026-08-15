@@ -508,26 +508,28 @@ impl Inspector {
                 else {
                     continue;
                 };
-                // Most consequential first, which is NOT the table's order:
-                // the table is ordered for a menu, where copy comes first
-                // because it always applies. A button pinned to a variable
-                // should turn it on, not open a web page about it — and
-                // copying is what every row can do, so it can never be the
-                // reason a particular row was kept.
-                let Some(cmd) = BUTTON_ORDER
-                    .iter()
-                    .filter_map(|key| COMMANDS.iter().find(|c| c.key == *key))
-                    .find(|c| (c.label)(row).is_some())
-                else {
-                    continue;
-                };
-                let Some(label) = (cmd.label)(row) else { continue };
+                let Some((cmd, label)) = button_action(row) else { continue };
                 drew = true;
                 let button = egui::Button::new(format!("{}: {label}", row.label))
                     .min_size(egui::vec2(0.0, 30.0));
-                if ui.add(button).on_hover_text(&row.display).clicked() {
+                let response = ui
+                    .add(button)
+                    .on_hover_text(format!("{}\n\nright click to remove", row.display));
+                if response.clicked() {
                     act = (cmd.act)(row);
                 }
+                // Removable from here, not only from the row it came from.
+                // The row may be inside a section you never open — which is
+                // the whole reason it is a button — so leaving the strip
+                // without a way out made it a one-way door.
+                egui::Popup::context_menu(&response)
+                    .id(egui::Id::new(("button", &want.section, &want.label)))
+                    .show(|ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        if ui.button("remove this button").clicked() {
+                            act = Some(Act::Button(want.section.clone(), want.label.clone()));
+                        }
+                    });
             }
         });
         if drew {
@@ -1926,13 +1928,23 @@ const COMMANDS: &[Command] = &[
     // it off next time, with no state of our own to keep in step.
     Command {
         key: egui::Key::B,
+        // Names the action it would bind. "Keep as a button" alone left you
+        // to work out what the button would DO, which for a row affording
+        // several things is a guess — and for a row affording none, a button
+        // that never appears.
         label: |r| {
-            (!r.section.is_empty()).then(|| {
-                if r.pinned { "remove this button" } else { "keep as a button" }.to_string()
+            if r.section.is_empty() {
+                return None;
+            }
+            let (_, what) = button_action(r)?;
+            Some(if r.pinned {
+                format!("remove the button for {what}")
+            } else {
+                format!("keep as a button: {what}")
             })
         },
         act: |r| {
-            (!r.section.is_empty())
+            (!r.section.is_empty() && button_action(r).is_some())
                 .then(|| Act::Button(r.section.clone(), r.label.clone()))
         },
     },
@@ -2015,6 +2027,21 @@ fn docs_of(row: &Row) -> Option<&'static str> {
         return Some(url);
     }
     crate::hints::tool_docs(&row.label)
+}
+
+/// The command a button on this row would run, and what it is called.
+///
+/// The same lookup the strip uses, so the entry offering to make a button and
+/// the button it makes cannot name different things — the rule `COMMANDS`
+/// already lives by, applied one level up.
+///
+/// `None` means a button here would do nothing worth a press, and the offer to
+/// make one is withheld rather than producing a button that never appears.
+fn button_action(row: &Row) -> Option<(&'static Command, String)> {
+    BUTTON_ORDER
+        .iter()
+        .filter_map(|key| COMMANDS.iter().find(|c| c.key == *key))
+        .find_map(|c| (c.label)(row).map(|label| (c, label)))
 }
 
 /// Which command a button offers, when a row affords several.
@@ -3099,6 +3126,34 @@ mod window {
                 .expect("to write the frame");
         }
         println!("wrote {} frames to {}", script.len(), dir.display());
+    }
+
+    #[test]
+    fn the_offer_to_make_a_button_names_what_it_would_do() {
+        // "Keep as a button" alone left the reader to guess which of a row's
+        // actions would be bound — and on a row affording none, it offered a
+        // button that would never appear.
+        let path = Row::path("proton", "/etc/hostname", "/etc/hostname");
+        let mut path = path;
+        path.section = "logs".to_string();
+        let offer = COMMANDS
+            .iter()
+            .find(|c| c.key == egui::Key::B)
+            .and_then(|c| (c.label)(&path))
+            .expect("a row with an action can be a button");
+        assert!(offer.contains("open"), "it should say what it binds: {offer}");
+
+        // Text has nothing but copy, which is never a button.
+        let mut text = Row::text("version", "1.2.3");
+        text.section = "chain-version".to_string();
+        assert!(
+            COMMANDS
+                .iter()
+                .find(|c| c.key == egui::Key::B)
+                .and_then(|c| (c.label)(&text))
+                .is_none(),
+            "a button that would do nothing should not be offered"
+        );
     }
 
     #[test]
