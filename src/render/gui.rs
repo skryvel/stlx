@@ -72,6 +72,8 @@ enum Act {
     Swap(String, crate::render::edit::Scope),
     /// Go and look at the graphics DLLs in the prefix.
     ReadDlls,
+    /// Start a program instead of the game, ending the launch first.
+    Instead(String),
     /// Hand a path or a URL to the desktop.
     Open(String),
     /// Run a reconstructed command. `Review` only — see `perform`.
@@ -184,6 +186,9 @@ struct Inspector {
     /// Light instead of dark. Persisted, because a room does not change back
     /// between launches.
     light: bool,
+    /// Set by an action that ends the window, closed by the frame that drew
+    /// it — `perform` has no `Ui`, and a viewport command needs one.
+    closing: bool,
     /// Wrap long values, or cut them at the edge with a `…`.
     ///
     /// On by default, because a truncated path is not an answer. Off is for
@@ -197,6 +202,12 @@ struct Inspector {
     pad: crate::engine::gamepad::Reader,
     /// Sections the reader has explicitly opened or shut.
     board: Board,
+    /// Programs installed on this machine that stlx can hand off to.
+    ///
+    /// Read once, at construction: `PATH` does not change while a window is
+    /// open, and a filesystem walk per frame for a list of six things would
+    /// be work nobody asked for.
+    helpers: Vec<crate::engine::helpers::Helper>,
     /// The graphics DLLs, once somebody has asked for them.
     ///
     /// **Read on a click, not on open.** The registry is megabytes and each
@@ -266,6 +277,7 @@ impl Inspector {
             scrubber,
             anonymous: ui_state.anonymous,
             light: ui_state.light,
+            closing: false,
             wrap: ui_state.wrap,
             mode,
             editing,
@@ -276,6 +288,9 @@ impl Inspector {
             pad: crate::engine::gamepad::Reader::open(&probe),
             pad_seen: None,
             dlls: None,
+            helpers: crate::engine::helpers::installed(
+                probe.env.get("PATH").map(String::as_str),
+            ),
             board: Board::new(
                 ui_state.collapsed.clone(),
                 ui_state.pinned.clone(),
@@ -387,6 +402,9 @@ impl Inspector {
                 self.notice = Some((true, "copied".to_string()));
             }
             self.perform(act);
+            if self.closing {
+                ui.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
         }
     }
 }
@@ -414,6 +432,50 @@ impl Inspector {
         } else {
             text.to_string()
         }
+    }
+
+    /// The programs that do the jobs stlx does not, if they are installed.
+    ///
+    /// **Each one ends the launch first, and the label says so.** A tool that
+    /// writes into a prefix while a game boots out of it is the state worth
+    /// avoiding, and a button that quietly cancelled a launch to open
+    /// something would be the surprise that gets a launch-path tool deleted.
+    /// With nothing waiting — `stlx last --gui` — there is no launch to stop
+    /// and the wording drops it.
+    fn helpers(&mut self, ui: &mut egui::Ui) -> Option<Act> {
+        if self.helpers.is_empty() {
+            return None;
+        }
+        let waiting = self.mode == Mode::Inspect;
+        let mut act = None;
+        // Shut by default: this is a place to go when something is wrong, not
+        // part of reading a launch.
+        section_open(ui, "Tools", false, &self.board, |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            grid(ui, "helpers", 2, |ui| {
+                for helper in &self.helpers {
+                    let label = if waiting {
+                        format!("stop and open {}", helper.name)
+                    } else {
+                        format!("open {}", helper.name)
+                    };
+                    if ui
+                        .button(label)
+                        .on_hover_text(if waiting {
+                            "this game will NOT start; stlx closes and the program opens"
+                        } else {
+                            "nothing is waiting on this window"
+                        })
+                        .clicked()
+                    {
+                        act = Some(Act::Instead(helper.path.display().to_string()));
+                    }
+                    ui.weak(helper.what);
+                    ui.end_row();
+                }
+            });
+        });
+        act
     }
 
     /// What is on screen: the truth, or the version safe to paste.
@@ -766,6 +828,9 @@ impl Inspector {
         }
         if self.board.drawing("Environment") {
             act = self.environment(ui).or(act);
+        }
+        if self.board.drawing("Tools") {
+            act = self.helpers(ui).or(act);
         }
         if self.board.drawing("Unresolved") {
             self.unresolved(ui);
@@ -1256,6 +1321,41 @@ impl Inspector {
             // already about to start this title, and a second copy launched
             // from the window that is holding the first is a footgun with no
             // upside. In `review` there is nothing waiting.
+            // The one action that stops a launch on purpose, and it is
+            // allowed for the same reason Cancel is: the cardinal rule
+            // forbids a FAILURE stopping a launch, never an instruction. The
+            // button says "stop and open", so it is an instruction.
+            //
+            // The launch ends BEFORE the program starts, which is the whole
+            // point — winetricks writing into a prefix that a game is booting
+            // out of is the state this avoids.
+            Act::Instead(program) => {
+                self.decision.set(Outcome::Cancel);
+                let mut command = std::process::Command::new(&program);
+                if let Some(prefix) = self
+                    .truth
+                    .prefix
+                    .as_ref()
+                    .filter(|p| p.exists)
+                    .map(|p| p.pfx_path.clone())
+                {
+                    // Only where the program reads it; a launcher does not.
+                    command.env("WINEPREFIX", prefix);
+                }
+                match command.spawn() {
+                    Ok(child) => {
+                        self.notice = Some((true, format!("started {program} ({})", child.id())));
+                        self.closing = true;
+                    }
+                    // Nothing has been cancelled from the launch's point of
+                    // view until the window closes, so a failed spawn leaves
+                    // everything as it was.
+                    Err(e) => {
+                        self.decision.set(Outcome::Continue);
+                        self.notice = Some((false, format!("could not start {program}: {e}")));
+                    }
+                }
+            }
             Act::Run(command) => {
                 if self.mode == Mode::Review {
                     self.notice = Some(run_detached(&command));
@@ -3429,6 +3529,49 @@ mod window {
                 .expect("to write the frame");
         }
         println!("wrote {} frames to {}", script.len(), dir.display());
+    }
+
+    #[test]
+    fn a_tool_button_says_it_stops_the_launch() {
+        // The wording is the safety feature. A button that quietly cancelled
+        // a launch to open something else is the surprise that gets a
+        // launch-path tool deleted, and the cardinal rule permits stopping
+        // only when it was asked for — so it has to be asked for in words.
+        let dir = std::env::temp_dir().join(format!("stlx-toolbtn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("winetricks"), "#!/bin/sh\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.join("winetricks"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+
+        let mut probe = crate::engine::input::LaunchInput::from_process(Vec::new(), true);
+        probe.env.insert("PATH".to_string(), dir.display().to_string());
+
+        let mut app = Inspector::new(
+            recorded(),
+            Mode::Inspect,
+            None,
+            true,
+            probe,
+            &crate::uistate::UiState {
+                collapsed: [("Tools".to_string(), true)].into_iter().collect(),
+                ..Default::default()
+            },
+        );
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1100.0, 900.0))
+            .build_eframe(move |_cc| {
+                std::mem::replace(&mut app, inspector(Default::default()))
+            });
+        h.run_steps(4);
+
+        let labels: Vec<String> = drawn(&h).into_iter().map(|(l, _)| l).collect();
+        assert!(
+            labels.iter().any(|l| l == "stop and open winetricks"),
+            "the button must say the launch stops:\n{}",
+            labels.join("\n")
+        );
     }
 
     #[test]

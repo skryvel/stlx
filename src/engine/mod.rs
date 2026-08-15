@@ -8,6 +8,7 @@ pub mod filesystems;
 pub mod gamepad;
 pub mod gate;
 pub mod gpu;
+pub mod helpers;
 pub mod identity;
 pub mod input;
 pub mod input_devices;
