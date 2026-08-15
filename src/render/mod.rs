@@ -55,6 +55,8 @@ pub fn storage_rows(filesystems: &[Filesystem]) -> Vec<StorageRow> {
                 fstype: fs.fstype.clone(),
                 mount_point: fs.mount_point.clone(),
                 concern: fs.concern.clone(),
+                available_bytes: fs.available_bytes,
+                total_bytes: fs.total_bytes,
             }),
         }
     }
@@ -73,11 +75,108 @@ pub struct StorageRow {
     pub fstype: String,
     pub mount_point: String,
     pub concern: Option<String>,
+    pub available_bytes: Option<u64>,
+    pub total_bytes: Option<u64>,
 }
 
 impl StorageRow {
     pub fn where_(&self) -> String {
-        format!("{} on {}", self.fstype, self.mount_point)
+        let mut out = format!("{} on {}", self.fstype, self.mount_point);
+        if let Some(free) = self.available_bytes {
+            out.push_str(&format!("  —  {} free", size(free)));
+            if let Some(total) = self.total_bytes.filter(|t| *t > 0) {
+                out.push_str(&format!(" of {}", size(total)));
+            }
+        }
+        out
+    }
+
+    /// Whether this is little enough room to break the launch.
+    ///
+    /// **A fixed floor, not a percentage.** What needs the space is fixed too:
+    /// a Proton prefix is about a gigabyte before a game writes anything, and
+    /// a shader cache grows into several. Five percent of a 4 TB drive is
+    /// plenty and five percent of a 128 GB Deck is not, so the percentage
+    /// would warn on the wrong machine.
+    pub fn cramped(&self) -> Option<String> {
+        const FLOOR: u64 = 2 * 1024 * 1024 * 1024;
+        let free = self.available_bytes?;
+        (free < FLOOR).then(|| {
+            format!(
+                "{} left. A new prefix is about a gigabyte before the game writes anything, \
+                 and shader caches grow into several — a launch that runs out mid-write \
+                 leaves a half-built prefix rather than an error.",
+                size(free)
+            )
+        })
+    }
+}
+
+/// Bytes, in the units a person uses.
+///
+/// Powers of 1024 with the shorter names, which is what every Linux tool a
+/// reader will compare this against prints.
+pub fn size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else if value < 10.0 {
+        format!("{value:.1} {}", UNITS[unit])
+    } else {
+        format!("{value:.0} {}", UNITS[unit])
+    }
+}
+
+#[cfg(test)]
+mod space_tests {
+    use super::*;
+
+    fn row(available: Option<u64>, total: Option<u64>) -> StorageRow {
+        StorageRow {
+            what: "prefix".to_string(),
+            fstype: "btrfs".to_string(),
+            mount_point: "/".to_string(),
+            concern: None,
+            available_bytes: available,
+            total_bytes: total,
+        }
+    }
+
+    #[test]
+    fn sizes_read_the_way_every_other_tool_prints_them() {
+        assert_eq!(size(0), "0 B");
+        assert_eq!(size(999), "999 B");
+        assert_eq!(size(1024), "1.0 KB");
+        assert_eq!(size(1024 * 1024 * 3 / 2), "1.5 MB");
+        assert_eq!(size(42 * 1024 * 1024 * 1024), "42 GB");
+        assert_eq!(size(2 * 1024_u64.pow(4)), "2.0 TB");
+    }
+
+    #[test]
+    fn a_floor_rather_than_a_percentage() {
+        // Five percent of a 4 TB drive is plenty; five percent of a Deck is
+        // not. What needs the room — a prefix, a shader cache — is a fixed
+        // size, so the test is too.
+        let deck = row(Some(6 * 1024 * 1024 * 1024), Some(118 * 1024 * 1024 * 1024));
+        assert_eq!(deck.cramped(), None, "6 GB is room to work in");
+
+        let tight = row(Some(900 * 1024 * 1024), Some(4 * 1024_u64.pow(4)));
+        let warning = tight.cramped().expect("under a gigabyte is not");
+        assert!(warning.contains("900 MB"), "say how much is left: {warning}");
+    }
+
+    #[test]
+    fn nothing_measured_says_nothing() {
+        // A prefix that has never been created has no filesystem to measure,
+        // and a made-up number is worse than no row.
+        assert_eq!(row(None, None).cramped(), None);
+        assert!(!row(None, None).where_().contains("free"));
     }
 }
 
@@ -116,6 +215,8 @@ mod tests {
             mount_point: mount.to_string(),
             fstype: "btrfs".to_string(),
             concern: None,
+            available_bytes: None,
+            total_bytes: None,
         }
     }
 

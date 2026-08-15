@@ -1375,7 +1375,10 @@ impl Inspector {
                     ui.end_row();
                     // The concern is the reason the section exists, so it is
                     // not hidden behind a hover or an expander.
-                    if let Some(c) = &shown.concern {
+                    for c in [shown.concern.as_deref(), shown.cramped().as_deref()]
+                        .into_iter()
+                        .flatten()
+                    {
                         ui.label("");
                         ui.add(
                             egui::Label::new(

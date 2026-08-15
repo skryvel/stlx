@@ -234,6 +234,8 @@ mod tests {
             mount_point: mount.to_string(),
             fstype: "btrfs".to_string(),
             concern: None,
+            available_bytes: None,
+            total_bytes: None,
         }
     }
 

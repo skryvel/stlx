@@ -82,7 +82,7 @@ pub fn render(snap: &Snapshot) -> String {
         section(&mut o, "STORAGE");
         for r in crate::render::storage_rows(&snap.filesystems) {
             let _ = writeln!(o, "  {:<14} {}", r.what, r.where_());
-            if let Some(c) = r.concern {
+            for c in [r.concern.as_deref(), r.cramped().as_deref()].into_iter().flatten() {
                 let _ = writeln!(o, "  {:<14} ! {c}", "");
             }
         }

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever the document shape changes. Old snapshots are DISCARDED,
 /// never migrated — they are derived and disposable (spec §5.1).
-pub const SCHEMA_VERSION: u32 = 11;
+pub const SCHEMA_VERSION: u32 = 12;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -200,6 +200,15 @@ pub struct Filesystem {
     pub fstype: String,
     /// Set only for filesystems with a known failure mode under wine.
     pub concern: Option<String>,
+    /// Bytes available to this user, and the filesystem's size.
+    ///
+    /// Available rather than free: the two differ by the reserve root keeps,
+    /// and reporting the larger number would say there is room for a shader
+    /// cache that cannot be written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
 }
 
 /// Every origin an environment variable can have, in display order.

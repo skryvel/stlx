@@ -32,7 +32,7 @@ pub fn detect(input: &LaunchInput) -> (Vec<Filesystem>, Vec<EngineError>) {
         );
     };
 
-    (classify(&parse(&text), targets), Vec::new())
+    (classify(&parse(&text), targets, Some(input)), Vec::new())
 }
 
 /// What is worth locating, prefix first: it is the one that genuinely needs
@@ -56,17 +56,26 @@ fn targets(env: &BTreeMap<String, String>) -> Vec<(&'static str, String)> {
 fn classify(
     mounts: &[(String, String)],
     targets: Vec<(&'static str, String)>,
+    input: Option<&LaunchInput>,
 ) -> Vec<Filesystem> {
     targets
         .into_iter()
         .filter_map(|(what, path)| {
             let (mount_point, fstype) = owner(mounts, &path)?;
+            // Measured through the launch's view of the filesystem, so a
+            // fixture measures its own tree or nothing at all.
+            let (available_bytes, total_bytes) = match input {
+                Some(i) => space(&i.resolve(&path)),
+                None => (None, None),
+            };
             Some(Filesystem {
                 what: what.to_string(),
                 path,
                 mount_point: mount_point.clone(),
                 fstype: fstype.clone(),
                 concern: concern(fstype).map(str::to_string),
+                available_bytes,
+                total_bytes,
             })
         })
         .collect()
@@ -162,6 +171,37 @@ fn concern(fstype: &str) -> Option<&'static str> {
     })
 }
 
+/// How much room is left where this launch writes.
+///
+/// **Available, not free.** `statvfs` reports both: `f_bfree` counts blocks
+/// nobody is using, `f_bavail` counts the ones this user may actually have.
+/// The difference is the reserve the filesystem keeps for root — typically 5%,
+/// which on a 2 TB drive is 100 GB of space a game cannot write a byte into.
+/// Reporting the larger number would promise room for a shader cache that will
+/// fail to write.
+///
+/// Silent when the path is not there. A prefix that has never been created has
+/// no filesystem to measure, and a made-up number is worse than no row.
+fn space(path: &std::path::Path) -> (Option<u64>, Option<u64>) {
+    let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else {
+        return (None, None);
+    };
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `c_path` is a NUL-terminated C string that outlives the call,
+    // and `stat` is a valid, fully owned statvfs for the kernel to fill in.
+    if unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) } != 0 {
+        return (None, None);
+    }
+
+    // `f_frsize` is the fragment size, which is what the block counts are in;
+    // `f_bsize` is the preferred I/O size and is NOT the same number.
+    let unit = stat.f_frsize as u64;
+    (
+        Some(stat.f_bavail as u64 * unit),
+        Some(stat.f_blocks as u64 * unit),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,7 +274,7 @@ mod tests {
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
 
-        let found = classify(&parse(SAMPLE), targets(&env));
+        let found = classify(&parse(SAMPLE), targets(&env), None);
         let what: Vec<&str> = found.iter().map(|f| f.what.as_str()).collect();
         assert_eq!(what, ["prefix", "game"], "the prefix is the one that matters most");
         assert_eq!(found[0].fstype, "ntfs3");
@@ -255,7 +295,7 @@ mod tests {
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
 
-        let found = classify(&parse(SAMPLE), targets(&env));
+        let found = classify(&parse(SAMPLE), targets(&env), None);
         let what: Vec<&str> = found.iter().map(|f| f.what.as_str()).collect();
         assert_eq!(what, ["prefix", "game", "steam"]);
         // And they really are different filesystems, which is the point.
@@ -270,7 +310,7 @@ mod tests {
                 .into_iter()
                 .collect();
 
-        let found = classify(&parse(SAMPLE), targets(&env));
+        let found = classify(&parse(SAMPLE), targets(&env), None);
         assert_eq!(found[0].fstype, "btrfs");
         assert!(found[0].concern.is_none(), "btrfs needs no warning label");
     }
@@ -283,5 +323,41 @@ mod tests {
         let (found, errors) = detect(&input);
         assert!(found.is_empty());
         assert_eq!(errors.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod space_tests {
+    use super::*;
+
+    #[test]
+    fn what_is_measured_matches_what_df_reports() {
+        // Against the real root filesystem, because the arithmetic is the
+        // part that goes wrong: `f_frsize` is the fragment size the block
+        // counts are in, and `f_bsize` — the preferred I/O size sitting right
+        // beside it — is a different number that looks just as plausible.
+        let (available, total) = space(std::path::Path::new("/"));
+        let (available, total) = (available.unwrap(), total.unwrap());
+
+        let df = std::process::Command::new("df")
+            .args(["-B1", "--output=avail,size", "/"])
+            .output();
+        let Ok(df) = df else { return };
+        let text = String::from_utf8_lossy(&df.stdout);
+        let Some(line) = text.lines().nth(1) else { return };
+        let mut fields = line.split_whitespace().filter_map(|f| f.parse::<u64>().ok());
+        let (Some(df_avail), Some(df_size)) = (fields.next(), fields.next()) else {
+            return;
+        };
+
+        assert_eq!(total, df_size, "size disagrees with df");
+        // Available moves between the two calls on a live filesystem; a
+        // gigabyte of slack is far tighter than the 20x error a wrong unit
+        // would produce.
+        let slack = 1024 * 1024 * 1024;
+        assert!(
+            available.abs_diff(df_avail) < slack,
+            "available {available} is not near df's {df_avail}"
+        );
     }
 }
