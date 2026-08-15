@@ -38,6 +38,15 @@ pub struct UiState {
     /// its own. egui already binds Ctrl+= / Ctrl+- / Ctrl+0 to this, so the
     /// buttons in the header drive the same value the keyboard does.
     pub zoom: f32,
+    /// Light instead of dark.
+    ///
+    /// A setting rather than "follow the desktop", because following it is not
+    /// available: the cross-desktop answer is the xdg-desktop-portal
+    /// `org.freedesktop.appearance` colour-scheme, and winit reads that only
+    /// on the web — on Linux its window theme is the compositor's decoration
+    /// hint, so egui reports no system theme at all here. A switch that works
+    /// beats a preference that silently does nothing.
+    pub light: bool,
     /// The section kept above the report, if any.
     ///
     /// One, not a list, and vertical rather than a second column: the report
@@ -84,6 +93,7 @@ impl Default for UiState {
             // and it sits on the same 0.1 grid the keyboard shortcuts step
             // along, so the first press of `-` is one step and not a jump.
             zoom: 1.2,
+            light: false,
             pinned: None,
             buttons: Vec::new(),
             collapsed: Default::default(),
@@ -141,6 +151,7 @@ mod tests {
             wrap: false,
             size: Some((1234.0, 567.0)),
             zoom: 1.4,
+            light: true,
             pinned: Some("Chain".to_string()),
             buttons: vec![Button { section: "logs".into(), label: "proton".into() }],
             collapsed: [("Chain".to_string(), false)].into_iter().collect(),

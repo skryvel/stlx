@@ -181,6 +181,9 @@ struct Inspector {
     /// Which of the two is on screen. Off by default: the common case is
     /// reading your own report, where `<home>` is strictly worse.
     anonymous: bool,
+    /// Light instead of dark. Persisted, because a room does not change back
+    /// between launches.
+    light: bool,
     /// Wrap long values, or cut them at the edge with a `…`.
     ///
     /// On by default, because a truncated path is not an answer. Off is for
@@ -262,6 +265,7 @@ impl Inspector {
             anon,
             scrubber,
             anonymous: ui_state.anonymous,
+            light: ui_state.light,
             wrap: ui_state.wrap,
             mode,
             editing,
@@ -584,6 +588,7 @@ impl Inspector {
             // Ctrl+- change it without going through our buttons, and a field
             // would remember the wrong number for exactly those readers.
             zoom,
+            light: self.light,
             pinned: self.board.pin(),
             buttons: self.board.buttons(),
             collapsed: self.board.snapshot(),
@@ -591,6 +596,15 @@ impl Inspector {
 
         // Set once per frame, before anything reads it.
         self.board.filtering.set(!self.filter.is_empty());
+
+        // Applied every frame rather than on the change: egui's theme is
+        // context state, and setting it only when the checkbox moves would
+        // lose it to anything that resets the style.
+        ui.ctx().set_theme(if self.light {
+            egui::ThemePreference::Light
+        } else {
+            egui::ThemePreference::Dark
+        });
 
         // Everything up here is a control, never a value, and a control that
         // wraps folds `keep this snapshot` into a column of letters — which is
@@ -816,7 +830,9 @@ impl Inspector {
                 }
                 ui.checkbox(&mut self.anonymous, "anonymous")
                     .on_hover_text("replace your home, username and library paths, for pasting");
-                ui.checkbox(&mut self.wrap, "wrap")
+                ui.checkbox(&mut self.light, "light")
+                .on_hover_text("for a room with daylight in it");
+            ui.checkbox(&mut self.wrap, "wrap")
                     .on_hover_text("off: one line per value, cut at the edge — hover for the rest");
                 text_size(ui);
                 // Only in `inspect`: in `review` the snapshot already exists
@@ -3226,8 +3242,12 @@ mod window {
         // Anonymised as well, belt and braces: the fixture is already
         // scrubbed, and this is what the report looks like when someone
         // pastes it into a bug report, which is the honest thing to show.
-        let shots: [(&str, crate::uistate::UiState); 2] = [
+        let shots: [(&str, crate::uistate::UiState); 3] = [
             ("window", crate::uistate::UiState::default()),
+            (
+                "light",
+                crate::uistate::UiState { light: true, ..Default::default() },
+            ),
             (
                 "anonymous",
                 crate::uistate::UiState { anonymous: true, ..Default::default() },
