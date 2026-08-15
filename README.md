@@ -96,6 +96,16 @@ stlx last 813780 --anonymous  # with your home, username and paths replaced
 stlx diff 813780              # what changed since last time
 ```
 
+```
+stlx bundle 813780            # its logs and report, scrubbed, in one folder
+```
+
+`bundle` collects the logs this launch names — Proton's beside your home
+directory, DXVK's next to the executable, whichever others exist — with the
+report and the snapshot, scrubbed, in a directory you can hand over whole. It
+saves hunting them down one at a time, and again on the next round of the same
+issue.
+
 `diff` is the "it worked yesterday" tool — it is a structural diff, so it says
 *Proton changed* rather than making you spot it in two walls of text.
 
@@ -114,8 +124,16 @@ documentation for whatever it belongs to. The same commands are single
 keypresses on the focused row, and `?` lists them.
 
 Right-click a section heading to keep it above the report while you scroll the
-rest. `Tab` moves between values, and so does a gamepad — see
-[Away from a desk](#away-from-a-desk).
+rest, or press `B` on a row to keep **that** above it as a button — one press for
+the thing you do every time, whichever section it came from. `Tab` moves between
+values, and so does a gamepad — see [Away from a desk](#away-from-a-desk).
+
+The prefix section says what built it and what this launch wants, which is the
+warning you want before a compat-tool change: differing versions mean Proton
+works on the prefix first, and a downgrade means it builds a new one. On request
+it will also read the graphics DLLs and say which are DXVK, VKD3D-Proton or
+wine's own — the substitution is invisible from the path, since they all live
+where wine's would.
 
 ### Look inside the prefix
 
@@ -145,6 +163,10 @@ games enumerate controllers once at startup and never notice one plugged in late
 Both are a re-launch you did not need. Every wait is **bounded, visible, skippable
 and opt-in**, and expiry starts the game — the cardinal rule holds here too.
 
+Both are also settings, so the window can turn them on for a game or for all of
+them. A wait is decided before the window opens, so a change there applies to the
+next launch, and it says so.
+
 **Drive the window with a gamepad.** `stlx` reads `/dev/input` directly, so a pad or
 a wheel moves between values, opens their menus and runs the commands on them with no
 mouse involved. Every button activates; none of them cancels, so a stray press cannot
@@ -155,7 +177,9 @@ stlx controller        # what your gamepad actually sends, if it seems not to
 ```
 
 The text starts larger than a desktop app's for the same reason, and `-` and `+`
-change it.
+change it. There is a `light` toggle for a room with daylight in it — a switch
+rather than following the desktop, because the portal that would answer that is
+not readable from here without a D-Bus dependency.
 
 **On a Steam Deck**: the binary's glibc floor covers SteamOS, the default window fits
 1280×800, and the whole interface is reachable from the pad. **I have not run it on a
@@ -219,6 +243,17 @@ would actually work.
 Steam's *force a specific compatibility tool* dropdown holds one value. stlx gives
 that choice back per game, previews what Steam would otherwise pick, and sorts tools
 that want a different runtime than your launch has to the bottom, saying so on each.
+
+It can also hold a **rule instead of a build**:
+
+```toml
+[games.813780]
+compat_tool = "newest:proton-cachyos"
+```
+
+Installing a newer build then changes what runs, without going back into any
+dropdown — the half of that job everybody skips. Offered in the picker for every
+family you have more than one of, and it says which build it means today.
 
 ---
 
