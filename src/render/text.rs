@@ -162,6 +162,21 @@ pub fn render(snap: &Snapshot) -> String {
         }
     }
 
+    if !snap.container.is_empty() {
+        section(&mut o, "CONTAINER");
+        for f in &snap.container {
+            let _ = writeln!(o, "  {:<12} {}", f.what, f.detail);
+            if let Some(c) = &f.concern {
+                let _ = writeln!(o, "  {:<12} ! {c}", "");
+            }
+        }
+        for key in crate::engine::container::OVERRIDES {
+            if let Some(v) = snap.env.iter().find(|v| &v.key == key) {
+                let _ = writeln!(o, "  {:<12} {}={}", "override", v.key, elide(&v.value));
+            }
+        }
+    }
+
     if !snap.overlay.is_empty() {
         section(&mut o, "OVERLAY");
         for f in &snap.overlay {

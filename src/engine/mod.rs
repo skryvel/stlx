@@ -3,6 +3,7 @@ pub mod audio;
 pub mod chain;
 pub mod commands;
 pub mod compat_tools;
+pub mod container;
 pub mod env;
 pub mod filesystems;
 pub mod gamepad;
@@ -92,6 +93,7 @@ pub fn build_snapshot(input: &LaunchInput) -> Snapshot {
     snap.audio = audio::inspect(input);
     // After the chain: the per-game config file is named for the executable.
     snap.overlay = overlay::inspect(input, &snap.chain);
+    snap.container = container::inspect(input, &snap.chain);
 
     let (vulkan, errs) = vulkan::inspect(input);
     snap.vulkan = vulkan;

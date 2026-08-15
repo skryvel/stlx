@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever the document shape changes. Old snapshots are DISCARDED,
 /// never migrated — they are derived and disposable (spec §5.1).
-pub const SCHEMA_VERSION: u32 = 12;
+pub const SCHEMA_VERSION: u32 = 13;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -55,6 +55,10 @@ pub struct Snapshot {
     pub audio: Vec<Fact>,
     /// MangoHUD, and which of its three config files will actually be read.
     pub overlay: Vec<Fact>,
+    /// Whether anything else can be run inside this launch's container.
+    /// Empty for a launch that has no container.
+    #[serde(default)]
+    pub container: Vec<Fact>,
     pub logs: Vec<LogTarget>,
     pub commands: Commands,
 
@@ -289,6 +293,7 @@ impl Snapshot {
             vr: Vec::new(),
             audio: Vec::new(),
             overlay: Vec::new(),
+            container: Vec::new(),
             logs: Vec::new(),
             commands: Commands::default(),
             argv_lossy: false,

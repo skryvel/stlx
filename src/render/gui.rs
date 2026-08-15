@@ -931,6 +931,16 @@ impl Inspector {
                 .facts(ui, "Audio", &self.view().audio, crate::engine::audio::OVERRIDES)
                 .or(act);
         }
+        if self.board.drawing("Container") {
+            act = self
+                .facts(
+                    ui,
+                    "Container",
+                    &self.view().container,
+                    crate::engine::container::OVERRIDES,
+                )
+                .or(act);
+        }
         if self.board.drawing("Overlay") {
             act = self
                 .facts(ui, "Overlay", &self.view().overlay, crate::engine::overlay::OVERRIDES)
@@ -4353,7 +4363,18 @@ pub enum Watched {
 /// So it says what is running, for how long, and offers to stop it — and gets
 /// out of the way. Everything else worth knowing about a running game reads
 /// from `/proc`, which the CLI can do without holding a window open.
-pub fn watch(pid: u32, started: std::time::Instant) -> Watched {
+/// What is needed to run something inside the game's container.
+#[derive(Clone)]
+pub struct Inside {
+    /// `steam-runtime-launch-client`, from the runtime this launch used.
+    pub client: String,
+    /// The bus name the service registers, which is the appid.
+    pub appid: u64,
+    /// The Proton that runs a Windows executable, from this launch's chain.
+    pub proton: Option<String>,
+}
+
+pub fn watch(pid: u32, started: std::time::Instant, inside: Option<Inside>) -> Watched {
     let outcome = std::rc::Rc::new(std::cell::Cell::new(Watched::Ran));
     let out = std::rc::Rc::clone(&outcome);
 
@@ -4363,6 +4384,9 @@ pub fn watch(pid: u32, started: std::time::Instant) -> Watched {
             .with_title("stlx — running"),
         ..Default::default()
     };
+
+    let mut target = String::new();
+    let mut said: Option<(bool, String)> = None;
 
     let _ = eframe::run_ui_native("stlx — running", options, move |ui, _frame| {
         // A clock is the whole reason to repaint.
@@ -4387,10 +4411,66 @@ pub fn watch(pid: u32, started: std::time::Instant) -> Watched {
                 }
                 ui.weak("closing this window leaves the game running");
             });
+
+            // The one thing that can only be done from HERE. A container
+            // exists while the game does, and a program run inside it shares
+            // the game's namespaces and its wineserver — which is the
+            // difference between an injector that sees the game and one that
+            // sees nothing at all.
+            if let Some(inside) = &inside {
+                ui.add_space(10.0);
+                ui.separator();
+                ui.weak("run inside the game's container");
+                ui.horizontal(|ui| {
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut target)
+                            .hint_text("a Windows .exe, or a Linux command")
+                            .desired_width(240.0),
+                    );
+                    if ui.button("run").clicked() && !target.trim().is_empty() {
+                        said = Some(launch_inside(inside, target.trim()));
+                    }
+                });
+                if let Some((ok, message)) = &said {
+                    let colour = if *ok {
+                        ui.visuals().weak_text_color()
+                    } else {
+                        ui.visuals().error_fg_color
+                    };
+                    ui.colored_label(colour, message);
+                }
+            }
         }
     });
 
     outcome.get()
+}
+
+/// Hand a command to the launcher service running beside the game.
+///
+/// A `.exe` goes through the same Proton this launch used, because inside the
+/// container that is what runs Windows programs — and it is the same prefix,
+/// so an injector finds the game's wineserver rather than a fresh one.
+fn launch_inside(inside: &Inside, target: &str) -> (bool, String) {
+    let mut command = std::process::Command::new(&inside.client);
+    command.arg(format!("--bus-name=com.steampowered.App{}", inside.appid));
+    command.arg("--");
+
+    if target.to_ascii_lowercase().ends_with(".exe") {
+        let Some(proton) = &inside.proton else {
+            return (false, "no Proton in this launch to run an .exe with".to_string());
+        };
+        command.arg(proton).arg("run").arg(target);
+    } else {
+        command.arg("sh").arg("-c").arg(target);
+    }
+    detach(&mut command);
+
+    match command.spawn() {
+        Ok(child) => (true, format!("asked the container to run it ({})", child.id())),
+        Err(e) => (false, format!("could not reach the container: {e}")),
+    }
 }
 
 /// Seconds as something a person reads at a glance.

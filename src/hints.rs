@@ -194,6 +194,18 @@ pub const HINTS: &[Hint] = &[
         details: None,
         kind: Kind::Toggle,
     },
+    Hint {
+        name: "STEAM_COMPAT_LAUNCHER_SERVICE",
+        hint: "Run a launcher service beside the game so other programs can be started inside its container.",
+        details: Some(
+            "A game under the Steam Linux Runtime is in its own namespaces with its own \
+             wineserver, so a Windows tool started next to it finds nothing to work with. \
+             With this set, Valve's launch client can run a command INSIDE that container — \
+             which is what an injector or a second .exe needs. `proton` covers any Proton \
+             version; the other values are for the container runtimes themselves.",
+        ),
+        kind: Kind::Enum(&["proton", "container-runtime", "scout-in-container"]),
+    },
     // ---- Overlay -----------------------------------------------------
     Hint {
         name: "MANGOHUD",

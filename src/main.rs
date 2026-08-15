@@ -186,6 +186,10 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     let mut cancelled = false;
     // Programs the window started to live only as long as the game.
     let mut close_after: Vec<u32> = Vec::new();
+    // What the running window needs to reach into the container. Captured
+    // where the snapshot exists, which is inside the guarded block below.
+    #[cfg(feature = "gui")]
+    let mut inside: Option<stlx::render::gui::Inside> = None;
     // Config can prepend wrappers or swap the Proton, so the command that
     // finally execs is NOT the one we were given, and the environment the game
     // inherits is not this process's. Both have to come back out of the
@@ -377,6 +381,30 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
         if !save {
             return;
         }
+        // Only when the service was actually asked for: without it nothing is
+        // listening, and a button that fails every time it is pressed is
+        // worse than one that is not there.
+        #[cfg(feature = "gui")]
+        if snap
+            .container
+            .iter()
+            .any(|f| f.what == "launcher service" && !f.detail.starts_with("off"))
+        {
+            inside = snap
+                .container
+                .iter()
+                .find(|f| f.what == "launch client")
+                .map(|f| stlx::render::gui::Inside {
+                    client: f.detail.clone(),
+                    appid: snap.appid,
+                    proton: snap
+                        .chain
+                        .iter()
+                        .find(|l| l.role == "proton")
+                        .map(|l| l.path.clone()),
+                });
+        }
+
         if let Err(e) = stlx::store::write(&input.state_root, &snap, parsed.options.keep) {
             // Nowhere else for this to go: there is no log file by design, and
             // a dialog would be worse than useless in a launch path. Steam
@@ -409,6 +437,9 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     // has no failure modes of its own: the game's exit status IS ours, and
     // there is no stlx left to misbehave.
     if parsed.options.watch {
+        #[cfg(feature = "gui")]
+        supervise(command, &final_env, &close_after, inside);
+        #[cfg(not(feature = "gui"))]
         supervise(command, &final_env, &close_after);
     }
 
@@ -900,7 +931,12 @@ fn exec(command: &[OsString], env: &[(String, String)]) -> ! {
 /// crashed must not look like a game that finished — which is the one way
 /// supervising could quietly change what the rest of the system sees.
 #[cfg(feature = "gui")]
-fn supervise(command: &[OsString], env: &[(String, String)], close_after: &[u32]) {
+fn supervise(
+    command: &[OsString],
+    env: &[(String, String)],
+    close_after: &[u32],
+    inside: Option<stlx::render::gui::Inside>,
+) {
     let started = std::time::Instant::now();
     let child = std::process::Command::new(&command[0])
         .args(&command[1..])
@@ -915,7 +951,7 @@ fn supervise(command: &[OsString], env: &[(String, String)], close_after: &[u32]
         }
     };
 
-    let outcome = stlx::render::gui::watch(child.id(), started);
+    let outcome = stlx::render::gui::watch(child.id(), started, inside);
     if outcome == stlx::render::gui::Watched::Stop {
         // Asked for, so it is an instruction rather than a failure. The game
         // gets a chance to save: SIGTERM, and the wait below is what actually
@@ -939,6 +975,7 @@ fn supervise(command: &[OsString], env: &[(String, String)], close_after: &[u32]
     std::process::exit(code);
 }
 
+#[cfg(not(feature = "gui"))]
 #[cfg(not(feature = "gui"))]
 fn supervise(_command: &[OsString], _env: &[(String, String)], _close_after: &[u32]) {}
 
