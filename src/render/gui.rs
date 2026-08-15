@@ -118,49 +118,15 @@ pub fn show(
         ..Default::default()
     };
 
+    let app = Inspector::new(snap, mode, editing, save, probe, &ui_state);
     // The window runs on this thread; results come back through shared cells
-    // rather than return values.
-    let decision = std::rc::Rc::new(std::cell::Cell::new(Outcome::Continue));
-    // Seeded from the caller's flag, so `--no-save` in launch options is not
-    // quietly re-enabled by a window nobody touched.
-    let save = std::rc::Rc::new(std::cell::Cell::new(save));
-    let edited: std::rc::Rc<std::cell::RefCell<Option<crate::config::Config>>> =
-        std::rc::Rc::new(std::cell::RefCell::new(None));
+    // rather than return values, so hold a handle to each before the app is
+    // moved into the closure.
+    let decision = std::rc::Rc::clone(&app.decision);
+    let save = std::rc::Rc::clone(&app.save);
+    let edited = std::rc::Rc::clone(&app.edited);
+    let final_state = std::rc::Rc::clone(&app.state);
 
-    let final_state = std::rc::Rc::new(std::cell::RefCell::new(ui_state.clone()));
-
-    let editor = crate::render::edit::Editor::new(
-        snap.key.clone(),
-        editing.as_ref().map(|e| e.path.clone()).unwrap_or_default(),
-    );
-    // Built once, up front. Toggling the view must not mean recomputing rules
-    // mid-frame, and the cost is one clone of a document already in memory.
-    let scrubber = crate::anon::Scrubber::from_snapshot(&snap);
-    let anon = scrubber.snapshot(&snap);
-    let app = Inspector {
-        appid: snap.appid,
-        key: snap.key.clone(),
-        truth: snap,
-        anon,
-        scrubber,
-        anonymous: ui_state.anonymous,
-        wrap: ui_state.wrap,
-        mode,
-        editing,
-        editor,
-        notice: None,
-        // Silent if there is no controller or no permission to read one: a
-        // window that will not open is worse than one you must use a mouse on.
-        pad: crate::engine::gamepad::Reader::open(&probe),
-        pad_seen: None,
-        collapsed: Collapsed::new(ui_state.collapsed.clone(), ui_state.pinned.clone()),
-        undo: Vec::new(),
-        state: std::rc::Rc::clone(&final_state),
-        filter: ui_state.filter.clone(),
-        decision: std::rc::Rc::clone(&decision),
-        save: std::rc::Rc::clone(&save),
-        edited: std::rc::Rc::clone(&edited),
-    };
     // Set before the first pass rather than from inside `body`, which would
     // draw one frame at the wrong size and then resize under the reader.
     let zoom = ui_state.zoom;
@@ -250,8 +216,72 @@ struct Inspector {
     edited: std::rc::Rc<std::cell::RefCell<Option<crate::config::Config>>>,
 }
 
+impl Inspector {
+    /// Everything the window needs, with nothing yet waiting on it.
+    ///
+    /// Separate from `show` so the same app can be driven by something other
+    /// than a compositor — a headless harness renders it to an image, which is
+    /// how this window is tested and how the screenshots in the README are
+    /// made. Both were previously impossible: the app only existed inside
+    /// `run_native`, so the only way to see it was to look at it.
+    fn new(
+        snap: Snapshot,
+        mode: Mode,
+        editing: Option<Editing>,
+        save: bool,
+        probe: crate::engine::input::LaunchInput,
+        ui_state: &crate::uistate::UiState,
+    ) -> Self {
+        let editor = crate::render::edit::Editor::new(
+            snap.key.clone(),
+            editing.as_ref().map(|e| e.path.clone()).unwrap_or_default(),
+        );
+        // Built once, up front. Toggling the view must not mean recomputing
+        // rules mid-frame, and the cost is one clone of a document already in
+        // memory.
+        let scrubber = crate::anon::Scrubber::from_snapshot(&snap);
+        let anon = scrubber.snapshot(&snap);
+        Inspector {
+            appid: snap.appid,
+            key: snap.key.clone(),
+            truth: snap,
+            anon,
+            scrubber,
+            anonymous: ui_state.anonymous,
+            wrap: ui_state.wrap,
+            mode,
+            editing,
+            editor,
+            notice: None,
+            // Silent if there is no controller or no permission to read one: a
+            // window that will not open is worse than one needing a mouse.
+            pad: crate::engine::gamepad::Reader::open(&probe),
+            pad_seen: None,
+            collapsed: Collapsed::new(ui_state.collapsed.clone(), ui_state.pinned.clone()),
+            undo: Vec::new(),
+            state: std::rc::Rc::new(std::cell::RefCell::new(ui_state.clone())),
+            filter: ui_state.filter.clone(),
+            decision: std::rc::Rc::new(std::cell::Cell::new(Outcome::Continue)),
+            // Seeded from the caller's flag, so `--no-save` in launch options
+            // is not quietly re-enabled by a window nobody touched.
+            save: std::rc::Rc::new(std::cell::Cell::new(save)),
+            edited: std::rc::Rc::new(std::cell::RefCell::new(None)),
+        }
+    }
+}
+
 impl eframe::App for Inspector {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
+    }
+}
+
+impl Inspector {
+    /// One pass of the whole window, given somewhere to draw it.
+    ///
+    /// The eframe `Frame` was already unused, so nothing here needs a real
+    /// window — which is what lets a harness run it.
+    fn draw(&mut self, ui: &mut egui::Ui) {
 
         // Steam asked to stop. Treated exactly like Cancel: an instruction,
         // not a failure, so the game does not start.
@@ -2364,6 +2394,178 @@ impl eframe::App for Gate {
 
         // Nothing here is event-driven, so ask for the next frame explicitly.
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+    }
+}
+
+/// The window, rendered without a compositor.
+///
+/// **Why this exists.** Every GUI change until now was verified by reasoning
+/// about egui's layout rules, and twice that was wrong in ways no test could
+/// see: controls drawn on top of the title, and then a header that took the
+/// whole window and left the report blank — which reached a tagged release.
+/// Both are obvious in a picture and invisible in the source.
+///
+/// The same harness makes the README's screenshots, from a recorded fixture
+/// rather than from whoever is holding the machine: the paths in the image are
+/// the fixture's, so no real home directory, username or library can leak into
+/// a document meant to be published.
+#[cfg(test)]
+mod window {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::NodeT;
+
+    /// A snapshot of a recorded launch — Hades under Proton in the Steam
+    /// Linux Runtime. Never the machine running the test.
+    fn recorded() -> Snapshot {
+        let input =
+            crate::engine::input::LaunchInput::from_fixture("tests/fixtures/slr-proton").unwrap();
+        crate::engine::build_snapshot(&input)
+    }
+
+    fn inspector(state: crate::uistate::UiState) -> Inspector {
+        Inspector::new(
+            recorded(),
+            Mode::Inspect,
+            None,
+            true,
+            crate::engine::input::LaunchInput::from_process(Vec::new(), true),
+            &state,
+        )
+    }
+
+    /// Run the window for a few passes and read back what it drew.
+    ///
+    /// More than one pass because egui settles over frames — a collapsing
+    /// header's openness is animated, and the first frame of a scroll area
+    /// does not know its own extent yet.
+    /// Run the real app for a few passes and read back what it drew.
+    ///
+    /// `build_eframe`, not `build_ui`: kittest's ui harness wraps the closure
+    /// in a frame of its own, so `available_rect` is not the viewport and the
+    /// panel geometry is not the real one — which is exactly the thing being
+    /// tested. Driving `eframe::App` runs the same code path as the window.
+    ///
+    /// `run_steps`, not `run`: this window asks for a repaint every frame on
+    /// purpose — it polls for Steam's Stop signal and for the gamepad — so
+    /// "run until it settles" never terminates, and `run` treats that as an
+    /// error. A fixed number of passes is what settling means here.
+    fn harness(state: crate::uistate::UiState) -> Harness<'static, Inspector> {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1100.0, 900.0))
+            .build_eframe(move |cc| {
+                // As `show` does, so the harness lays out at the same scale
+                // the window will.
+                cc.egui_ctx.set_zoom_factor(state.zoom);
+                inspector(state)
+            });
+        harness.run_steps(4);
+        harness
+    }
+
+    /// What is on screen, and where.
+    ///
+    /// The accessibility tree alone is NOT a test of visibility: laid-out
+    /// widgets appear in it whether or not they ended up inside the window.
+    /// That was measured, not assumed — the first version of this test passed
+    /// against the very bug it was written for. The rectangle is the fact that
+    /// matters, so it travels with the label.
+    fn drawn(harness: &Harness<'static, Inspector>) -> Vec<(String, egui::Rect)> {
+        harness
+            .root()
+            .children_recursive()
+            .filter_map(|n| {
+                n.accesskit_node().label().map(|l| (l.to_string(), n.rect()))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_window_actually_draws_the_report() {
+        // The blank-window bug, as a test. It would have failed on the commit
+        // that shipped: the header panel took the whole window and every
+        // section below it had nowhere to go.
+        let h = harness(crate::uistate::UiState::default());
+        let seen = drawn(&h);
+        let viewport = h.ctx.viewport_rect();
+        let joined: String = seen
+            .iter()
+            .map(|(l, r)| format!("{l}  @ y {:.0}..{:.0}", r.min.y, r.max.y))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        // Section headings, not values: the accessibility tree carries
+        // interactive nodes, and a heading is the button that opens one. It is
+        // the right thing to assert anyway — in the blank window the controls
+        // were still on screen and every section was gone.
+        // What THIS fixture produces. Storage and GPU are absent on purpose:
+        // the recording has no mount table and no sysfs, so those sections
+        // have nothing to say and correctly do not render. Listing them here
+        // would be asserting the fixture is a whole machine, which it is not.
+        let sections = [
+            "Runtime", "Chain", "Prefix", "Vulkan", "Kernel", "Audio", "Logs", "Commands",
+            "Environment", "Unresolved",
+        ];
+        for expected in sections {
+            assert!(
+                seen.iter().any(|(l, _)| l.contains(expected)),
+                "`{expected}` is not in the window at all. What is:\n{joined}"
+            );
+        }
+
+        // And the report has to START near the top.
+        //
+        // Presence in the tree is not visibility: laid-out widgets appear in
+        // it whether or not they ended up on screen. That was measured, not
+        // assumed — the first two versions of this test passed against the
+        // very bug they were written for, once because labels survive being
+        // pushed off-screen and once because kittest's ui harness wraps the
+        // app in a frame of its own instead of using the real panels.
+        //
+        // What does discriminate is where the report begins. Measured on the
+        // shipped bug, the first section started at y 429 of 900 because the
+        // header had taken the space; correct, it starts at 89. So: a header
+        // is a header, not a quarter of the page. Deliberately loose, because
+        // the number that matters is the order of magnitude, not the pixel.
+        let top = seen
+            .iter()
+            .filter(|(l, _)| sections.contains(&l.as_str()))
+            .map(|(_, r)| r.min.y)
+            .fold(f32::INFINITY, f32::min);
+        let budget = viewport.height() * 0.25;
+        assert!(
+            top < budget,
+            "the report does not start until y {top:.0}, past the {budget:.0} a header may \
+             have of a {:.0}-tall window. Something above it is taking the space:\n{joined}",
+            viewport.height(),
+        );
+    }
+
+    #[test]
+    fn the_report_is_the_bulk_of_the_window() {
+        // Deliberately coarse. The specific failure was one container taking
+        // all the space, and any future variant of that shows up as a report
+        // that has almost nothing in it — whatever the cause.
+        let labels = drawn(&harness(crate::uistate::UiState::default()));
+        assert!(
+            labels.len() > 15,
+            "only {} things drew; the window is nearly empty:\n{}",
+            labels.len(),
+            labels.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>().join("\n")
+        );
+    }
+
+    #[test]
+    fn a_pinned_section_is_drawn_once_and_not_twice() {
+        // The other half of the two-pass rule, from the outside this time:
+        // the unit test proves `drawing` answers correctly, this proves the
+        // window as a whole agrees with it.
+        let state = crate::uistate::UiState {
+            pinned: Some("Chain".to_string()),
+            ..Default::default()
+        };
+        let headings = drawn(&harness(state)).into_iter().filter(|(l, _)| l == "Chain").count();
+        assert_eq!(headings, 1, "pinned sections must not render in both passes");
     }
 }
 

@@ -36,3 +36,6 @@ lto = true
 # real lines, which is the whole debugging surface here — the alternative to a
 # backtrace in this project is a fixture, not a debugger.
 debug = "line-tables-only"
+
+[dev-dependencies]
+egui_kittest = { version = "0.36.1", features = ["wgpu", "snapshot", "eframe"] }
