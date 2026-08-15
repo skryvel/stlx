@@ -184,6 +184,8 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     }
 
     let mut cancelled = false;
+    // Programs the window started to live only as long as the game.
+    let mut close_after: Vec<u32> = Vec::new();
     // Config can prepend wrappers or swap the Proton, so the command that
     // finally execs is NOT the one we were given, and the environment the game
     // inherits is not this process's. Both have to come back out of the
@@ -326,11 +328,21 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
                 }),
                 save,
                 Some(stlx::uistate::path(&input.state_root)),
-                probe,
+                {
+                    // The window offers "close it when the game exits" only
+                    // when something will be alive to do the closing. Told
+                    // rather than guessed: it cannot see our flags.
+                    let mut probe = probe;
+                    if parsed.options.watch {
+                        probe.env.insert("STLX_WATCHING".to_string(), "1".to_string());
+                    }
+                    probe
+                },
             ) {
                 Ok(decision) => {
                     cancelled = decision.outcome == stlx::render::gui::Outcome::Cancel;
                     save = decision.save;
+                    close_after = decision.close_after;
                     // The whole reason the window hands config back: an edit
                     // made in front of a waiting game applies to THAT game,
                     // not to the next one (spec §3).
@@ -397,7 +409,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     // has no failure modes of its own: the game's exit status IS ours, and
     // there is no stlx left to misbehave.
     if parsed.options.watch {
-        supervise(command, &final_env);
+        supervise(command, &final_env, &close_after);
     }
 
     // The wrapped command when config supplied wrappers, the original
@@ -888,7 +900,7 @@ fn exec(command: &[OsString], env: &[(String, String)]) -> ! {
 /// crashed must not look like a game that finished — which is the one way
 /// supervising could quietly change what the rest of the system sees.
 #[cfg(feature = "gui")]
-fn supervise(command: &[OsString], env: &[(String, String)]) {
+fn supervise(command: &[OsString], env: &[(String, String)], close_after: &[u32]) {
     let started = std::time::Instant::now();
     let child = std::process::Command::new(&command[0])
         .args(&command[1..])
@@ -913,12 +925,22 @@ fn supervise(command: &[OsString], env: &[(String, String)]) {
     }
 
     let status = child.wait();
+
+    // Asked for when they were started, and the reason `--watch` had to exist
+    // for that answer to be available at all. SIGTERM rather than SIGKILL:
+    // these are ordinary programs with settings to write out.
+    for pid in close_after {
+        // SAFETY: a pid this process spawned. A dead one is an ESRCH we
+        // deliberately ignore — the program having closed itself is fine.
+        unsafe { libc::kill(*pid as i32, libc::SIGTERM) };
+    }
+
     let code = status.ok().and_then(|s| s.code()).unwrap_or(0);
     std::process::exit(code);
 }
 
 #[cfg(not(feature = "gui"))]
-fn supervise(_command: &[OsString], _env: &[(String, String)]) {}
+fn supervise(_command: &[OsString], _env: &[(String, String)], _close_after: &[u32]) {}
 
 fn usage() {
     usage_to(&mut std::io::stderr());

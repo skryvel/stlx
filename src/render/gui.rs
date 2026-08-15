@@ -72,8 +72,8 @@ enum Act {
     Swap(String, crate::render::edit::Scope),
     /// Go and look at the graphics DLLs in the prefix.
     ReadDlls,
-    /// Start a program instead of the game, ending the launch first.
-    Instead(String),
+    /// Start a program, and what that means for the launch.
+    Helper(String, When),
     /// Hand a path or a URL to the desktop.
     Open(String),
     /// Run a reconstructed command. `Review` only — see `perform`.
@@ -83,6 +83,12 @@ enum Act {
 /// What came back out of the window.
 pub struct Decision {
     pub outcome: Outcome,
+    /// Programs to end once the game does.
+    ///
+    /// Only reachable while watching, since something has to outlive the game
+    /// to do it — the supervising path is what makes this answer possible at
+    /// all.
+    pub close_after: Vec<u32>,
     /// Whether to leave a snapshot behind.
     ///
     /// The window can only ever turn this OFF: it starts from the caller's
@@ -127,6 +133,7 @@ pub fn show(
     };
 
     let app = Inspector::new(snap, mode, editing, save, probe, &ui_state);
+    let close_after = std::rc::Rc::clone(&app.close_after);
     // The window runs on this thread; results come back through shared cells
     // rather than return values, so hold a handle to each before the app is
     // moved into the closure.
@@ -157,6 +164,7 @@ pub fn show(
         outcome: decision.get(),
         save: save.get(),
         edited: edited.borrow_mut().take(),
+        close_after: close_after.borrow().clone(),
     })
 }
 
@@ -215,6 +223,11 @@ struct Inspector {
     pad: crate::engine::gamepad::Reader,
     /// Sections the reader has explicitly opened or shut.
     board: Board,
+    /// Whether this launch will be watched, which is what makes "close it
+    /// with the game" possible.
+    watching: bool,
+    /// Programs started to live only as long as the game does.
+    close_after: std::rc::Rc<std::cell::RefCell<Vec<u32>>>,
     /// Programs installed on this machine that stlx can hand off to.
     ///
     /// Read once, at construction: `PATH` does not change while a window is
@@ -305,6 +318,8 @@ impl Inspector {
             pad: crate::engine::gamepad::Reader::open(&probe),
             pad_seen: None,
             dlls: None,
+            watching: probe.env.contains_key("STLX_WATCHING"),
+            close_after: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
             helpers: crate::engine::helpers::installed(
                 probe.env.get("PATH").map(String::as_str),
             ),
@@ -481,22 +496,45 @@ impl Inspector {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             grid(ui, "helpers", 2, |ui| {
                 for helper in &self.helpers {
-                    let label = if waiting {
-                        format!("stop and open {}", helper.name)
-                    } else {
-                        format!("open {}", helper.name)
-                    };
-                    if ui
-                        .button(label)
-                        .on_hover_text(if waiting {
-                            "this game will NOT start; stlx closes and the program opens"
-                        } else {
-                            "nothing is waiting on this window"
-                        })
-                        .clicked()
-                    {
-                        act = Some(Act::Instead(helper.path.display().to_string()));
-                    }
+                    let program = helper.path.display().to_string();
+                    ui.horizontal(|ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        if ui
+                            .button(format!("open {}", helper.name))
+                            .on_hover_text("start it; the launch carries on")
+                            .clicked()
+                        {
+                            act = Some(Act::Helper(program.clone(), When::Alongside));
+                        }
+                        // Only where something will outlive the game to do
+                        // the closing. Offered greyed rather than hidden, so
+                        // the reason is visible rather than the option being
+                        // mysteriously absent on one machine.
+                        if waiting {
+                            let can = self.watching;
+                            if ui
+                                .add_enabled(
+                                    can,
+                                    egui::Button::new("open with the game"),
+                                )
+                                .on_hover_text(if can {
+                                    "start it now and close it when the game exits"
+                                } else {
+                                    "needs --watch: something has to outlive the game"
+                                })
+                                .clicked()
+                            {
+                                act = Some(Act::Helper(program.clone(), When::WithGame));
+                            }
+                            if ui
+                                .button("stop and open")
+                                .on_hover_text("this game will NOT start")
+                                .clicked()
+                            {
+                                act = Some(Act::Helper(program.clone(), When::Instead));
+                            }
+                        }
+                    });
                     ui.weak(helper.what);
                     ui.end_row();
                 }
@@ -1407,8 +1445,10 @@ impl Inspector {
             // The launch ends BEFORE the program starts, which is the whole
             // point — winetricks writing into a prefix that a game is booting
             // out of is the state this avoids.
-            Act::Instead(program) => {
-                self.decision.set(Outcome::Cancel);
+            Act::Helper(program, when) => {
+                if when == When::Instead {
+                    self.decision.set(Outcome::Cancel);
+                }
                 let mut command = std::process::Command::new(&program);
                 detach(&mut command);
                 if let Some(prefix) = self
@@ -1423,8 +1463,23 @@ impl Inspector {
                 }
                 match command.spawn() {
                     Ok(child) => {
-                        self.notice = Some((true, format!("started {program} ({})", child.id())));
-                        self.closing = true;
+                        let pid = child.id();
+                        self.notice = Some((
+                            true,
+                            match when {
+                                When::Alongside => format!("started {program} ({pid})"),
+                                When::WithGame => {
+                                    format!("started {program} ({pid}); it closes with the game")
+                                }
+                                When::Instead => format!("started {program} ({pid})"),
+                            },
+                        ));
+                        if when == When::WithGame {
+                            self.close_after.borrow_mut().push(pid);
+                        }
+                        // Only the third answer ends the window: the other two
+                        // are things you do BEFORE pressing Continue.
+                        self.closing = when == When::Instead;
                     }
                     // Nothing has been cancelled from the launch's point of
                     // view until the window closes, so a failed spawn leaves
@@ -3749,7 +3804,7 @@ mod window {
     }
 
     #[test]
-    fn a_tool_button_says_it_stops_the_launch() {
+    fn a_tool_offers_what_it_does_to_the_launch() {
         // The wording is the safety feature. A button that quietly cancelled
         // a launch to open something else is the surprise that gets a
         // launch-path tool deleted, and the cardinal rule permits stopping
@@ -3783,12 +3838,17 @@ mod window {
             });
         h.run_steps(4);
 
+        // Three answers, because using it produced three: something you want
+        // running while you play, something you want only for this session,
+        // and something you are opening instead of playing.
         let labels: Vec<String> = drawn(&h).into_iter().map(|(l, _)| l).collect();
-        assert!(
-            labels.iter().any(|l| l == "stop and open winetricks"),
-            "the button must say the launch stops:\n{}",
-            labels.join("\n")
-        );
+        for expected in ["open winetricks", "open with the game", "stop and open"] {
+            assert!(
+                labels.iter().any(|l| l == expected),
+                "missing `{expected}`:\n{}",
+                labels.join("\n")
+            );
+        }
     }
 
     #[test]
@@ -4254,6 +4314,23 @@ mod tests {
         assert!(!matches("d.vjxasdlfk1", &["/usr/share/vulkan/icd.d/radeon_icd.json"]));
         assert!(!matches("zzz", &["container", "SteamLinuxRuntime_4"]));
     }
+}
+
+/// What starting a program does to the launch it was started from.
+///
+/// Three, because there are three real answers and they came from using it:
+/// something you want RUNNING while you play (a VR server), something you
+/// want only FOR this session (a wheel tool), and something you are opening
+/// instead of playing at all (a mod manager, a prefix repair).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum When {
+    /// Start it and carry on into the game.
+    Alongside,
+    /// Start it, play, and close it when the game exits. Needs `--watch`,
+    /// because something has to outlive the game to do the closing.
+    WithGame,
+    /// Start it and end the launch.
+    Instead,
 }
 
 /// How the watching ended.
