@@ -72,7 +72,12 @@ pub fn set_env(config: &mut Config, game: &str, scope: Scope, key: &str, value: 
 }
 
 pub fn unset_env(config: &mut Config, game: &str, scope: Scope, key: &str) {
-    scoped(config, game, scope).env.remove(key);
+    let settings = scoped(config, game, scope);
+    settings.env.remove(key);
+    // The value set aside goes too. "Remove" that left the other half behind
+    // would leave a setting that is invisible in the launch and still in the
+    // file — the exact state this whole feature exists to make visible.
+    settings.alt.remove(key);
     prune(config, game);
 }
 
@@ -101,6 +106,76 @@ pub fn move_env(config: &mut Config, game: &str, from: Scope, key: &str) -> Move
     scoped(config, game, to).env.insert(key.to_string(), value);
     prune(config, game);
     Moved::Ok
+}
+
+/// What a swap did, so the window can say it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Swapped {
+    /// Now using this value. `None` means nothing is set at this scope any
+    /// more, and whatever is underneath applies again.
+    Now(Option<String>),
+    /// Nothing on either side to swap.
+    Nothing,
+}
+
+/// Exchange a variable's active value with the one set aside.
+///
+/// **One operation for both halves of the request.** Turning a setting off is
+/// A-against-B where B happens to be nothing: the value moves aside, nothing
+/// is active, and the swap back restores it. Two values is the same move with
+/// something waiting on the other side. Writing it as one function is not
+/// cleverness — it means "off" and "the other one" cannot drift apart, and the
+/// button that does it has one behaviour to explain.
+///
+/// Scoped, like everything else here: swapping a game's setting says nothing
+/// about the default underneath, which is exactly what makes "off" mean "let
+/// the default apply" rather than "unset everywhere".
+pub fn swap_env(config: &mut Config, game: &str, scope: Scope, key: &str) -> Swapped {
+    let settings = scoped(config, game, scope);
+    let active = settings.env.remove(key);
+    let other = settings.alt.remove(key);
+
+    if active.is_none() && other.is_none() {
+        prune(config, game);
+        return Swapped::Nothing;
+    }
+
+    if let Some(v) = &other {
+        settings.env.insert(key.to_string(), v.clone());
+    }
+    if let Some(v) = active {
+        settings.alt.insert(key.to_string(), v);
+    }
+    prune(config, game);
+    Swapped::Now(other)
+}
+
+/// Set a value and keep the one it replaced as the other side.
+///
+/// **One call, so the order cannot be got wrong.** The first version took the
+/// old value as an argument and left the caller to pass it at the right
+/// moment; the first test written against it passed the value while it was
+/// still the current one, and the function quietly did nothing. Reading the
+/// previous value here means there is no moment to get wrong.
+///
+/// This is what makes the toggle need no second input box: the other side is
+/// whatever you just replaced, which is exactly the value you want back when
+/// an experiment turns out worse than what you had.
+pub fn set_env_keeping_previous(
+    config: &mut Config,
+    game: &str,
+    scope: Scope,
+    key: &str,
+    value: &str,
+) {
+    let previous = get(config, game, scope).and_then(|s| s.env.get(key)).cloned();
+    set_env(config, game, scope, key, value);
+
+    // Nothing worth keeping if it did not change, or if there was nothing
+    // there — an empty other side is what "off" already means.
+    if let Some(previous) = previous.filter(|p| p != value && !p.is_empty()) {
+        scoped(config, game, scope).alt.insert(key.to_string(), previous);
+    }
 }
 
 /// Drop a game's section once it holds nothing.
@@ -183,13 +258,25 @@ impl Editor {
 
         // Every configured variable, with the scope that holds it. Game scope
         // first because it is the one being looked at.
-        let mut rows: Vec<(Scope, String, String)> = Vec::new();
+        let mut rows: Vec<Setting> = Vec::new();
         for scope in [Scope::Game, Scope::Default] {
             if let Some(s) = get(config, self.key.as_str(), scope) {
-                rows.extend(s.env.iter().map(|(k, v)| (scope, k.clone(), v.clone())));
+                rows.extend(s.env.iter().map(|(k, v)| Setting {
+                    scope,
+                    key: k.clone(),
+                    value: Some(v.clone()),
+                }));
+                // Set aside, not deleted. Listing these is not a nicety: with
+                // nothing in `env` the row would vanish and take the only
+                // button that could bring it back with it, leaving a value
+                // reachable solely by editing the file by hand.
+                rows.extend(s.alt.keys().filter(|k| !s.env.contains_key(*k)).map(|k| {
+                    Setting { scope, key: k.clone(), value: None }
+                }));
             }
         }
-        rows.retain(|(_, k, v)| matches(filter, &[k, v]));
+        rows.sort_by(|a, b| (a.scope as u8, &a.key).cmp(&(b.scope as u8, &b.key)));
+        rows.retain(|r| matches(filter, &[&r.key, r.value.as_deref().unwrap_or("")]));
 
         // Hidden entirely by a filter, like every other section — but never
         // hidden when there is nothing configured, because then this section
@@ -241,7 +328,7 @@ impl Editor {
         &mut self,
         ui: &mut egui::Ui,
         config: &mut Config,
-        rows: &[(Scope, String, String)],
+        rows: &[Setting],
         scrub: Option<&crate::anon::Scrubber>,
     ) -> bool {
         if rows.is_empty() {
@@ -264,7 +351,7 @@ impl Editor {
         let mut pending: Vec<Action> = Vec::new();
 
         grid(ui, "settings-env", 3, |ui| {
-            for (scope, key, value) in rows {
+            for Setting { scope, key, value } in rows {
                 let hint = crate::hints::lookup(key);
                 ui.horizontal(|ui| {
                     ui.monospace(key);
@@ -285,13 +372,39 @@ impl Editor {
                 // Editing a scrubbed value would write the placeholder into
                 // config, so an anonymised view shows the value read-only and
                 // says why rather than offering a field that would lie.
+                let Some(value) = value else {
+                    // Set aside: nothing is being applied, so there is nothing
+                    // to edit. The button on the right brings it back, and
+                    // says which value it would bring.
+                    ui.weak("not applied");
+                    let other = get(config, self.key.as_str(), *scope)
+                        .and_then(|s| s.alt.get(key))
+                        .cloned();
+                    ui.horizontal(|ui| {
+                        ui.weak(scope.label());
+                        side_buttons(ui, other, *scope, key, &mut pending, &shown);
+                    });
+                    ui.end_row();
+                    continue;
+                };
                 if scrubbed_view {
                     ui.label(egui::RichText::new(shown(value)).monospace())
                         .on_hover_text("hidden while anonymous; untick it to edit");
                 } else {
                     let mut edited = value.clone();
                     if value_widget(ui, key, hint.map(|h| &h.kind), &mut edited) {
-                        pending.push(Action::Set(*scope, key.clone(), edited));
+                        // A tick or a dropdown choice is a whole decision; a
+                        // text field is mid-thought until it is left alone.
+                        let committed = matches!(
+                            hint.map(|h| &h.kind),
+                            Some(Kind::Toggle) | Some(Kind::Enum(_))
+                        );
+                        pending.push(Action::Set {
+                            scope: *scope,
+                            key: key.clone(),
+                            value: edited,
+                            keep_previous: committed,
+                        });
                     }
                 }
 
@@ -312,9 +425,10 @@ impl Editor {
                     {
                         pending.push(Action::Move(*scope, key.clone()));
                     }
-                    if ui.small_button("remove").clicked() {
-                        pending.push(Action::Unset(*scope, key.clone()));
-                    }
+                    let other = get(config, self.key.as_str(), *scope)
+                        .and_then(|s| s.alt.get(key))
+                        .cloned();
+                    side_buttons(ui, other, *scope, key, &mut pending, &shown);
                 });
                 ui.end_row();
 
@@ -337,7 +451,16 @@ impl Editor {
         for action in pending {
             changed = true;
             match action {
-                Action::Set(scope, key, value) => set_env(config, self.key.as_str(), scope, &key, &value),
+                Action::Set { scope, key, value, keep_previous } => {
+                    if keep_previous {
+                        set_env_keeping_previous(config, self.key.as_str(), scope, &key, &value);
+                    } else {
+                        set_env(config, self.key.as_str(), scope, &key, &value);
+                    }
+                }
+                Action::Swap(scope, key) => {
+                    swap_env(config, self.key.as_str(), scope, &key);
+                }
                 Action::Unset(scope, key) => unset_env(config, self.key.as_str(), scope, &key),
                 Action::Move(scope, key) => {
                     if let Moved::Blocked { existing } = move_env(config, self.key.as_str(), scope, &key)
@@ -397,7 +520,13 @@ impl Editor {
             ui.label("     ");
             value_widget(ui, "add-value", hint.map(|h| &h.kind), &mut self.add_value);
             if ui.button(format!("set for {}", self.scope.label())).clicked() {
-                set_env(config, self.key.as_str(), self.scope, &name, &self.add_value);
+                set_env_keeping_previous(
+                    config,
+                    self.key.as_str(),
+                    self.scope,
+                    &name,
+                    &self.add_value,
+                );
                 self.adding = None;
                 self.add_value.clear();
                 changed = true;
@@ -415,10 +544,61 @@ impl Editor {
     }
 }
 
+/// The buttons every settings row has, whichever state it is in.
+///
+/// Shared so the set-aside row and the ordinary row cannot drift: they are the
+/// same variable a swap apart, and a button that appeared on only one of them
+/// would be a trapdoor.
+fn side_buttons(
+    ui: &mut egui::Ui,
+    other: Option<String>,
+    scope: Scope,
+    key: &str,
+    pending: &mut Vec<Action>,
+    shown: &impl Fn(&str) -> String,
+) {
+    // Named by its destination, like the scope button beside it: what a press
+    // DOES, never what the row currently is. "off" and "use the other value"
+    // are one button because they are one operation — off is the other value
+    // being nothing.
+    let label = match &other {
+        Some(v) => format!("use {}", shown(v)),
+        None => "set aside".to_string(),
+    };
+    let hover = match &other {
+        Some(_) => "swap this with the value set aside",
+        None => "keep the value but stop applying it",
+    };
+    if ui.small_button(label).on_hover_text(hover).clicked() {
+        pending.push(Action::Swap(scope, key.to_string()));
+    }
+    if ui
+        .small_button("remove")
+        .on_hover_text("delete it, both values")
+        .clicked()
+    {
+        pending.push(Action::Unset(scope, key.to_string()));
+    }
+}
+
+/// One row of the settings list: a variable at a scope, and its value if it
+/// has one right now. `None` means the value is set aside — present in the
+/// config, applying to nothing.
+struct Setting {
+    scope: Scope,
+    key: String,
+    value: Option<String>,
+}
+
 enum Action {
-    Set(Scope, String, String),
+    /// `keep_previous` distinguishes a committed choice from a keystroke.
+    /// Typing into a text field fires on every character, and keeping "the
+    /// previous value" there would set aside `xrizer=al` — a value nobody
+    /// ever had. Discrete widgets have no such moment.
+    Set { scope: Scope, key: String, value: String, keep_previous: bool },
     Unset(Scope, String),
     Move(Scope, String),
+    Swap(Scope, String),
 }
 
 fn details_toggle(
@@ -540,6 +720,81 @@ fn value_widget(ui: &mut egui::Ui, id: &str, kind: Option<&Kind>, value: &mut St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn off_is_a_and_b_with_nothing_on_the_other_side() {
+        // The whole reason there is one operation rather than two.
+        let mut c = Config::new();
+        set_env(&mut c, "440", Scope::Game, "RUST_LOG", "xrizer=all");
+
+        assert_eq!(swap_env(&mut c, "440", Scope::Game, "RUST_LOG"), Swapped::Now(None));
+        assert!(!c.games["440"].env.contains_key("RUST_LOG"), "nothing is active");
+        assert_eq!(c.games["440"].alt["RUST_LOG"], "xrizer=all", "and nothing is lost");
+
+        let back = swap_env(&mut c, "440", Scope::Game, "RUST_LOG");
+        assert_eq!(back, Swapped::Now(Some("xrizer=all".to_string())));
+        assert_eq!(c.games["440"].env["RUST_LOG"], "xrizer=all");
+        assert!(c.games["440"].alt.is_empty());
+    }
+
+    #[test]
+    fn two_values_alternate() {
+        let mut c = Config::new();
+        set_env(&mut c, "440", Scope::Game, "RUST_LOG", "xrizer=all");
+        // As an edit does: the value being replaced becomes the other one.
+        set_env_keeping_previous(&mut c, "440", Scope::Game, "RUST_LOG", "warn");
+        assert_eq!(c.games["440"].alt["RUST_LOG"], "xrizer=all");
+
+        for expected in ["xrizer=all", "warn", "xrizer=all"] {
+            swap_env(&mut c, "440", Scope::Game, "RUST_LOG");
+            assert_eq!(c.games["440"].env["RUST_LOG"], expected);
+        }
+    }
+
+    #[test]
+    fn turning_a_game_setting_off_lets_the_default_apply_again() {
+        // The difference between "off" and "deleted", and the reason this is
+        // per-scope: the global value is still there and becomes visible.
+        let mut c = Config::new();
+        set_env(&mut c, "440", Scope::Default, "RUST_LOG", "warn");
+        set_env(&mut c, "440", Scope::Game, "RUST_LOG", "xrizer=all");
+
+        swap_env(&mut c, "440", Scope::Game, "RUST_LOG");
+
+        let r = c.resolve("440");
+        assert_eq!(r.env["RUST_LOG"].value, "warn");
+        assert_eq!(r.env["RUST_LOG"].origin, crate::config::Origin::Default);
+    }
+
+    #[test]
+    fn what_is_set_aside_never_reaches_a_launch() {
+        let mut c = Config::new();
+        set_env(&mut c, "440", Scope::Game, "RUST_LOG", "xrizer=all");
+        swap_env(&mut c, "440", Scope::Game, "RUST_LOG");
+
+        assert!(!c.resolve("440").env.contains_key("RUST_LOG"), "off means off");
+    }
+
+    #[test]
+    fn removing_takes_both_values() {
+        // Otherwise "remove" leaves a variable that applies to nothing and is
+        // still in the file — invisible in the launch, and the one state this
+        // feature exists to make visible.
+        let mut c = Config::new();
+        set_env_keeping_previous(&mut c, "440", Scope::Game, "RUST_LOG", "warn");
+        set_env_keeping_previous(&mut c, "440", Scope::Game, "RUST_LOG", "trace");
+        assert_eq!(c.games["440"].alt["RUST_LOG"], "warn");
+
+        unset_env(&mut c, "440", Scope::Game, "RUST_LOG");
+        assert!(c.games.is_empty(), "nothing left on either side");
+    }
+
+    #[test]
+    fn swapping_nothing_says_so_and_leaves_no_trace() {
+        let mut c = Config::new();
+        assert_eq!(swap_env(&mut c, "440", Scope::Game, "NOPE"), Swapped::Nothing);
+        assert!(c.games.is_empty(), "an empty game section is a lie");
+    }
 
     #[test]
     fn an_edit_lands_in_the_scope_it_was_made_in() {

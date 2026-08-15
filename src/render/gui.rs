@@ -2454,15 +2454,58 @@ mod window {
         snap
     }
 
-    fn inspector(state: crate::uistate::UiState) -> Inspector {
+    /// Settings as somebody mid-experiment would have them: one variable
+    /// applying, one set aside with its value kept.
+    fn mid_experiment() -> Editing {
+        let mut config = crate::config::Config::new();
+        crate::render::edit::set_env(
+            &mut config,
+            "1145360",
+            crate::render::edit::Scope::Game,
+            "RUST_LOG",
+            "xrizer=all,trace",
+        );
+        crate::render::edit::set_env_keeping_previous(
+            &mut config,
+            "1145360",
+            crate::render::edit::Scope::Game,
+            "RUST_LOG",
+            "warn",
+        );
+        crate::render::edit::set_env(
+            &mut config,
+            "1145360",
+            crate::render::edit::Scope::Default,
+            "PROTON_LOG",
+            "1",
+        );
+        crate::render::edit::swap_env(
+            &mut config,
+            "1145360",
+            crate::render::edit::Scope::Default,
+            "PROTON_LOG",
+        );
+        Editing {
+            path: std::path::PathBuf::from("/home/user/.config/stlx/config.toml"),
+            config,
+            tools: Vec::new(),
+            steam_choice: None,
+        }
+    }
+
+    fn inspector_editing(state: crate::uistate::UiState, editing: Option<Editing>) -> Inspector {
         Inspector::new(
             recorded(),
             Mode::Inspect,
-            None,
+            editing,
             true,
             crate::engine::input::LaunchInput::from_process(Vec::new(), true),
             &state,
         )
+    }
+
+    fn inspector(state: crate::uistate::UiState) -> Inspector {
+        inspector_editing(state, None)
     }
 
     /// Run the window for a few passes and read back what it drew.
@@ -2619,6 +2662,29 @@ mod window {
                 crate::uistate::UiState { anonymous: true, ..Default::default() },
             ),
         ];
+
+        {
+            // The editing surface, which the other two cannot show: with no
+            // config file stlx is a pure inspector and the section reads
+            // "nothing set", which is true and uninformative.
+            let mut app = inspector_editing(
+                crate::uistate::UiState {
+                    filter: "LOG".to_string(),
+                    ..Default::default()
+                },
+                Some(mid_experiment()),
+            );
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(1100.0, 620.0))
+                .build_eframe(move |cc| {
+                    cc.egui_ctx.set_zoom_factor(1.2);
+                    std::mem::replace(&mut app, inspector(Default::default()))
+                });
+            h.run_steps(4);
+            let path = dir.join("settings.png");
+            h.render().expect("a GPU").save(&path).expect("to write");
+            println!("wrote {}", path.display());
+        }
 
         for (name, state) in shots {
             let mut h = harness(state);

@@ -42,6 +42,23 @@ pub struct Settings {
     /// Environment variables to add or override.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+    /// The OTHER value for a variable — the one it is not using right now.
+    ///
+    /// Never merged into a launch, so what is here has no effect until it is
+    /// swapped back into `env`. Two uses, and they are the same operation:
+    ///
+    /// - **Off.** The value sits here and nothing is active, so a global
+    ///   default underneath becomes visible again. "Disabled" and "deleted"
+    ///   are different things, and this is the difference.
+    /// - **A against B.** Both sides hold a value and swapping alternates
+    ///   them, which is what testing two `RUST_LOG` settings actually is.
+    ///
+    /// Deliberately NOT profiles: one variable, two states, no names, no
+    /// ordering, nothing switched as a set. A named set of settings brings
+    /// inheritance and "which one am I in" with it, and answering those
+    /// questions is most of what this tool exists to avoid.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub alt: BTreeMap<String, String>,
     /// Commands to wrap the launch with, outermost first —
     /// e.g. `["gamemoderun", "mangohud"]`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
