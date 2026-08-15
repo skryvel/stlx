@@ -23,6 +23,13 @@ pub struct Options {
     pub redact: bool,
     /// Snapshots retained per appid.
     pub keep: usize,
+    /// Stay alive while the game runs, instead of being replaced by it.
+    ///
+    /// Off by default, and that default is the cardinal rule: `exec` hands the
+    /// game this process, so the game's exit status IS ours and there is no
+    /// stlx left to go wrong. Supervising is strictly more moving parts, so it
+    /// is asked for rather than assumed.
+    pub watch: bool,
     /// Write a snapshot at all. Cleared by `--no-save`.
     ///
     /// Separate from `--keep 0`, which writes and then prunes: this never
@@ -44,6 +51,7 @@ impl Default for Options {
             redact: true,
             keep: DEFAULT_KEEP,
             save: true,
+            watch: false,
             wait_vr: None,
             wait_input: None,
         }
@@ -118,6 +126,10 @@ pub fn parse(argv: &[OsString]) -> Result<Parsed, String> {
             }
             "--no-save" => {
                 options.save = false;
+                i += 1;
+            }
+            "--watch" => {
+                options.watch = true;
                 i += 1;
             }
             "--keep" => match argv.get(i + 1).and_then(|v| v.to_string_lossy().parse().ok()) {

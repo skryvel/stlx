@@ -391,10 +391,19 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
         std::process::exit(0);
     }
 
+    let command = final_command.as_deref().unwrap_or(&parsed.command);
+
+    // Asked for, or the game replaces us. `exec` is the default because it
+    // has no failure modes of its own: the game's exit status IS ours, and
+    // there is no stlx left to misbehave.
+    if parsed.options.watch {
+        supervise(command, &final_env);
+    }
+
     // The wrapped command when config supplied wrappers, the original
     // otherwise — and the original if anything above panicked, since the
     // cardinal rule outranks applying settings.
-    exec(final_command.as_deref().unwrap_or(&parsed.command), &final_env)
+    exec(command, &final_env)
 }
 
 /// Hold the launch until every requested condition is met. Never fatal.
@@ -866,6 +875,51 @@ fn exec(command: &[OsString], env: &[(String, String)]) -> ! {
     std::process::exit(127);
 }
 
+/// Run the game as a child and stay alive beside it.
+///
+/// **The cardinal rule still governs.** A spawn that fails returns, and the
+/// caller execs as it always would — the game starts either way, and the only
+/// thing lost is the watching. Supervising is the thing that is optional.
+///
+/// Steam's Stop still works: the reaper this process sits behind kills the
+/// group, and the child is in it.
+///
+/// The exit status is passed on deliberately. Steam reads it, and a game that
+/// crashed must not look like a game that finished — which is the one way
+/// supervising could quietly change what the rest of the system sees.
+#[cfg(feature = "gui")]
+fn supervise(command: &[OsString], env: &[(String, String)]) {
+    let started = std::time::Instant::now();
+    let child = std::process::Command::new(&command[0])
+        .args(&command[1..])
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .spawn();
+
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("stlx: could not start the game to watch it ({e}); starting it normally");
+            return;
+        }
+    };
+
+    let outcome = stlx::render::gui::watch(child.id(), started);
+    if outcome == stlx::render::gui::Watched::Stop {
+        // Asked for, so it is an instruction rather than a failure. The game
+        // gets a chance to save: SIGTERM, and the wait below is what actually
+        // ends this process.
+        // SAFETY: our own child's pid, from a live Child.
+        unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    }
+
+    let status = child.wait();
+    let code = status.ok().and_then(|s| s.code()).unwrap_or(0);
+    std::process::exit(code);
+}
+
+#[cfg(not(feature = "gui"))]
+fn supervise(_command: &[OsString], _env: &[(String, String)]) {}
+
 fn usage() {
     usage_to(&mut std::io::stderr());
 }
@@ -886,6 +940,7 @@ fn usage_to(out: &mut impl std::io::Write) {
          stlx tools                                      which compatibility tools are installed\n  \
          stlx games                                      what has been recorded, and its key\n  \
          stlx bundle <key>                               its logs and report, scrubbed, in one folder\n  \
+         stlx --watch %command%                          stay open while the game runs\n  \
          stlx controller [SECONDS]                       what your controller actually sends\n\n  \
          --wait-vr [SECONDS]            hold until a VR runtime is ready (default 120)\n  \
          --wait-input [SECONDS|NAME]    hold until a controller is attached"

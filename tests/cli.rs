@@ -441,3 +441,34 @@ fn a_steam_game_is_still_filed_under_its_appid() {
     );
     assert!(tmp.join("stlx").join("snapshots").join("813780").is_dir());
 }
+
+/// Watching must not change what Steam sees.
+///
+/// Steam reads the exit status, and a game that crashed must not look like a
+/// game that finished. `exec` gives that away for free — the game IS the
+/// process — so the supervised path is the only one that can get it wrong,
+/// which makes it the one worth pinning.
+#[test]
+fn a_watched_game_still_reports_its_own_exit_status() {
+    // No display, so the running window cannot open; the supervising path
+    // still has to spawn, wait and pass the status on.
+    let out = run_stlx(&["snap", "--watch", "--no-save", "sh", "-c", "exit 42"], &[]);
+    assert_eq!(out.status.code(), Some(42), "the game's status must be ours");
+
+    let ok = run_stlx(&["snap", "--watch", "--no-save", "sh", "-c", "exit 0"], &[]);
+    assert_eq!(ok.status.code(), Some(0));
+}
+
+#[test]
+fn watching_something_that_cannot_start_still_starts_it_the_other_way() {
+    // The cardinal rule: a spawn that fails falls through to exec, which
+    // fails in its own way and says so — but the failure is the command's,
+    // not the watching's.
+    let out = run_stlx(&["snap", "--watch", "--no-save", "/nonexistent/game"], &[]);
+    assert_ne!(out.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        text.contains("exec failed") || text.contains("could not start"),
+        "it should say what failed: {text}"
+    );
+}

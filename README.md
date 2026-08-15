@@ -80,6 +80,19 @@ stlx's own settings. There is one filter box over everything.
 
 Continue starts the game. Cancel (or `Esc`) does not.
 
+### Or stay beside it
+
+```
+stlx --watch %command%
+```
+
+Starts the game as a child instead of being replaced by it, and keeps a small
+window open beside it: what is running, for how long, and a button to stop it.
+Off by default, deliberately — `exec` has no failure modes of its own, since the
+game *is* the process and its exit status is already the one Steam reads. When
+watching, that status is passed on unchanged, and a spawn that fails falls
+through to starting the game the ordinary way.
+
 ### Or stay out of the way
 
 ```

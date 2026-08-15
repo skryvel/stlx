@@ -4134,3 +4134,72 @@ mod tests {
         assert!(!matches("zzz", &["container", "SteamLinuxRuntime_4"]));
     }
 }
+
+/// How the watching ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Watched {
+    /// The game ended by itself, or the window was closed and left to it.
+    Ran,
+    /// Asked to stop the game.
+    Stop,
+}
+
+/// A small window beside a running game.
+///
+/// **Deliberately not the report.** The report describes a launch that is
+/// about to happen; this is a launch that is happening, and the two answer
+/// different questions. Putting the whole inspector here would invite editing
+/// settings that cannot apply until next time, which is the confusion the
+/// pipeline order was reordered to avoid (spec §3).
+///
+/// So it says what is running, for how long, and offers to stop it — and gets
+/// out of the way. Everything else worth knowing about a running game reads
+/// from `/proc`, which the CLI can do without holding a window open.
+pub fn watch(pid: u32, started: std::time::Instant) -> Watched {
+    let outcome = std::rc::Rc::new(std::cell::Cell::new(Watched::Ran));
+    let out = std::rc::Rc::clone(&outcome);
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([420.0, 150.0])
+            .with_title("stlx — running"),
+        ..Default::default()
+    };
+
+    let _ = eframe::run_ui_native("stlx — running", options, move |ui, _frame| {
+        // A clock is the whole reason to repaint.
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        {
+            ui.add_space(8.0);
+            ui.heading("The game is running.");
+            ui.add_space(4.0);
+            grid(ui, "watching", 2, |ui| {
+                label_cell(ui, "pid");
+                ui.monospace(pid.to_string());
+                ui.end_row();
+                label_cell(ui, "running for");
+                ui.monospace(ago_secs(started.elapsed().as_secs()));
+                ui.end_row();
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("  Stop the game  ").clicked() {
+                    out.set(Watched::Stop);
+                    ui.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                ui.weak("closing this window leaves the game running");
+            });
+        }
+    });
+
+    outcome.get()
+}
+
+/// Seconds as something a person reads at a glance.
+fn ago_secs(secs: u64) -> String {
+    match secs {
+        s if s < 60 => format!("{s}s"),
+        s if s < 3600 => format!("{}m {}s", s / 60, s % 60),
+        s => format!("{}h {}m", s / 3600, (s % 3600) / 60),
+    }
+}
