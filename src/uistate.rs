@@ -45,12 +45,27 @@ pub struct UiState {
     /// characters — so splitting the width makes rows wrap that do not today,
     /// while height is what a window has spare.
     pub pinned: Option<String>,
+    /// Rows kept as buttons above the report.
+    ///
+    /// Identified by where they were rather than by value: rows are rebuilt
+    /// from the snapshot on every launch, so a pinned button has to survive
+    /// both closing the window and opening a different game. A button whose
+    /// row is not in this launch simply does not appear.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buttons: Vec<Button>,
     /// Sections explicitly opened or shut, by title.
     ///
     /// Only what was CHANGED. Recording every section's state would freeze
     /// today's relevance defaults into the file on first run, and a later
     /// improvement to what opens by default would never reach anyone.
     pub collapsed: std::collections::BTreeMap<String, bool>,
+}
+
+/// Where a pinned row lived: the section that drew it, and its label.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Button {
+    pub section: String,
+    pub label: String,
 }
 
 impl Default for UiState {
@@ -70,6 +85,7 @@ impl Default for UiState {
             // along, so the first press of `-` is one step and not a jump.
             zoom: 1.2,
             pinned: None,
+            buttons: Vec::new(),
             collapsed: Default::default(),
         }
     }
@@ -126,6 +142,7 @@ mod tests {
             size: Some((1234.0, 567.0)),
             zoom: 1.4,
             pinned: Some("Chain".to_string()),
+            buttons: vec![Button { section: "logs".into(), label: "proton".into() }],
             collapsed: [("Chain".to_string(), false)].into_iter().collect(),
         };
         save(&p, &state);

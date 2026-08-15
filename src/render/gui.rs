@@ -61,6 +61,8 @@ pub struct Editing {
 /// widget closure: both variants need `&mut self` for the notice, and the
 /// closure already holds `self` for the snapshot it is rendering.
 enum Act {
+    /// Keep this row as a button above the report, or stop.
+    Button(String, String),
     Copy(String),
     /// Copy a variable seen in the report into settings.
     Promote(String, String),
@@ -187,7 +189,7 @@ struct Inspector {
     /// Controller input, or nothing if there is none to read.
     pad: crate::engine::gamepad::Reader,
     /// Sections the reader has explicitly opened or shut.
-    collapsed: Collapsed,
+    board: Board,
     /// The last thing the controller asked for, shown in the header.
     ///
     /// Because "nothing happens" has two very different causes — the window
@@ -257,7 +259,11 @@ impl Inspector {
             // window that will not open is worse than one needing a mouse.
             pad: crate::engine::gamepad::Reader::open(&probe),
             pad_seen: None,
-            collapsed: Collapsed::new(ui_state.collapsed.clone(), ui_state.pinned.clone()),
+            board: Board::new(
+                ui_state.collapsed.clone(),
+                ui_state.pinned.clone(),
+                ui_state.buttons.clone(),
+            ),
             undo: Vec::new(),
             state: std::rc::Rc::new(std::cell::RefCell::new(ui_state.clone())),
             filter: ui_state.filter.clone(),
@@ -471,6 +477,63 @@ impl Inspector {
         ui.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
+    /// The rows kept as buttons: the few things done every time.
+    ///
+    /// Made of rows the report drew LAST frame, because a row exists only
+    /// while its section is drawing it and this is above the report. The cost
+    /// is that a button appears one frame after the row it is made of, which
+    /// nobody can see; the alternative is every section building its rows
+    /// twice, once to be drawn and once to be found.
+    ///
+    /// A button whose row is not in THIS launch does not appear at all. That
+    /// is the honest behaviour rather than a disabled button: `open the proton
+    /// log` means nothing for a game that is not logging, and a greyed row of
+    /// them would be a list of things you cannot do.
+    fn buttons(&mut self, ui: &mut egui::Ui) -> Option<Act> {
+        let seen = self.board.take_seen();
+        if seen.is_empty() || self.board.buttons().is_empty() {
+            return None;
+        }
+
+        let mut act = None;
+        let mut drew = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            for want in self.board.buttons() {
+                let Some(row) = seen
+                    .iter()
+                    .find(|r| r.section == want.section && r.label == want.label)
+                else {
+                    continue;
+                };
+                // Most consequential first, which is NOT the table's order:
+                // the table is ordered for a menu, where copy comes first
+                // because it always applies. A button pinned to a variable
+                // should turn it on, not open a web page about it — and
+                // copying is what every row can do, so it can never be the
+                // reason a particular row was kept.
+                let Some(cmd) = BUTTON_ORDER
+                    .iter()
+                    .filter_map(|key| COMMANDS.iter().find(|c| c.key == *key))
+                    .find(|c| (c.label)(row).is_some())
+                else {
+                    continue;
+                };
+                let Some(label) = (cmd.label)(row) else { continue };
+                drew = true;
+                let button = egui::Button::new(format!("{}: {label}", row.label))
+                    .min_size(egui::vec2(0.0, 30.0));
+                if ui.add(button).on_hover_text(&row.display).clicked() {
+                    act = (cmd.act)(row);
+                }
+            }
+        });
+        if drew {
+            ui.add_space(2.0);
+        }
+        act
+    }
+
     /// The part that does not scroll: who this is, the controls, the filter.
     fn top(&mut self, ui: &mut egui::Ui) -> Option<Act> {
         // `screen_rect` is the area egui is drawing into, which is the window's
@@ -495,12 +558,13 @@ impl Inspector {
             // Ctrl+- change it without going through our buttons, and a field
             // would remember the wrong number for exactly those readers.
             zoom,
-            pinned: self.collapsed.pin(),
-            collapsed: self.collapsed.snapshot(),
+            pinned: self.board.pin(),
+            buttons: self.board.buttons(),
+            collapsed: self.board.snapshot(),
         };
 
         // Set once per frame, before anything reads it.
-        self.collapsed.filtering.set(!self.filter.is_empty());
+        self.board.filtering.set(!self.filter.is_empty());
 
         // Everything up here is a control, never a value, and a control that
         // wraps folds `keep this snapshot` into a column of letters — which is
@@ -546,21 +610,23 @@ impl Inspector {
             self.undo();
         }
 
+        let act = self.buttons(ui).or(act);
+
         // The pinned section, if there is one: the same sections drawn with
         // the pass flag flipped, so exactly one of them renders here and the
         // scroll below skips it. Capped, because a pinned section that fills
         // the window would leave nothing to read beside it — the failure the
         // pin exists to avoid.
-        if self.collapsed.pin().is_some() {
+        if self.board.pin().is_some() {
             ui.separator();
-            self.collapsed.pinning.set(true);
+            self.board.pinning.set(true);
             let cap = ui.ctx().viewport_rect().height() * 0.4;
             let pinned = egui::ScrollArea::vertical()
                 .id_salt("pinned")
                 .max_height(cap)
                 .show(ui, |ui| self.body(ui))
                 .inner;
-            self.collapsed.pinning.set(false);
+            self.board.pinning.set(false);
             pinned.or(act)
         } else {
             act
@@ -592,62 +658,62 @@ impl Inspector {
         // reach `section_open`, so nothing can pin them and `drawing` answers
         // "body pass only" for them without a special case.
         let mut act = None;
-        if self.collapsed.drawing("Changed by stlx") {
+        if self.board.drawing("Changed by stlx") {
             self.applied(ui);
         }
-        if self.collapsed.drawing("Windows layer") {
+        if self.board.drawing("Windows layer") {
             self.windows_layer(ui);
         }
-        if self.collapsed.drawing("Settings") {
+        if self.board.drawing("Settings") {
             self.settings(ui);
         }
-        if self.collapsed.drawing("Runtime") {
+        if self.board.drawing("Runtime") {
             self.runtime(ui);
         }
-        if self.collapsed.drawing("Chain") {
+        if self.board.drawing("Chain") {
             act = self.chain(ui).or(act);
         }
-        if self.collapsed.drawing("Prefix") {
+        if self.board.drawing("Prefix") {
             act = self.prefix(ui).or(act);
         }
-        if self.collapsed.drawing("Storage") {
+        if self.board.drawing("Storage") {
             act = self.storage(ui).or(act);
         }
-        if self.collapsed.drawing("GPU") {
+        if self.board.drawing("GPU") {
             act = self.gpu(ui).or(act);
         }
-        if self.collapsed.drawing("Vulkan") {
+        if self.board.drawing("Vulkan") {
             act = self.vulkan(ui).or(act);
         }
-        if self.collapsed.drawing("Kernel") {
+        if self.board.drawing("Kernel") {
             act = self.kernel(ui).or(act);
         }
-        if self.collapsed.drawing("VR") {
+        if self.board.drawing("VR") {
             act = self.facts(ui, "VR", &self.view().vr, crate::engine::vr::OVERRIDES).or(act);
         }
-        if self.collapsed.drawing("Audio") {
+        if self.board.drawing("Audio") {
             act = self
                 .facts(ui, "Audio", &self.view().audio, crate::engine::audio::OVERRIDES)
                 .or(act);
         }
-        if self.collapsed.drawing("Overlay") {
+        if self.board.drawing("Overlay") {
             act = self
                 .facts(ui, "Overlay", &self.view().overlay, crate::engine::overlay::OVERRIDES)
                 .or(act);
         }
-        if self.collapsed.drawing("Input devices") {
+        if self.board.drawing("Input devices") {
             self.input_devices(ui);
         }
-        if self.collapsed.drawing("Logs") {
+        if self.board.drawing("Logs") {
             act = self.logs(ui).or(act);
         }
-        if self.collapsed.drawing("Commands") {
+        if self.board.drawing("Commands") {
             act = self.commands(ui).or(act);
         }
-        if self.collapsed.drawing("Environment") {
+        if self.board.drawing("Environment") {
             act = self.environment(ui).or(act);
         }
-        if self.collapsed.drawing("Unresolved") {
+        if self.board.drawing("Unresolved") {
             self.unresolved(ui);
         }
         act
@@ -950,7 +1016,7 @@ impl Inspector {
         }
 
         let mut picked: Option<Option<String>> = None;
-        section(ui, "Windows layer", &self.collapsed, |ui| {
+        section(ui, "Windows layer", &self.board, |ui| {
             grid(ui, "windows-layer", 2, |ui| {
                 label_cell(ui, "run with");
                 egui::ComboBox::from_id_salt("compat-tool")
@@ -1016,6 +1082,19 @@ impl Inspector {
     fn perform(&mut self, act: Act) {
         match act {
             Act::Copy(_) => {}
+            // Not a config edit and not undoable: a button is where you keep
+            // something, in the same class as which sections you left open.
+            Act::Button(section, label) => {
+                self.board.toggle_button(&section, &label);
+                self.notice = Some((
+                    true,
+                    if self.board.is_button(&section, &label) {
+                        format!("{label} is now a button")
+                    } else {
+                        format!("{label} is no longer a button")
+                    },
+                ));
+            }
             Act::Unset(key, scope) => {
                 self.checkpoint();
                 if let Some(editing) = self.editing.as_mut() {
@@ -1067,7 +1146,7 @@ impl Inspector {
         let Some(mut editing) = self.editing.take() else { return };
         let scrub = self.anonymous.then_some(&self.scrubber);
         let changed =
-            self.editor.show(ui, &mut editing.config, &self.filter, scrub, &self.collapsed);
+            self.editor.show(ui, &mut editing.config, &self.filter, scrub, &self.board);
         self.editing = Some(editing);
 
         if changed {
@@ -1103,7 +1182,7 @@ impl Inspector {
         if rt.flatpak {
             rows.push(Row::text("flatpak", "yes"));
         }
-        rows_section(ui, "Runtime", &self.filter, &rows, false, true, &self.collapsed);
+        rows_section(ui, "Runtime", &self.filter, &rows, false, true, &self.board);
     }
 
     fn chain(&self, ui: &mut egui::Ui) -> Option<Act> {
@@ -1117,7 +1196,7 @@ impl Inspector {
             return None;
         }
         let mut act = None;
-        section(ui, "Chain", &self.collapsed, |ui| {
+        section(ui, "Chain", &self.board, |ui| {
             // A Grid, not horizontal+indent: a horizontal layout leaves the
             // available width unbounded so long paths never wrap, and an
             // indent gives a vertical layout that stacks each label above its
@@ -1135,7 +1214,7 @@ impl Inspector {
                         line.push_str(&link.args.join(" "));
                     }
                     let r = Row::path(&link.role, &line, &truth.path);
-                    if let Some(a) = value_menu(ui, "chain", row, &r) {
+                    if let Some(a) = value_menu(ui, "chain", row, &r, &self.board) {
                         act = Some(a);
                     }
                     ui.end_row();
@@ -1147,7 +1226,7 @@ impl Inspector {
                         // this" is most of a bug report — and it was the one
                         // row you could not copy without selecting it by hand.
                         let r = Row::text("version", v);
-                        if let Some(a) = value_menu(ui, "chain-version", row, &r) {
+                        if let Some(a) = value_menu(ui, "chain-version", row, &r, &self.board) {
                             act = Some(a);
                         }
                         ui.end_row();
@@ -1173,7 +1252,7 @@ impl Inspector {
             ],
             _ => vec![Row::text("prefix", "none")],
         };
-        rows_section(ui, "Prefix", &self.filter, &rows, true, true, &self.collapsed)
+        rows_section(ui, "Prefix", &self.filter, &rows, true, true, &self.board)
     }
 
     fn storage(&self, ui: &mut egui::Ui) -> Option<Act> {
@@ -1196,14 +1275,14 @@ impl Inspector {
             return None;
         }
         let mut act = None;
-        section(ui, "Storage", &self.collapsed, |ui| {
+        section(ui, "Storage", &self.board, |ui| {
             grid(ui, "storage", 2, |ui| {
                 for (row, (shown, mount)) in kept.iter().enumerate() {
                     label_cell(ui, &shown.what);
                     // The mount arrives as its own field, so nothing has to be
                     // split back out of the formatted line.
                     let r = Row::path(&shown.what, shown.where_(), mount);
-                    if let Some(a) = value_menu(ui, "storage", row, &r) {
+                    if let Some(a) = value_menu(ui, "storage", row, &r, &self.board) {
                         act = Some(a);
                     }
                     ui.end_row();
@@ -1254,7 +1333,7 @@ impl Inspector {
         // Opens when something is steering the GPU or a Mesa workaround
         // names this game — otherwise it is just which card you own.
         let notable = rows.iter().any(|r| r.label != "card1" && !r.label.starts_with("card"));
-        rows_section(ui, "GPU", &self.filter, &rows, true, notable, &self.collapsed)
+        rows_section(ui, "GPU", &self.filter, &rows, true, notable, &self.board)
     }
 
     fn vulkan(&self, ui: &mut egui::Ui) -> Option<Act> {
@@ -1268,7 +1347,7 @@ impl Inspector {
         }
         // Background unless something selected an ICD deliberately.
         let deliberate = self.view().vulkan.selected.is_some();
-        rows_section(ui, "Vulkan", &self.filter, &rows, true, deliberate, &self.collapsed)
+        rows_section(ui, "Vulkan", &self.filter, &rows, true, deliberate, &self.board)
     }
 
     /// What the kernel offers, and what it does not.
@@ -1285,12 +1364,12 @@ impl Inspector {
             return None;
         }
         let mut act = None;
-        section(ui, "Kernel", &self.collapsed, |ui| {
+        section(ui, "Kernel", &self.board, |ui| {
             grid(ui, "kernel", 2, |ui| {
                 for (row, f) in kept.iter().enumerate() {
                     label_cell(ui, &f.what);
                     let r = Row::text(&f.what, &f.detail);
-                    if let Some(a) = value_menu(ui, "kernel", row, &r) {
+                    if let Some(a) = value_menu(ui, "kernel", row, &r, &self.board) {
                         act = Some(a);
                     }
                     ui.end_row();
@@ -1332,15 +1411,15 @@ impl Inspector {
                 // The engine attached a variable that would change this fact,
                 // so the row IS that variable — and every command that works
                 // on a variable works here for nothing extra.
-                Some((key, value)) => Row {
-                    label: f.what.clone(),
-                    display: f.detail.clone(),
-                    value: Value::Var {
+                Some((key, value)) => Row::new(
+                    &f.what,
+                    &f.detail,
+                    Value::Var {
                         key: key.clone(),
                         value: value.clone(),
                         settable: Settable::Offer,
                     },
-                },
+                ),
                 None => Row::text(&f.what, &f.detail),
             })
             .collect();
@@ -1350,7 +1429,7 @@ impl Inspector {
             }
         }
 
-        let act = rows_section(ui, title, &self.filter, &rows, true, true, &self.collapsed);
+        let act = rows_section(ui, title, &self.filter, &rows, true, true, &self.board);
         let concerns: Vec<&str> = facts.iter().filter_map(|f| f.concern.as_deref()).collect();
         if !concerns.is_empty() && matches(&self.filter, &[title]) {
             for c in concerns {
@@ -1382,7 +1461,7 @@ impl Inspector {
             .collect();
         // Which pads are plugged in is background until you are looking for
         // it, and the filter finds it instantly.
-        rows_section(ui, "Input devices", &self.filter, &rows, false, false, &self.collapsed);
+        rows_section(ui, "Input devices", &self.filter, &rows, false, false, &self.board);
     }
 
     fn logs(&self, ui: &mut egui::Ui) -> Option<Act> {
@@ -1394,7 +1473,7 @@ impl Inspector {
             return None;
         }
         let mut act = None;
-        section(ui, "Logs", &self.collapsed, |ui| {
+        section(ui, "Logs", &self.board, |ui| {
             for (row, (truth, log)) in kept.iter().enumerate() {
                 ui.horizontal(|ui| {
                     let (text, colour) = if log.enabled {
@@ -1416,7 +1495,7 @@ impl Inspector {
                     } else {
                         Row::note(&log.what, &log.path)
                     };
-                    if let Some(a) = value_menu(ui, "logs", row, &r) {
+                    if let Some(a) = value_menu(ui, "logs", row, &r, &self.board) {
                         act = Some(a);
                     }
                 });
@@ -1452,7 +1531,7 @@ impl Inspector {
         // starting a second copy from it has no upside.
         let runnable = self.mode == Mode::Review;
         let mut act = None;
-        section(ui, "Commands", &self.collapsed, |ui| {
+        section(ui, "Commands", &self.board, |ui| {
             for (label, value) in kept {
                 if let Some(a) = copyable(ui, label, value, runnable) {
                     act = Some(a);
@@ -1490,6 +1569,28 @@ impl Inspector {
                         .collect();
                     if group.is_empty() {
                         continue;
+                    }
+
+                    // Recorded before the header, because a collapsed group
+                    // never runs its body and its rows would therefore not
+                    // exist — and the variables worth keeping as buttons are
+                    // mostly in `inherited`, which starts collapsed. A button
+                    // must not depend on the reader having opened the place
+                    // its row came from.
+                    for (truth, v) in &group {
+                        if v.redacted {
+                            continue;
+                        }
+                        let settable = match (editable, origin) {
+                            (false, _) => Settable::No,
+                            (true, "config-game") => Settable::Ours(edit::Scope::Game),
+                            (true, "config-default") => Settable::Ours(edit::Scope::Default),
+                            (true, _) => Settable::Theirs,
+                        };
+                        self.board.record(
+                            "env",
+                            Row::var(&v.key, &v.value, &truth.value, settable),
+                        );
                     }
 
                     // The provenance answer to "am I setting this just for
@@ -1549,7 +1650,7 @@ impl Inspector {
                                             &truth.value,
                                             settable,
                                         );
-                                        if let Some(a) = value_menu(ui, "env", row, &r) {
+                                        if let Some(a) = value_menu(ui, "env", row, &r, &self.board) {
                                             act = Some(a);
                                         }
                                     }
@@ -1572,7 +1673,7 @@ impl Inspector {
         if kept.is_empty() {
             return;
         }
-        section(ui, "Unresolved", &self.collapsed, |ui| {
+        section(ui, "Unresolved", &self.board, |ui| {
             for e in kept {
                 ui.horizontal_wrapped(|ui| {
                     ui.add_sized([90.0, 18.0], egui::Label::new(egui::RichText::new(&e.stage).weak()));
@@ -1604,12 +1705,22 @@ impl Inspector {
 /// on the clipboard, so a report stays scrubbed; `value` is the truth, so
 /// "open" still works when the row reads `<root1>/steam/…`. Under the old
 /// scheme the menu offered to open a path that did not exist.
+#[derive(Clone)]
 struct Row {
     label: String,
     display: String,
     value: Value,
+    /// Which section drew it, and whether it is kept as a button.
+    ///
+    /// Filled in by `value_menu`, which is the one place that knows both —
+    /// every actionable row in the window passes through it. A row cannot be
+    /// constructed knowing this, and a command that offers to pin one has to
+    /// know where it was.
+    section: String,
+    pinned: bool,
 }
 
+#[derive(Clone)]
 enum Value {
     /// Nothing to do but copy it.
     Text,
@@ -1645,11 +1756,11 @@ impl Row {
     }
 
     fn text(label: impl Into<String>, display: impl Into<String>) -> Self {
-        Row { label: label.into(), display: display.into(), value: Value::Text }
+        Row::new(label, display, Value::Text)
     }
 
     fn note(label: impl Into<String>, display: impl Into<String>) -> Self {
-        Row { label: label.into(), display: display.into(), value: Value::Note }
+        Row::new(label, display, Value::Note)
     }
 
     /// A row whose value is a real path. `display` may be anonymised; `path`
@@ -1659,18 +1770,24 @@ impl Row {
         display: impl Into<String>,
         path: impl Into<std::path::PathBuf>,
     ) -> Self {
-        Row { label: label.into(), display: display.into(), value: Value::Path(path.into()) }
+        Row::new(label, display, Value::Path(path.into()))
     }
 
     fn var(key: &str, display: impl Into<String>, value: &str, settable: Settable) -> Self {
+        Row::new(
+            key,
+            display,
+            Value::Var { key: key.to_string(), value: value.to_string(), settable },
+        )
+    }
+
+    fn new(label: impl Into<String>, display: impl Into<String>, value: Value) -> Self {
         Row {
-            label: key.to_string(),
+            label: label.into(),
             display: display.into(),
-            value: Value::Var {
-                key: key.to_string(),
-                value: value.to_string(),
-                settable,
-            },
+            value,
+            section: String::new(),
+            pinned: false,
         }
     }
 
@@ -1728,6 +1845,22 @@ const COMMANDS: &[Command] = &[
         key: egui::Key::D,
         label: |r| r.as_path().and_then(folder_of).map(|_| "copy folder path".to_string()),
         act: |r| r.as_path().and_then(folder_of).map(Act::Copy),
+    },
+    // A row can become a button above the report. Pinning the ROW rather than
+    // a command is what makes the button honest as things change: the row
+    // knows what can be done to it, so a setting you turned on offers to turn
+    // it off next time, with no state of our own to keep in step.
+    Command {
+        key: egui::Key::B,
+        label: |r| {
+            (!r.section.is_empty()).then(|| {
+                if r.pinned { "remove this button" } else { "keep as a button" }.to_string()
+            })
+        },
+        act: |r| {
+            (!r.section.is_empty())
+                .then(|| Act::Button(r.section.clone(), r.label.clone()))
+        },
     },
     // Whoever implements a thing is who can say what it does. This opens
     // their page rather than growing our own copy of it — the same reasoning
@@ -1789,6 +1922,21 @@ fn docs_of(row: &Row) -> Option<&'static str> {
     crate::hints::tool_docs(&row.label)
 }
 
+/// Which command a button offers, when a row affords several.
+///
+/// Settings first because changing the launch is the point of pinning
+/// something; opening comes next; documentation last, since a row that can
+/// only be read about is barely worth a button. Copy is absent on purpose:
+/// every row can be copied, so it can never be why this one was kept.
+const BUTTON_ORDER: &[egui::Key] = &[
+    egui::Key::K,
+    egui::Key::R,
+    egui::Key::O,
+    egui::Key::F,
+    egui::Key::D,
+    egui::Key::W,
+];
+
 /// What a row lets you do to settings, if anything.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Settable {
@@ -1804,7 +1952,23 @@ enum Settable {
     Ours(crate::render::edit::Scope),
 }
 
-fn value_menu(ui: &mut egui::Ui, salt: &str, index: usize, row: &Row) -> Option<Act> {
+fn value_menu(
+    ui: &mut egui::Ui,
+    salt: &str,
+    index: usize,
+    row: &Row,
+    board: &Board,
+) -> Option<Act> {
+    // Stamped here because this is the one place that knows both the row and
+    // the section drawing it, and recorded so the buttons above the report can
+    // be made of rows without every section building them twice.
+    let row = &{
+        let mut r = row.clone();
+        r.section = salt.to_string();
+        r.pinned = board.is_button(salt, &r.label);
+        board.record(salt, r.clone());
+        r
+    };
     // No explicit wrap: the value follows the window's setting. Read back off
     // the style rather than threaded through, so adding a call site cannot
     // forget it.
@@ -1973,6 +2137,7 @@ fn generic_label(cmd: &Command) -> String {
         egui::Key::F => "open the folder it is in".to_string(),
         egui::Key::D => "copy the folder path".to_string(),
         egui::Key::W => "open its documentation".to_string(),
+        egui::Key::B => "keep this row as a button".to_string(),
         egui::Key::K => "keep this variable in settings".to_string(),
         egui::Key::R => "remove this variable from settings".to_string(),
         _ => "—".to_string(),
@@ -2044,7 +2209,7 @@ fn run_detached(command: &str) -> (bool, String) {
 /// same question — where does this section go — and every call site already
 /// takes it.
 #[derive(Default)]
-pub struct Collapsed {
+pub struct Board {
     /// Only what was CHANGED, so a later improvement to what opens by default
     /// still reaches anyone who has opened the window once.
     remembered: std::cell::RefCell<std::collections::BTreeMap<String, bool>>,
@@ -2065,19 +2230,76 @@ pub struct Collapsed {
     /// shut ten minutes ago is not a preference being honoured, it is the
     /// filter appearing not to work.
     filtering: std::cell::Cell<bool>,
+    /// Rows kept as buttons above the report, by where they were drawn.
+    buttons: std::cell::RefCell<Vec<crate::uistate::Button>>,
+    /// Every actionable row the report drew, refilled each frame.
+    ///
+    /// A row exists only while its section is drawing it, and the buttons sit
+    /// ABOVE the report — so a button is made from what went past on the last
+    /// frame. One frame behind is invisible, and the alternative is every
+    /// section building its rows twice: once to be drawn, once to be found.
+    seen: std::cell::RefCell<Vec<Row>>,
 }
 
-impl Collapsed {
+impl Board {
     pub(crate) fn new(
         remembered: std::collections::BTreeMap<String, bool>,
         pin: Option<String>,
+        buttons: Vec<crate::uistate::Button>,
     ) -> Self {
-        Collapsed {
+        Board {
             remembered: std::cell::RefCell::new(remembered),
             pin: std::cell::RefCell::new(pin),
             pinning: std::cell::Cell::new(false),
             filtering: std::cell::Cell::new(false),
+            buttons: std::cell::RefCell::new(buttons),
+            seen: std::cell::RefCell::new(Vec::new()),
         }
+    }
+
+    /// Is this row kept as a button?
+    fn is_button(&self, section: &str, label: &str) -> bool {
+        self.buttons
+            .borrow()
+            .iter()
+            .any(|b| b.section == section && b.label == label)
+    }
+
+    /// Add or drop a button, whichever the row is not already.
+    fn toggle_button(&self, section: &str, label: &str) {
+        let mut buttons = self.buttons.borrow_mut();
+        if let Some(at) = buttons
+            .iter()
+            .position(|b| b.section == section && b.label == label)
+        {
+            buttons.remove(at);
+        } else {
+            buttons.push(crate::uistate::Button {
+                section: section.to_string(),
+                label: label.to_string(),
+            });
+        }
+    }
+
+    fn buttons(&self) -> Vec<crate::uistate::Button> {
+        self.buttons.borrow().clone()
+    }
+
+    /// Remember a row so a button can be made of it.
+    ///
+    /// Called as rows are drawn, and — where a section builds rows it may not
+    /// draw — as they are built. A button whose row only exists once its
+    /// section has been opened would be a button that stops working when you
+    /// tidy up.
+    fn record(&self, section: &str, mut row: Row) {
+        row.section = section.to_string();
+        row.pinned = self.is_button(section, &row.label);
+        self.seen.borrow_mut().push(row);
+    }
+
+    /// The rows the last frame drew, for the buttons to be made of.
+    fn take_seen(&self) -> Vec<Row> {
+        std::mem::take(&mut *self.seen.borrow_mut())
     }
 
     /// Whether this section belongs to the pass being drawn.
@@ -2110,10 +2332,10 @@ impl Collapsed {
 pub(crate) fn section(
     ui: &mut egui::Ui,
     title: &str,
-    remembered: &Collapsed,
+    board: &Board,
     body: impl FnOnce(&mut egui::Ui),
 ) {
-    section_open(ui, title, true, remembered, body);
+    section_open(ui, title, true, board, body);
 }
 
 /// A section that starts open only if it has something to say.
@@ -2130,15 +2352,15 @@ pub(crate) fn section_open(
     ui: &mut egui::Ui,
     title: &str,
     open: bool,
-    remembered: &Collapsed,
+    board: &Board,
     body: impl FnOnce(&mut egui::Ui),
 ) {
     // A remembered choice beats relevance; relevance decides the rest.
-    let default = remembered.remembered.borrow().get(title).copied().unwrap_or(open);
+    let default = board.remembered.borrow().get(title).copied().unwrap_or(open);
     // While filtering, forced rather than defaulted: `default_open` only
     // applies the first time egui sees a header, so a section shut before the
     // filter was typed stays shut and swallows its own matches.
-    let forced = remembered.filtering.get().then_some(true);
+    let forced = board.filtering.get().then_some(true);
     let response = egui::CollapsingHeader::new(title)
         .default_open(default)
         .open(forced)
@@ -2147,14 +2369,14 @@ pub(crate) fn section_open(
     // Right click to pin, on the heading. A left click already toggles the
     // section, and stealing that for pinning would make the common gesture
     // the rare one.
-    let pinned = remembered.is_pinned(title);
+    let pinned = board.is_pinned(title);
     egui::Popup::context_menu(&response.header_response)
         .id(egui::Id::new(("pin", title)))
         .show(|ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             let label = if pinned { "unpin" } else { "keep above the report" };
             if ui.button(label).clicked() {
-                remembered.set_pin((!pinned).then_some(title));
+                board.set_pin((!pinned).then_some(title));
             }
         });
 
@@ -2165,7 +2387,7 @@ pub(crate) fn section_open(
     // that would leave every section pinned open once the filter cleared.
     let now = response.openness > 0.5;
     if forced.is_none() && now != default {
-        remembered.remembered.borrow_mut().insert(title.to_string(), now);
+        board.remembered.borrow_mut().insert(title.to_string(), now);
     }
 }
 
@@ -2181,19 +2403,19 @@ fn rows_section(
     rows: &[Row],
     mono: bool,
     open: bool,
-    remembered: &Collapsed,
+    board: &Board,
 ) -> Option<Act> {
     let kept: Vec<&Row> = rows.iter().filter(|r| r.matches(filter)).collect();
     if kept.is_empty() {
         return None;
     }
     let mut act = None;
-    section_open(ui, title, open, remembered, |ui| {
+    section_open(ui, title, open, board, |ui| {
         grid(ui, title, 2, |ui| {
             for (index, row) in kept.iter().enumerate() {
                 label_cell(ui, &row.label);
                 if mono {
-                    if let Some(a) = value_menu(ui, title, index, row) {
+                    if let Some(a) = value_menu(ui, title, index, row, board) {
                         act = Some(a);
                     }
                 } else {
@@ -2525,13 +2747,20 @@ mod window {
     /// "run until it settles" never terminates, and `run` treats that as an
     /// error. A fixed number of passes is what settling means here.
     fn harness(state: crate::uistate::UiState) -> Harness<'static, Inspector> {
+        harness_editing(state, None)
+    }
+
+    fn harness_editing(
+        state: crate::uistate::UiState,
+        editing: Option<Editing>,
+    ) -> Harness<'static, Inspector> {
         let mut harness = Harness::builder()
             .with_size(egui::vec2(1100.0, 900.0))
             .build_eframe(move |cc| {
                 // As `show` does, so the harness lays out at the same scale
                 // the window will.
                 cc.egui_ctx.set_zoom_factor(state.zoom);
-                inspector(state)
+                inspector_editing(state, editing)
             });
         harness.run_steps(4);
         harness
@@ -2664,6 +2893,40 @@ mod window {
         ];
 
         {
+            // The buttons, made of rows from this very fixture.
+            let mut app = inspector_editing(
+                crate::uistate::UiState {
+                    buttons: vec![
+                        crate::uistate::Button {
+                            section: "logs".into(),
+                            label: "proton".into(),
+                        },
+                        crate::uistate::Button {
+                            section: "env".into(),
+                            label: "PROTON_CRASH_REPORT_DIR".into(),
+                        },
+                        crate::uistate::Button {
+                            section: "Overlay".into(),
+                            label: "mangohud".into(),
+                        },
+                    ],
+                    ..Default::default()
+                },
+                Some(mid_experiment()),
+            );
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(1100.0, 620.0))
+                .build_eframe(move |cc| {
+                    cc.egui_ctx.set_zoom_factor(1.2);
+                    std::mem::replace(&mut app, inspector(Default::default()))
+                });
+            h.run_steps(6);
+            let path = dir.join("buttons.png");
+            h.render().expect("a GPU").save(&path).expect("to write");
+            println!("wrote {}", path.display());
+        }
+
+        {
             // The editing surface, which the other two cannot show: with no
             // config file stlx is a pure inspector and the section reads
             // "nothing set", which is true and uninformative.
@@ -2738,6 +3001,47 @@ mod window {
     }
 
     #[test]
+    fn a_pinned_row_becomes_a_button_and_an_absent_one_does_not() {
+        // `Overlay/mangohud` is pinned too and must NOT appear: this recording
+        // has no MangoHud, and a button for something not in the launch would
+        // be a promise the window cannot keep.
+        let state = crate::uistate::UiState {
+            buttons: vec![
+                crate::uistate::Button { section: "logs".into(), label: "proton".into() },
+                crate::uistate::Button {
+                    section: "env".into(),
+                    label: "PROTON_CRASH_REPORT_DIR".into(),
+                },
+                crate::uistate::Button { section: "Overlay".into(), label: "mangohud".into() },
+            ],
+            ..Default::default()
+        };
+        // With somewhere to write settings: a variable row offers nothing
+        // when there is no config to keep it in, which is correct and would
+        // make this test pass for the wrong reason.
+        let h = harness_editing(state, Some(mid_experiment()));
+        let labels: Vec<String> = drawn(&h).into_iter().map(|(l, _)| l).collect();
+        let joined = labels.join("\n");
+
+        assert!(
+            labels.iter().any(|l| l.starts_with("proton:")),
+            "no button for the proton log:\n{joined}"
+        );
+        // A variable somebody else set: the row offers to keep it, so the
+        // button does. This is the shape a settings toggle takes.
+        assert!(
+            labels
+                .iter()
+                .any(|l| l.starts_with("PROTON_CRASH_REPORT_DIR") && l.contains("keep")),
+            "no button for the variable:\n{joined}"
+        );
+        assert!(
+            !labels.iter().any(|l| l.starts_with("mangohud")),
+            "a button appeared for something not in this launch:\n{joined}"
+        );
+    }
+
+    #[test]
     fn a_pinned_section_is_drawn_once_and_not_twice() {
         // The other half of the two-pass rule, from the outside this time:
         // the unit test proves `drawing` answers correctly, this proves the
@@ -2761,7 +3065,7 @@ mod tests {
         // widget id in it — the "First use of widget ID" failure this window
         // has already hit three times — and drawing in neither would make a
         // section vanish the moment something else was pinned.
-        let state = Collapsed::new(Default::default(), Some("Chain".to_string()));
+        let state = Board::new(Default::default(), Some("Chain".to_string()), Vec::new());
 
         for title in ["Chain", "Prefix", "Environment", "Settings"] {
             let mut drawn = 0;
@@ -2775,7 +3079,7 @@ mod tests {
 
     #[test]
     fn the_pinned_section_is_the_one_the_pinned_pass_draws() {
-        let state = Collapsed::new(Default::default(), Some("Storage".to_string()));
+        let state = Board::new(Default::default(), Some("Storage".to_string()), Vec::new());
 
         state.pinning.set(true);
         assert!(state.drawing("Storage"), "the pinned pass draws the pinned one");
@@ -2789,7 +3093,7 @@ mod tests {
     #[test]
     fn pinning_nothing_leaves_every_section_in_the_body() {
         // The ordinary case, and the one a first run gets.
-        let state = Collapsed::new(Default::default(), None);
+        let state = Board::new(Default::default(), None, Vec::new());
         state.pinning.set(false);
         assert!(state.drawing("Chain") && state.drawing("Environment"));
         state.pinning.set(true);
@@ -2801,7 +3105,7 @@ mod tests {
         // `Settings (0)` reaches egui, not `section_open`, so nothing can pin
         // it — and it must therefore fall out as body-only rather than
         // disappearing when something else is pinned.
-        let state = Collapsed::new(Default::default(), Some("Settings (0)".to_string()));
+        let state = Board::new(Default::default(), Some("Settings (0)".to_string()), Vec::new());
         state.pinning.set(false);
         assert!(state.drawing("Settings"), "still drawn where it always was");
     }

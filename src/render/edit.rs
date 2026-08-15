@@ -248,7 +248,7 @@ impl Editor {
         config: &mut Config,
         filter: &str,
         scrub: Option<&crate::anon::Scrubber>,
-        remembered: &crate::render::gui::Collapsed,
+        board: &crate::render::gui::Board,
     ) -> bool {
         let shown = |s: &str| match scrub {
             Some(sc) => sc.text(s),
@@ -292,7 +292,7 @@ impl Editor {
             (Scope::Default, get(config, self.key.as_str(), Scope::Default).map_or(0, |s| s.env.len())),
         ];
 
-        section(ui, &format!("Settings ({})", rows.len()), remembered, |ui| {
+        section(ui, &format!("Settings ({})", rows.len()), board, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.weak("stlx's own file,");
                 ui.weak(
