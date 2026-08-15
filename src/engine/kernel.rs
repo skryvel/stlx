@@ -51,6 +51,8 @@ pub fn inspect(input: &LaunchInput) -> (Vec<Fact>, Vec<EngineError>) {
         });
     }
 
+    out.extend(cmdline(input));
+
     out.push(ntsync(input));
 
     if let Some(fact) = open_files(input) {
@@ -127,6 +129,91 @@ fn parse_version(release: &str) -> Option<(u32, u32)> {
     Some((major, minor))
 }
 
+/// Kernel command-line parameters that change how a game runs.
+///
+/// **A name table, and flagged as one.** Nothing on the machine says which
+/// parameters matter to a game; these are the ones with a known effect, and
+/// everything else on the line is passed over.
+///
+/// The middle column is what it does, in the terms somebody debugging would
+/// want. The last is set only where there is a failure mode, per the rule that
+/// a warning with no consequence behind it is noise.
+const PARAMETERS: &[(&str, &str, Option<&str>)] = &[
+    ("amdgpu.ppfeaturemask", "unlocks the GPU's power and clock controls", None),
+    ("amdgpu.dcdebugmask", "display workarounds, PSR among them", None),
+    ("amd_pstate", "which CPU scaling driver runs", None),
+    (
+        "split_lock_detect",
+        "what the kernel does about a split lock",
+        Some(
+            "A game that takes split locks is stalled hard while this is on, and it shows \
+             up as periodic hitching rather than as an error anywhere.",
+        ),
+    ),
+    ("mitigations", "CPU vulnerability mitigations", None),
+    ("preempt", "kernel preemption model", None),
+    ("threadirqs", "interrupt handlers in threads", None),
+    ("nvidia_drm.modeset", "NVIDIA kernel modesetting", NVIDIA_MODESET),
+    ("nvidia-drm.modeset", "NVIDIA kernel modesetting", NVIDIA_MODESET),
+    ("nvidia.NVreg_PreserveVideoMemoryAllocations", "keeps VRAM across suspend", None),
+    (
+        "clearcpuid",
+        "hides CPU features from everything",
+        Some(
+            "Whatever is hidden here is hidden from the game too. A cleared bit that a game \
+             or its anti-cheat expects is a crash with nothing pointing at the cause.",
+        ),
+    ),
+    ("amdgpu.si_support", "amdgpu claiming older GCN cards", None),
+    ("amdgpu.cik_support", "amdgpu claiming older GCN cards", None),
+    ("radeon.si_support", "radeon claiming older GCN cards", None),
+    ("radeon.cik_support", "radeon claiming older GCN cards", None),
+    ("iommu", "IO memory management", None),
+    ("amd_iommu", "IO memory management", None),
+    ("intel_iommu", "IO memory management", None),
+    ("pcie_aspm", "PCIe power saving", None),
+];
+
+const NVIDIA_MODESET: Option<&str> = Some(
+    "Wayland compositors need this on. With it off a session either does not start or falls \
+     back to Xwayland, and the game sees the fallback rather than the driver.",
+);
+
+/// The gaming-relevant part of `/proc/cmdline`, and only that part.
+///
+/// **Selected, never dumped.** A real command line carries `root=UUID=…` and
+/// `cryptdevice=UUID=…`: the identifiers of the disks this machine boots from.
+/// A snapshot is built to be pasted into a bug report, and the anonymiser
+/// cannot help here — its rules are made of paths and usernames, and nothing
+/// tells it that a particular hex string names a filesystem. Reporting only
+/// what is recognised is both the safe behaviour and the useful one.
+fn cmdline(input: &LaunchInput) -> Vec<Fact> {
+    let Ok(text) = std::fs::read_to_string(input.resolve("/proc/cmdline")) else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for token in text.split_whitespace() {
+        let (name, value) = match token.split_once('=') {
+            Some((n, v)) => (n, Some(v)),
+            None => (token, None),
+        };
+        let Some((_, what, concern)) = PARAMETERS.iter().find(|(p, _, _)| *p == name) else {
+            continue;
+        };
+        out.push(Fact {
+            what: "boot option".to_string(),
+            detail: match value {
+                Some(v) => format!("{name}={v} — {what}"),
+                None => format!("{name} — {what}"),
+            },
+            concern: concern.map(str::to_string),
+            offer: None,
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,5 +257,65 @@ mod tests {
         assert!(facts.iter().any(|f| f.what == "ntsync"));
         // And nothing claims a kernel version it never read.
         assert!(!facts.iter().any(|f| f.what == "fsync"));
+    }
+}
+
+#[cfg(test)]
+mod cmdline_tests {
+    use super::*;
+
+    /// Named per test: these run in parallel threads, and one shared
+    /// directory means each one deletes the file another just wrote — which
+    /// is exactly how two of these failed while the code was right.
+    fn with_cmdline(label: &str, line: &str) -> Vec<Fact> {
+        let root =
+            std::env::temp_dir().join(format!("stlx-cmdline-{}-{label}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("proc")).unwrap();
+        std::fs::write(root.join("proc/cmdline"), line).unwrap();
+
+        let mut input = LaunchInput::from_fixture("tests/fixtures/slr-proton").unwrap();
+        input.fs_root = root;
+        cmdline(&input)
+    }
+
+    #[test]
+    fn the_identifiers_on_a_real_boot_line_are_not_reported() {
+        // The reason this selects rather than dumps. A real line carries the
+        // UUIDs of the disks the machine boots from, and a snapshot is built
+        // to be pasted — the anonymiser cannot save us here, because nothing
+        // tells it that a hex string is a filesystem.
+        let facts = with_cmdline(
+            "uuids",
+            "BOOT_IMAGE=/vmlinuz-linux root=UUID=aa03df2d-551f-4b6e-8ffd-a933357fd25d rw \
+             cryptdevice=UUID=9917a8bf-32cc-4922-9bce-e5c40db90db7:cryptroot quiet \
+             amd_pstate=active amdgpu.ppfeaturemask=0xffffffff",
+        );
+        let all = facts.iter().map(|f| f.detail.clone()).collect::<Vec<_>>().join("\n");
+
+        assert!(!all.contains("aa03df2d"), "a disk UUID reached the report:\n{all}");
+        assert!(!all.contains("cryptdevice"), "the crypt device reached it:\n{all}");
+        assert!(!all.contains("BOOT_IMAGE"));
+
+        assert!(all.contains("amdgpu.ppfeaturemask=0xffffffff"));
+        assert!(all.contains("amd_pstate=active"));
+        assert_eq!(facts.len(), 2, "only what is recognised");
+    }
+
+    #[test]
+    fn only_the_ones_with_a_consequence_carry_a_warning() {
+        let facts = with_cmdline("concerns", "amdgpu.ppfeaturemask=0xffffffff clearcpuid=514");
+        let mask = facts.iter().find(|f| f.detail.contains("ppfeaturemask")).unwrap();
+        let cleared = facts.iter().find(|f| f.detail.contains("clearcpuid")).unwrap();
+
+        assert!(mask.concern.is_none(), "unlocking clocks breaks nothing by itself");
+        assert!(cleared.concern.is_some(), "a hidden CPU feature is hidden from the game");
+    }
+
+    #[test]
+    fn a_bare_flag_is_reported_without_inventing_a_value() {
+        let facts = with_cmdline("bare", "threadirqs mitigations=off");
+        assert!(facts.iter().any(|f| f.detail.starts_with("threadirqs —")));
+        assert!(facts.iter().any(|f| f.detail.starts_with("mitigations=off —")));
     }
 }

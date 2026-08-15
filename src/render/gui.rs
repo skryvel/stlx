@@ -362,7 +362,12 @@ impl Inspector {
         egui::Panel::top("header").show(ui, |ui| act = self.top(ui));
 
         egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            // `auto_shrink` defaults to true on BOTH axes, so the scroll area
+            // took the width of its widest row and left the rest of a
+            // maximised window empty — with the scrollbar drawn at the
+            // content's edge rather than the window's, which is what it looked
+            // like from the outside.
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 if let Some(a) = self.body(ui) {
                     act = Some(a);
                 }
@@ -1610,21 +1615,30 @@ impl Inspector {
             }
         }
 
-        let act = rows_section(ui, title, &self.filter, &rows, true, true, &self.board);
         let concerns: Vec<&str> = facts.iter().filter_map(|f| f.concern.as_deref()).collect();
-        if !concerns.is_empty() && matches(&self.filter, &[title]) {
-            for c in concerns {
-                indented(ui, |ui| {
+        rows_section_with(
+            ui,
+            title,
+            &self.filter,
+            &rows,
+            true,
+            true,
+            &self.board,
+            |ui| {
+                // INSIDE the section, so shutting it puts them away. They used
+                // to be drawn after it, which meant a collapsed VR section
+                // still showed two paragraphs of orange — the section shut and
+                // its reasons still shouting.
+                for c in &concerns {
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(c).color(ui.visuals().warn_fg_color),
+                            egui::RichText::new(*c).color(ui.visuals().warn_fg_color),
                         )
                         .wrap(),
                     );
-                });
-            }
-        }
-        act
+                }
+            },
+        )
     }
 
     fn input_devices(&self, ui: &mut egui::Ui) {
@@ -2058,10 +2072,13 @@ const COMMANDS: &[Command] = &[
                 return None;
             }
             let (_, what) = button_action(r)?;
+            // "add", not "keep": the action it binds is often "keep in
+            // settings", and "keep as a button: keep in settings" reads like
+            // a stutter rather than a sentence.
             Some(if r.pinned {
-                format!("remove the button for {what}")
+                "remove its button".to_string()
             } else {
-                format!("keep as a button: {what}")
+                format!("add a button: {what}")
             })
         },
         act: |r| {
@@ -2662,6 +2679,24 @@ fn rows_section(
     open: bool,
     board: &Board,
 ) -> Option<Act> {
+    rows_section_with(ui, title, filter, rows, mono, open, board, |_| {})
+}
+
+/// The same, with something else of the section's own to draw underneath.
+///
+/// Underneath and INSIDE, which is the point: whatever a section wants to add
+/// belongs behind its own header, so shutting the section puts it away too.
+#[allow(clippy::too_many_arguments)]
+fn rows_section_with(
+    ui: &mut egui::Ui,
+    title: &str,
+    filter: &str,
+    rows: &[Row],
+    mono: bool,
+    open: bool,
+    board: &Board,
+    tail: impl FnOnce(&mut egui::Ui),
+) -> Option<Act> {
     let kept: Vec<&Row> = rows.iter().filter(|r| r.matches(filter)).collect();
     if kept.is_empty() {
         return None;
@@ -2681,6 +2716,7 @@ fn rows_section(
                 ui.end_row();
             }
         });
+        tail(ui);
     });
     act
 }
