@@ -1024,39 +1024,10 @@ impl Inspector {
             .map(|(t, fits)| (t.name.clone(), t.display_name.clone(), *fits))
             .collect();
 
-        // A rolling choice per family, offered only where it would ever
-        // change anything: one build installed and "newest" is the same
-        // option twice. Resolved to a name here so the row can say which one
-        // it means today — a rule you cannot see the effect of is a rule you
-        // will not trust with a launch.
-        let mut families: Vec<(String, String, String)> = Vec::new();
-        for (tool, _) in &offered {
-            let Some(family) = crate::engine::compat_tools::family(&tool.name) else {
-                continue;
-            };
-            if families.iter().any(|(f, _, _)| *f == family) {
-                continue;
-            }
-            let builds = offered
-                .iter()
-                .filter(|(t, _)| {
-                    crate::engine::compat_tools::family(&t.name).as_deref() == Some(&family)
-                })
-                .count();
-            if builds < 2 {
-                continue;
-            }
-            let all: Vec<crate::engine::compat_tools::CompatTool> =
-                offered.iter().map(|(t, _)| (*t).clone()).collect();
-            let Some(now) = crate::engine::compat_tools::newest(&all, &family) else {
-                continue;
-            };
-            families.push((
-                format!("{}{family}", crate::engine::compat_tools::NEWEST),
-                format!("newest {family} — now {}", now.display_name),
-                now.name.clone(),
-            ));
-        }
+        // Policy lives in the engine; this only draws it.
+        let all: Vec<crate::engine::compat_tools::CompatTool> =
+            offered.iter().map(|(t, _)| (*t).clone()).collect();
+        let families = crate::engine::compat_tools::rolling_choices(&all);
 
         // "Steam's choice" names something you otherwise cannot see, and
         // silently getting Proton 5.0 is exactly the surprise this exists to
@@ -1079,8 +1050,8 @@ impl Inspector {
             .map(|name| {
                 families
                     .iter()
-                    .find(|(rule, _, _)| rule == name)
-                    .map(|(_, display, _)| display.clone())
+                    .find(|r| r.rule == name)
+                    .map(|r| r.display.clone())
                     .or_else(|| {
                         usable
                             .iter()
@@ -1111,10 +1082,10 @@ impl Inspector {
                         if ui.selectable_label(current.is_none(), &steams).clicked() {
                             picked = Some(None);
                         }
-                        for (rule, display, _) in &families {
-                            let selected = current.as_deref() == Some(rule.as_str());
-                            if ui.selectable_label(selected, display).clicked() {
-                                picked = Some(Some(rule.clone()));
+                        for rolling in &families {
+                            let selected = current.as_deref() == Some(rolling.rule.as_str());
+                            if ui.selectable_label(selected, &rolling.display).clicked() {
+                                picked = Some(Some(rolling.rule.clone()));
                             }
                         }
                         if !families.is_empty() {

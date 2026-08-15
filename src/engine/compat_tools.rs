@@ -83,13 +83,69 @@ pub fn find<'a>(tools: &'a [CompatTool], name: &str) -> Option<&'a CompatTool> {
 ///
 /// Windows layers only: "newest" among things that cannot run a game is not
 /// an answer to anything.
-pub fn newest<'a>(tools: &'a [CompatTool], prefix: &str) -> Option<&'a CompatTool> {
-    let prefix = prefix.to_ascii_lowercase();
+pub fn newest<'a>(tools: &'a [CompatTool], family_wanted: &str) -> Option<&'a CompatTool> {
+    let wanted = family_wanted.to_ascii_lowercase();
     tools
         .iter()
         .filter(|t| t.is_windows_layer())
-        .filter(|t| t.name.to_ascii_lowercase().starts_with(&prefix))
+        // The tool's OWN family, not a prefix of its name. Prefix matching
+        // made `Proton` swallow every `proton-cachyos-…` build, so "newest
+        // Proton" answered with a CachyOS one — a rule quietly picking from a
+        // different project is worse than a rule that finds nothing.
+        .filter(|t| family(&t.name).is_some_and(|f| f.to_ascii_lowercase() == wanted))
         .max_by(|a, b| natural_cmp(&a.name, &b.name))
+}
+
+/// One rolling choice on offer: the rule, what to call it, and what it means
+/// right now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rolling {
+    pub rule: String,
+    pub display: String,
+    pub resolves_to: String,
+}
+
+/// Every family worth offering a rolling choice for.
+///
+/// Computed here rather than in the picker: it is policy — which families
+/// qualify, what the entry says, what it resolves to — and policy in a widget
+/// closure is policy that cannot be tested. The first version lived there and
+/// shipped two bugs a test would have caught in a second: it deduplicated by
+/// comparing a rule against a family name, so every build produced its own
+/// identical entry.
+pub fn rolling_choices(tools: &[CompatTool]) -> Vec<Rolling> {
+    let mut families: Vec<String> = tools
+        .iter()
+        .filter(|t| t.is_windows_layer())
+        .filter_map(|t| family(&t.name))
+        .collect();
+    families.sort_by_key(|f| f.to_ascii_lowercase());
+    families.dedup_by_key(|f| f.to_ascii_lowercase());
+
+    families
+        .into_iter()
+        .filter_map(|family_name| {
+            let builds = tools
+                .iter()
+                .filter(|t| t.is_windows_layer())
+                .filter(|t| {
+                    family(&t.name).is_some_and(|f| {
+                        f.eq_ignore_ascii_case(&family_name)
+                    })
+                })
+                .count();
+            // One build and "newest" is the same option twice.
+            if builds < 2 {
+                return None;
+            }
+            let now = newest(tools, &family_name)?;
+            Some(Rolling {
+                rule: format!("{NEWEST}{family_name}"),
+                display: format!("newest {family_name} — now {}", now.display_name),
+                resolves_to: now.name.clone(),
+            })
+        })
+        .collect()
 }
 
 /// The family a tool belongs to: its name up to the first number.
@@ -594,6 +650,50 @@ mod newest_tests {
         // is the right thing to do with a rule that matches nothing.
         let tools = vec![tool("GE-Proton9-25", Some("proton"))];
         assert!(find(&tools, "newest:proton-cachyos").is_none());
+    }
+
+    #[test]
+    fn one_entry_per_family_and_no_repeats() {
+        // Shipped broken: the picker deduplicated by comparing a RULE against
+        // a family name, which never matches, so every installed build added
+        // its own identical line to the dropdown.
+        let tools = vec![
+            tool("proton-cachyos-11.0-20260506-slr-x86_64", Some("proton")),
+            tool("proton-cachyos-11.0-20260703-slr-x86_64", Some("proton")),
+            tool("Proton 8.0", Some("proton")),
+            tool("Proton 9.0", Some("proton")),
+        ];
+        let offers = rolling_choices(&tools);
+        let rules: Vec<&str> = offers.iter().map(|r| r.rule.as_str()).collect();
+
+        assert_eq!(rules, ["newest:Proton", "newest:proton-cachyos"]);
+    }
+
+    #[test]
+    fn a_family_does_not_swallow_a_longer_one() {
+        // Also shipped broken: matching by name prefix made `Proton` claim
+        // every `proton-cachyos-…` build, so "newest Proton" answered with a
+        // CachyOS one. A rule quietly picking from another project is worse
+        // than a rule that finds nothing.
+        let tools = vec![
+            tool("Proton 8.0", Some("proton")),
+            tool("Proton 9.0", Some("proton")),
+            tool("proton-cachyos-11.0-20260703-slr-x86_64", Some("proton")),
+        ];
+        assert_eq!(find(&tools, "newest:Proton").unwrap().name, "Proton 9.0");
+        assert_eq!(
+            find(&tools, "newest:proton-cachyos").unwrap().name,
+            "proton-cachyos-11.0-20260703-slr-x86_64"
+        );
+    }
+
+    #[test]
+    fn a_lone_build_is_not_offered_as_a_choice() {
+        let tools = vec![
+            tool("proton-cachyos-11.0-20260703-slr-x86_64", Some("proton")),
+            tool("Proton 9.0", Some("proton")),
+        ];
+        assert!(rolling_choices(&tools).is_empty(), "one build each is no choice");
     }
 
     #[test]
