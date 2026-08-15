@@ -319,6 +319,8 @@ impl Editor {
             }
             ui.add_space(6.0);
             changed |= self.add_row(ui, config);
+            ui.add_space(6.0);
+            changed |= self.gates(ui, config);
         });
 
         changed
@@ -483,6 +485,65 @@ impl Editor {
     ///
     /// It must never read as a complete catalog — that promise is what turns
     /// forty entries into a maintenance burden (see `hints.rs`).
+    /// Hold the launch until something is ready.
+    ///
+    /// **Says out loud that it applies next time.** A gate decides whether to
+    /// wait before this window exists — that is the whole point of it, since
+    /// the moment it covers is the one where nobody is at the keyboard — so
+    /// ticking it here cannot affect the launch already in progress. Silently
+    /// doing nothing would read as a broken checkbox.
+    fn gates(&mut self, ui: &mut egui::Ui, config: &mut Config) -> bool {
+        let mut changed = false;
+        let scope = self.scope;
+        let key = self.key.clone();
+
+        let (mut vr, mut input) = {
+            let s = get(config, &key, scope);
+            (
+                s.and_then(|s| s.wait_for_vr).unwrap_or(false),
+                s.and_then(|s| s.wait_for_input.clone()).unwrap_or_default(),
+            )
+        };
+
+        ui.horizontal(|ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            ui.weak("wait for");
+            if ui
+                .checkbox(&mut vr, "a VR runtime")
+                .on_hover_text(
+                    "hold the launch until an OpenXR runtime is configured, rather than \
+                     starting into a session the game cannot use",
+                )
+                .changed()
+            {
+                scoped(config, &key, scope).wait_for_vr = vr.then_some(true);
+                prune(config, &key);
+                changed = true;
+            }
+
+            ui.weak("a device named");
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut input)
+                    .hint_text("Logitech, Xbox, …")
+                    .desired_width(160.0),
+            );
+            if field.changed() {
+                let trimmed = input.trim().to_string();
+                scoped(config, &key, scope).wait_for_input =
+                    (!trimmed.is_empty()).then_some(trimmed);
+                prune(config, &key);
+                changed = true;
+            }
+        });
+        ui.weak(format!(
+            "for {} — a wait is decided before this window opens, so a change here applies \
+             to the next launch",
+            scope.label()
+        ));
+
+        changed
+    }
+
     fn add_row(&mut self, ui: &mut egui::Ui, config: &mut Config) -> bool {
         let mut changed = false;
 

@@ -3389,6 +3389,47 @@ mod window {
     }
 
     #[test]
+    fn a_focused_row_copies_on_its_key() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut h = harness(crate::uistate::UiState::default());
+        // Focus a value the way Tab does, then press the key its menu
+        // advertises.
+        let row = h.get_by_label_contains("CachyOS-11.0-100");
+        row.focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::C);
+        h.run_steps(2);
+
+        assert_eq!(
+            h.state().notice.as_ref().map(|(_, m)| m.as_str()),
+            Some("copied"),
+            "C on a focused row should copy it"
+        );
+    }
+
+    #[test]
+    fn the_keys_work_while_the_menu_they_are_advertised_in_is_open() {
+        use egui_kittest::kittest::Queryable;
+
+        // The order somebody actually uses: Tab to a row, space to see what
+        // it offers, then the key it just showed you.
+        let mut h = harness(crate::uistate::UiState::default());
+        h.get_by_label_contains("CachyOS-11.0-100").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+        h.key_press(egui::Key::C);
+        h.run_steps(2);
+
+        assert_eq!(
+            h.state().notice.as_ref().map(|(_, m)| m.as_str()),
+            Some("copied"),
+            "C with the menu open should copy"
+        );
+    }
+
+    #[test]
     fn the_dlls_are_read_on_a_click_and_not_before() {
         use egui_kittest::kittest::Queryable;
 

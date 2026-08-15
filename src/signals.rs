@@ -82,16 +82,20 @@ pub fn die(sig: i32) -> ! {
 mod tests {
     use super::*;
 
+    /// Both halves in one test, deliberately.
+    ///
+    /// They share a process-wide atomic, so as separate tests they raced: one
+    /// asserts nothing has been received while the other is busy delivering a
+    /// signal, and which of those runs first is up to the scheduler. It
+    /// passed for months and then failed the day a test was added elsewhere,
+    /// which is the worst way for a flake to introduce itself.
     #[test]
-    fn nothing_received_by_default() {
-        // The launch path checks this before `exec`, so a false positive here
+    fn a_delivered_signal_is_seen_and_nothing_is_seen_before_it() {
+        // The launch path checks this before `exec`, so a false positive
         // would mean games silently not starting.
         assert_eq!(RECEIVED.load(Ordering::SeqCst), 0);
         assert!(received().is_none());
-    }
 
-    #[test]
-    fn a_delivered_signal_is_seen() {
         // Through the real handler, not by writing the atomic directly — the
         // thing worth testing is that installation works.
         install();
@@ -102,7 +106,6 @@ mod tests {
         // the calling thread, so by the time it returns the handler has run.
         assert_eq!(received(), Some(libc::SIGINT));
 
-        // Leave no trace for the other test in this file.
         RECEIVED.store(0, Ordering::SeqCst);
         for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
             unsafe { libc::signal(sig, libc::SIG_DFL) };
