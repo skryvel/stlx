@@ -193,6 +193,8 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     let mut prefix_path: Option<String> = None;
     #[cfg(feature = "gui")]
     let mut watch_key = String::new();
+    #[cfg(feature = "gui")]
+    let mut watch_light = false;
     // What the running window needs to reach into the container. Captured
     // where the snapshot exists, which is inside the guarded block below.
     #[cfg(feature = "gui")]
@@ -400,6 +402,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
         #[cfg(feature = "gui")]
         {
             watch_key = snap.key.clone();
+            watch_light = stlx::uistate::load(&stlx::uistate::path(&input.state_root)).light;
             prefix_path = snap
                 .prefix
                 .as_ref()
@@ -468,6 +471,9 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
             inside,
             &watch_key,
             prefix_path.as_deref(),
+            // The same choice the report was read with, from the file both
+            // windows share.
+            watch_light,
         );
         #[cfg(not(feature = "gui"))]
         supervise(command, &final_env, &with_game);
@@ -968,6 +974,7 @@ fn supervise(
     inside: Option<stlx::render::gui::Inside>,
     key: &str,
     prefix: Option<&str>,
+    light: bool,
 ) {
     let started = std::time::Instant::now();
     let child = std::process::Command::new(&command[0])
@@ -997,7 +1004,8 @@ fn supervise(
         }
     }
 
-    let outcome = stlx::render::gui::watch(&mut child, started, inside, key.to_string());
+    let outcome =
+        stlx::render::gui::watch(&mut child, started, inside, key.to_string(), light);
     if outcome == stlx::render::gui::Watched::Stop {
         // Asked for, so it is an instruction rather than a failure. The game
         // gets a chance to save: SIGTERM, and the wait below is what actually

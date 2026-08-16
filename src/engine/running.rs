@@ -385,48 +385,6 @@ mod tests {
 }
 
 #[cfg(test)]
-mod real_proc_tests {
-    use super::*;
-
-    #[test]
-    fn what_is_read_matches_what_the_tools_report() {
-        // Against the live `/proc`, because the fixture is only as right as
-        // my idea of the format — and the first version of it was wrong about
-        // where `nice` sits, which the fixture happily agreed with.
-        let me = std::process::id();
-        let found = tree(&real_root(), me);
-        let Some(mine) = found.iter().find(|p| p.pid == me) else {
-            // A restricted namespace with no readable /proc. Nothing to
-            // check, and nothing to fail.
-            return;
-        };
-
-        let expected_nice = std::fs::read_to_string("/proc/self/stat")
-            .ok()
-            .and_then(|s| s.rsplit_once(')').map(|(_, rest)| rest.to_string()))
-            .and_then(|rest| {
-                rest.split_whitespace().nth(16).and_then(|n| n.parse::<i64>().ok())
-            });
-        if let Some(expected) = expected_nice {
-            assert_eq!(mine.nice, expected, "nice should be the field the kernel calls nice");
-        }
-
-        let expected_cpus = std::fs::read_to_string("/proc/self/status")
-            .ok()
-            .and_then(|s| {
-                s.lines()
-                    .find(|l| l.starts_with("Cpus_allowed_list:"))
-                    .and_then(|l| l.split_once(':'))
-                    .map(|(_, v)| v.trim().to_string())
-            });
-        if let Some(expected) = expected_cpus {
-            assert_eq!(mine.cpus, expected);
-        }
-        assert!(!mine.name.is_empty());
-    }
-}
-
-#[cfg(test)]
 mod change_tests {
     use super::*;
 
@@ -450,59 +408,75 @@ mod change_tests {
     /// They change this process's own nice, so as separate tests they raced:
     /// one reads the value while the other is setting it. The same trap the
     /// signal tests fell into, and the same fix.
+    /// Everything that touches this process, in one test.
+    ///
+    /// Reading and changing both concern the same process-wide values, so as
+    /// separate tests they raced: one asserts what `/proc` says while another
+    /// is busy setting it. Two rounds of that were enough — this is one
+    /// sequence, like the signal tests.
     #[test]
-    fn nice_goes_up_freely_and_says_why_it_cannot_go_down() {
-        // Against this very process, because the interesting question is
-        // whether the syscall did what the /proc reader then reports — two
-        // halves that could each be wrong in agreement.
+    fn reading_and_changing_agree_with_the_kernel() {
         let root = real_root();
         let me = std::process::id();
-        let before = tree(&root, me)
-            .into_iter()
-            .find(|p| p.pid == me)
-            .map(|p| p.nice)
-            .unwrap_or(0);
+        let Some(mine) = tree(&root, me).into_iter().find(|p| p.pid == me) else {
+            // A restricted namespace with no readable /proc. Nothing to
+            // check, and nothing to fail.
+            return;
+        };
+        assert!(!mine.name.is_empty());
 
+        // What the reader says, against the file it read it from — the
+        // fixture is only as right as my idea of the format, and the first
+        // version of it put `nice` one field early and agreed with itself.
+        let expected_nice = std::fs::read_to_string("/proc/self/stat")
+            .ok()
+            .and_then(|s| s.rsplit_once(')').map(|(_, rest)| rest.to_string()))
+            .and_then(|rest| rest.split_whitespace().nth(16).and_then(|n| n.parse::<i64>().ok()));
+        if let Some(expected) = expected_nice {
+            assert_eq!(mine.nice, expected, "nice should be the field the kernel calls nice");
+        }
+        let expected_cpus = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .find(|l| l.starts_with("Cpus_allowed_list:"))
+                    .and_then(|l| l.split_once(':'))
+                    .map(|(_, v)| v.trim().to_string())
+            });
+        if let Some(expected) = &expected_cpus {
+            assert_eq!(&mine.cpus, expected);
+        }
+
+        // Pinning, then put the machine back the way it was found.
+        let changed = set_cpus(&root, me, "0");
+        assert!(changed.threads >= 1, "{changed:?}");
+        assert_eq!(tree(&root, me).into_iter().find(|p| p.pid == me).unwrap().cpus, "0");
+        set_cpus(&root, me, &mine.cpus);
+
+        nice_goes_up_freely_and_says_why_it_cannot_go_down(&root, me, mine.nice);
+    }
+
+    fn nice_goes_up_freely_and_says_why_it_cannot_go_down(root: &Path, me: u32, before: i64) {
         // Upwards only. Going down needs a capability this has no business
         // holding, and a test that needs privileges is a test nobody runs.
         let target = (before + 1).min(19) as i32;
-        let changed = set_nice(&root, me, target);
+        let changed = set_nice(root, me, target);
         assert!(changed.threads >= 1, "at least this thread: {changed:?}");
         assert!(changed.refused.is_none(), "raising nice needs nothing: {changed:?}");
 
-        let after = tree(&root, me).into_iter().find(|p| p.pid == me).unwrap().nice;
+        let after = tree(root, me).into_iter().find(|p| p.pid == me).unwrap().nice;
         assert_eq!(after, target as i64, "what was set is what is read back");
 
         // Refused rather than swallowed: "set to -5" when the kernel said no
         // is exactly the quiet lie this codebase exists to avoid.
-        let down = set_nice(&root, me, -5);
+        let down = set_nice(root, me, -5);
         match down.refused {
             Some(why) => assert!(why.contains("CAP_SYS_NICE"), "say what is missing: {why}"),
             // Running with CAP_SYS_NICE is legitimate; put it back.
             None => {
-                set_nice(&root, me, before as i32);
+                set_nice(root, me, before as i32);
             }
         }
-    }
-
-    #[test]
-    fn affinity_is_applied_to_every_thread() {
-        // Linux nice and affinity are per-THREAD, so a game with forty
-        // threads takes forty calls. Setting the pid alone moves one of them
-        // and looks exactly like it worked.
-        let root = real_root();
-        let me = std::process::id();
-        let before = tree(&root, me).into_iter().find(|p| p.pid == me).unwrap().cpus;
-
-        let changed = set_cpus(&root, me, "0");
-        assert!(changed.threads >= 1, "{changed:?}");
-        assert_eq!(
-            tree(&root, me).into_iter().find(|p| p.pid == me).unwrap().cpus,
-            "0"
-        );
-
-        // Put the machine back the way it was found.
-        set_cpus(&root, me, &before);
     }
 
     #[test]

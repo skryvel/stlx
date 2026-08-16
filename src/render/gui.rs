@@ -195,6 +195,8 @@ struct Inspector {
     report_offset: f32,
     /// How far the next frame should scroll the report, from a paging key.
     scroll_by: f32,
+    /// Where the next frame should scroll the report to, from the menu.
+    scroll_to: Option<f32>,
     /// The height of the report's visible area, for what a page means.
     viewport_height: f32,
     /// The top edge of the report's visible area, in the same coordinates the
@@ -308,6 +310,7 @@ impl Inspector {
             closing: false,
             report_offset: 0.0,
             scroll_by: 0.0,
+            scroll_to: None,
             viewport_height: 0.0,
             report_top: 0.0,
             wrap: ui_state.wrap,
@@ -440,11 +443,12 @@ impl Inspector {
             // content's edge rather than the window's, which is what it looked
             // like from the outside.
             let scroll = std::mem::take(&mut self.scroll_by);
+            let jump = self.scroll_to.take();
             let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
-            if scroll != 0.0 {
-                area = area.vertical_scroll_offset(
-                    (self.report_offset + scroll).max(0.0),
-                );
+            if let Some(to) = jump {
+                area = area.vertical_scroll_offset(to.max(0.0));
+            } else if scroll != 0.0 {
+                area = area.vertical_scroll_offset((self.report_offset + scroll).max(0.0));
             }
             let out = area.show(ui, |ui| self.body(ui));
             self.report_offset = out.state.offset.y;
@@ -815,6 +819,7 @@ impl Inspector {
 
         // Set once per frame, before anything reads it.
         self.board.filtering.set(!self.filter.is_empty());
+        presentable(ui);
         *self.board.scrub.borrow_mut() =
             self.anonymous.then(|| self.scrubber.clone());
 
@@ -881,13 +886,38 @@ impl Inspector {
         // frame's sections start a fresh record. Without the clearing every
         // frame added another copy of every section, for as long as the
         // window stayed open.
+        // Read from what the last frame recorded, THEN cleared, so this
+        // frame's sections start a fresh record. Without the clearing every
+        // frame added another copy of every section, for as long as the
+        // window stayed open.
         let here = self.board.section_at(self.report_top + 1.0);
+        let sections = self.board.sections();
         self.board.take_spans();
+
         if let Some(here) = here {
             ui.horizontal(|ui| {
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 ui.weak("in");
-                ui.label(egui::RichText::new(here).strong());
+                // A menu, not a label. Where you are is also the fastest way
+                // to somewhere else: the report is long enough that scrolling
+                // back to the top takes a visible amount of time, and it only
+                // gets longer as sections are added.
+                let response = ui.button(egui::RichText::new(&here).strong());
+                egui::Popup::menu(&response)
+                    .id(egui::Id::new("breadcrumb"))
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+                    .show(|ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        for (title, top) in &sections {
+                            if ui.selectable_label(*title == here, title).clicked() {
+                                // Recorded in screen coordinates, wanted in
+                                // the scroll area's: the difference is where
+                                // the report's top edge is right now.
+                                self.scroll_to =
+                                    Some(self.report_offset + (top - self.report_top));
+                            }
+                        }
+                    });
             });
         }
 
@@ -1163,6 +1193,7 @@ impl Inspector {
         }
 
         let mut reset = false;
+        let before = ui.next_widget_position().y;
         egui::CollapsingHeader::new(format!("Changed by stlx ({})", changes.len()))
             .default_open(true)
             .show(ui, |ui| {
@@ -1192,6 +1223,8 @@ impl Inspector {
                     });
                 }
             });
+
+        self.board.spanned("Changed by stlx", before, ui.next_widget_position().y);
 
         if reset {
             self.reset_game(&key);
@@ -1225,16 +1258,58 @@ impl Inspector {
         }
     }
 
+    /// What changed between two configs, in one phrase.
+    ///
+    /// Undo said only "undone", which is the one thing you already know: you
+    /// pressed it. What you want to hear is what came back.
+    fn what_changed(before: &crate::config::Config, after: &crate::config::Config) -> String {
+        let names = |c: &crate::config::Config| -> Vec<String> {
+            let mut out: Vec<String> = c.defaults.env.keys().cloned().collect();
+            for game in c.games.values() {
+                out.extend(game.env.keys().cloned());
+                out.extend(game.alt.keys().cloned());
+            }
+            out.sort();
+            out.dedup();
+            out
+        };
+        let (was, now) = (names(before), names(after));
+
+        if let Some(gone) = was.iter().find(|k| !now.contains(k)) {
+            return format!("{gone} is back");
+        }
+        if let Some(added) = now.iter().find(|k| !was.contains(k)) {
+            return format!("{added} is gone again");
+        }
+        // Same variables, so something's value moved. Naming it beats
+        // "settings changed", which is what the reader already knows.
+        let compat = before.defaults.compat_tool != after.defaults.compat_tool
+            || before.games.values().map(|g| &g.compat_tool).ne(
+                after.games.values().map(|g| &g.compat_tool),
+            );
+        if compat {
+            return "the Windows layer is back".to_string();
+        }
+        "a value is back".to_string()
+    }
+
     /// Put the last remembered config back.
     fn undo(&mut self) {
         let Some(previous) = self.undo.pop() else { return };
-        if let Some(editing) = self.editing.as_mut() {
+        let said = self.editing.as_mut().map(|editing| {
+            let what = Self::what_changed(&editing.config, &previous);
             editing.config = previous;
-        }
+            what
+        });
         self.save();
-        // `save` pushes nothing, but it does set a notice; say what happened.
+        // `save` sets a notice of its own; this replaces it with the thing
+        // the reader does not already know — "undone" only repeats the button
+        // they just pressed.
         if let Some((true, message)) = &mut self.notice {
-            *message = "undone".to_string();
+            *message = match said {
+                Some(what) => format!("undone — {what}"),
+                None => "undone".to_string(),
+            };
         }
     }
 
@@ -2152,6 +2227,7 @@ impl Inspector {
         let editable = self.editing.is_some();
         let mut act: Option<Act> = None;
 
+        let before = ui.next_widget_position().y;
         egui::CollapsingHeader::new(format!("Environment ({total})"))
             .default_open(true)
             .show(ui, |ui| {
@@ -2247,6 +2323,7 @@ impl Inspector {
                 }
             });
 
+        self.board.spanned("Environment", before, ui.next_widget_position().y);
         act
     }
 
@@ -3001,6 +3078,29 @@ impl Board {
         }
     }
 
+    /// Remember where a section was drawn, for the heading that follows the
+    /// scroll and the menu that jumps between them.
+    ///
+    /// Called by `section_open` for most, and by hand for the three that draw
+    /// their own header because it carries a live count. Those three were
+    /// missing, which is why the heading went blank inside Environment — the
+    /// longest section in the report, and so the one you are most often in.
+    pub(crate) fn spanned(&self, title: &str, from: f32, to: f32) {
+        self.spans.borrow_mut().push((
+            title.to_string(),
+            egui::Rect::from_min_max(egui::pos2(0.0, from), egui::pos2(f32::INFINITY, to)),
+        ));
+    }
+
+    /// Every section drawn last frame, in order, for a menu to offer.
+    pub(crate) fn sections(&self) -> Vec<(String, f32)> {
+        self.spans
+            .borrow()
+            .iter()
+            .map(|(title, rect)| (title.clone(), rect.min.y))
+            .collect()
+    }
+
     /// The section a given height is inside, if any.
     ///
     /// The LAST one that starts above the line: sections are drawn in order,
@@ -3147,13 +3247,7 @@ pub(crate) fn section_open(
     // Recorded whether open or shut: a shut section is still somewhere you
     // can be scrolled past, and a heading that vanished over one would be a
     // heading that lies about where you are.
-    board.spans.borrow_mut().push((
-        title.to_string(),
-        egui::Rect::from_min_max(
-            egui::pos2(0.0, before),
-            egui::pos2(f32::INFINITY, ui.next_widget_position().y),
-        ),
-    ));
+    board.spanned(title, before, ui.next_widget_position().y);
 
     // Right click to pin, on the heading. A left click already toggles the
     // section, and stealing that for pinning would make the common gesture
@@ -4560,6 +4654,7 @@ pub fn watch(
     started: std::time::Instant,
     inside: Option<Inside>,
     key: String,
+    light: bool,
 ) -> Watched {
     let pid = child.id();
     let outcome = std::rc::Rc::new(std::cell::Cell::new(Watched::Ran));
@@ -4574,7 +4669,11 @@ pub fn watch(
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([620.0, 260.0])
+            // Room for the process list without a second scrollbar fighting
+            // the first: it opened at a size that made a 114-entry list look
+            // like a finished one.
+            .with_inner_size([760.0, 520.0])
+            .with_min_inner_size([420.0, 240.0])
             .with_title("stlx — running"),
         ..Default::default()
     };
@@ -4594,6 +4693,15 @@ pub fn watch(
         // Half a second is a clock's worth of impatience, and it is also how
         // often the game is asked whether it is still there.
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        // The same choice the report is being read with. Two windows from one
+        // program disagreeing about whether it is daytime is the sort of
+        // detail that reads as two programs.
+        ui.ctx().set_theme(if light {
+            egui::ThemePreference::Light
+        } else {
+            egui::ThemePreference::Dark
+        });
+        presentable(ui);
 
         // Asked here rather than waited on: a window that only notices the
         // game ended when somebody closes it is a window that says something
@@ -4698,13 +4806,13 @@ pub fn watch(
                             ui.add(
                                 egui::TextEdit::singleline(&mut nice)
                                     .hint_text(found[0].nice.to_string())
-                                    .desired_width(44.0),
+                                    .desired_width(60.0),
                             );
                             ui.label("cpus");
                             ui.add(
                                 egui::TextEdit::singleline(&mut cpus)
                                     .hint_text(&found[0].cpus)
-                                    .desired_width(90.0),
+                                    .desired_width(180.0),
                             );
                             if ui
                                 .button("apply")
@@ -4728,9 +4836,12 @@ pub fn watch(
                     }
 
                     if let Some(found) = &processes {
+                        // Fills what is left rather than a fixed height: a
+                        // list cut off at a round number looks finished, and
+                        // 114 DLLs looked like eight.
                         egui::ScrollArea::vertical()
                             .id_salt("running")
-                            .max_height(220.0)
+                            .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 grid(ui, "processes", 4, |ui| {
                                     for p in found {
@@ -4789,6 +4900,22 @@ pub fn watch(
     });
 
     outcome.get()
+}
+
+/// The small amount of styling that makes egui's defaults look deliberate.
+///
+/// **Spacing and size, not colours or a theme.** The defaults are built for
+/// a debug overlay squeezed into a corner of a game, which is exactly what
+/// somebody said this looked like — and the fix is not decoration, it is the
+/// room between things and the size of what you press. Left at defaults:
+/// every colour, so light and dark keep working, and every shape, so nothing
+/// here has to be maintained against egui's own changes.
+fn presentable(ui: &mut egui::Ui) {
+    let spacing = &mut ui.style_mut().spacing;
+    spacing.item_spacing = egui::vec2(10.0, 8.0);
+    spacing.button_padding = egui::vec2(10.0, 5.0);
+    spacing.interact_size.y = 26.0;
+    spacing.indent = 20.0;
 }
 
 /// Apply nice and CPUs to every process in the tree, and say what happened.
