@@ -1,0 +1,1106 @@
+//! What the window is tested by.
+//!
+//! Two kinds, and the split is the interesting part. `rendered` drives the
+//! real app through a headless harness and asks what ended up on screen;
+//! `pieces` asks the tables and the board directly, with no window at all.
+//! The second kind is fast and exact and cannot see a layout bug — which is
+//! how a blank window reached a tagged release.
+
+use super::*;
+
+/// The window, rendered without a compositor.
+///
+/// **Why this exists.** Every GUI change until now was verified by reasoning
+/// about egui's layout rules, and twice that was wrong in ways no test could
+/// see: controls drawn on top of the title, and then a header that took the
+/// whole window and left the report blank — which reached a tagged release.
+/// Both are obvious in a picture and invisible in the source.
+///
+/// The same harness makes the README's screenshots, from a recorded fixture
+/// rather than from whoever is holding the machine: the paths in the image are
+/// the fixture's, so no real home directory, username or library can leak into
+/// a document meant to be published.
+mod rendered {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::NodeT;
+
+    /// A snapshot of a recorded launch — Hades under Proton in the Steam
+    /// Linux Runtime. Never the machine running the test.
+    fn recorded() -> Snapshot {
+        let input =
+            crate::engine::input::LaunchInput::from_fixture("tests/fixtures/slr-proton").unwrap();
+        let mut snap = crate::engine::build_snapshot(&input);
+        // The recording is Hades. A name normally comes from Steam's appinfo,
+        // which a fixture has no copy of, so it is supplied here rather than
+        // published as "(unknown game)" — it is the truth about this launch,
+        // not decoration.
+        snap.game_name = Some("Hades".to_string());
+        snap
+    }
+
+    /// Settings as somebody mid-experiment would have them: one variable
+    /// applying, one set aside with its value kept.
+    fn mid_experiment() -> Editing {
+        let mut config = crate::config::Config::new();
+        crate::render::edit::set_env(
+            &mut config,
+            "1145360",
+            crate::render::edit::Scope::Game,
+            "RUST_LOG",
+            "xrizer=all,trace",
+        );
+        crate::render::edit::set_env_keeping_previous(
+            &mut config,
+            "1145360",
+            crate::render::edit::Scope::Game,
+            "RUST_LOG",
+            "warn",
+        );
+        crate::render::edit::set_env(
+            &mut config,
+            "1145360",
+            crate::render::edit::Scope::Default,
+            "PROTON_LOG",
+            "1",
+        );
+        crate::render::edit::swap_env(
+            &mut config,
+            "1145360",
+            crate::render::edit::Scope::Default,
+            "PROTON_LOG",
+        );
+        Editing {
+            path: std::path::PathBuf::from("/home/user/.config/stlx/config.toml"),
+            config,
+            tools: Vec::new(),
+            steam_choice: None,
+        }
+    }
+
+    fn inspector_editing(state: crate::uistate::UiState, editing: Option<Editing>) -> Inspector {
+        Inspector::new(
+            recorded(),
+            Mode::Inspect,
+            editing,
+            true,
+            crate::engine::input::LaunchInput::from_process(Vec::new(), true),
+            &state,
+        )
+    }
+
+    fn inspector(state: crate::uistate::UiState) -> Inspector {
+        inspector_editing(state, None)
+    }
+
+    /// Run the window for a few passes and read back what it drew.
+    ///
+    /// More than one pass because egui settles over frames — a collapsing
+    /// header's openness is animated, and the first frame of a scroll area
+    /// does not know its own extent yet.
+    /// Run the real app for a few passes and read back what it drew.
+    ///
+    /// `build_eframe`, not `build_ui`: kittest's ui harness wraps the closure
+    /// in a frame of its own, so `available_rect` is not the viewport and the
+    /// panel geometry is not the real one — which is exactly the thing being
+    /// tested. Driving `eframe::App` runs the same code path as the window.
+    ///
+    /// `run_steps`, not `run`: this window asks for a repaint every frame on
+    /// purpose — it polls for Steam's Stop signal and for the gamepad — so
+    /// "run until it settles" never terminates, and `run` treats that as an
+    /// error. A fixed number of passes is what settling means here.
+    fn harness(state: crate::uistate::UiState) -> Harness<'static, Inspector> {
+        harness_editing(state, None)
+    }
+
+    fn harness_editing(
+        state: crate::uistate::UiState,
+        editing: Option<Editing>,
+    ) -> Harness<'static, Inspector> {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1100.0, 900.0))
+            .build_eframe(move |cc| {
+                // As `show` does, so the harness lays out at the same scale
+                // the window will.
+                cc.egui_ctx.set_zoom_factor(state.zoom);
+                inspector_editing(state, editing)
+            });
+        harness.run_steps(4);
+        harness
+    }
+
+    /// What is on screen, and where.
+    ///
+    /// The accessibility tree alone is NOT a test of visibility: laid-out
+    /// widgets appear in it whether or not they ended up inside the window.
+    /// That was measured, not assumed — the first version of this test passed
+    /// against the very bug it was written for. The rectangle is the fact that
+    /// matters, so it travels with the label.
+    fn drawn(harness: &Harness<'static, Inspector>) -> Vec<(String, egui::Rect)> {
+        harness
+            .root()
+            .children_recursive()
+            .filter_map(|n| {
+                n.accesskit_node().label().map(|l| (l.to_string(), n.rect()))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_window_actually_draws_the_report() {
+        // The blank-window bug, as a test. It would have failed on the commit
+        // that shipped: the header panel took the whole window and every
+        // section below it had nowhere to go.
+        let h = harness(crate::uistate::UiState::default());
+        let seen = drawn(&h);
+        let viewport = h.ctx.viewport_rect();
+        let joined: String = seen
+            .iter()
+            .map(|(l, r)| format!("{l}  @ y {:.0}..{:.0}", r.min.y, r.max.y))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        // Section headings, not values: the accessibility tree carries
+        // interactive nodes, and a heading is the button that opens one. It is
+        // the right thing to assert anyway — in the blank window the controls
+        // were still on screen and every section was gone.
+        // What THIS fixture produces. Storage and GPU are absent on purpose:
+        // the recording has no mount table and no sysfs, so those sections
+        // have nothing to say and correctly do not render. Listing them here
+        // would be asserting the fixture is a whole machine, which it is not.
+        let sections = [
+            "Runtime", "Chain", "Prefix", "Vulkan", "Kernel", "Audio", "Logs", "Commands",
+            "Environment", "Unresolved",
+        ];
+        for expected in sections {
+            assert!(
+                seen.iter().any(|(l, _)| l.contains(expected)),
+                "`{expected}` is not in the window at all. What is:\n{joined}"
+            );
+        }
+
+        // And the report has to START near the top.
+        //
+        // Presence in the tree is not visibility: laid-out widgets appear in
+        // it whether or not they ended up on screen. That was measured, not
+        // assumed — the first two versions of this test passed against the
+        // very bug they were written for, once because labels survive being
+        // pushed off-screen and once because kittest's ui harness wraps the
+        // app in a frame of its own instead of using the real panels.
+        //
+        // What does discriminate is where the report begins. Measured on the
+        // shipped bug, the first section started at y 429 of 900 because the
+        // header had taken the space; correct, it starts at 89. So: a header
+        // is a header, not a quarter of the page. Deliberately loose, because
+        // the number that matters is the order of magnitude, not the pixel.
+        let top = seen
+            .iter()
+            .filter(|(l, _)| sections.contains(&l.as_str()))
+            .map(|(_, r)| r.min.y)
+            .fold(f32::INFINITY, f32::min);
+        let budget = viewport.height() * 0.25;
+        assert!(
+            top < budget,
+            "the report does not start until y {top:.0}, past the {budget:.0} a header may \
+             have of a {:.0}-tall window. Something above it is taking the space:\n{joined}",
+            viewport.height(),
+        );
+    }
+
+    #[test]
+    fn the_report_is_the_bulk_of_the_window() {
+        // Deliberately coarse. The specific failure was one container taking
+        // all the space, and any future variant of that shows up as a report
+        // that has almost nothing in it — whatever the cause.
+        let labels = drawn(&harness(crate::uistate::UiState::default()));
+        assert!(
+            labels.len() > 15,
+            "only {} things drew; the window is nearly empty:\n{}",
+            labels.len(),
+            labels.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>().join("\n")
+        );
+    }
+
+    /// The images in the README, made from a recording.
+    ///
+    /// **Not a test — a generator**, which is why it is inert unless asked.
+    /// Run it with a destination and it writes PNGs:
+    ///
+    /// ```sh
+    /// STLX_SCREENSHOTS=docs/img cargo test --lib screenshots
+    /// ```
+    ///
+    /// The whole point is that nobody's desktop is in them. The window is
+    /// rendered from `tests/fixtures/slr-proton`, a launch recorded and
+    /// scrubbed by hand, so the home directory, username and library paths in
+    /// the picture belong to the fixture and cannot leak a real one — which a
+    /// screenshot taken of a running window always can, and which no amount of
+    /// care at capture time fixes.
+    #[test]
+    fn screenshots() {
+        let Some(dir) = std::env::var_os("STLX_SCREENSHOTS") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).expect("somewhere to put them");
+
+        // Anonymised as well, belt and braces: the fixture is already
+        // scrubbed, and this is what the report looks like when someone
+        // pastes it into a bug report, which is the honest thing to show.
+        let shots: [(&str, crate::uistate::UiState); 3] = [
+            ("window", crate::uistate::UiState::default()),
+            (
+                "light",
+                crate::uistate::UiState { light: true, ..Default::default() },
+            ),
+            (
+                "anonymous",
+                crate::uistate::UiState { anonymous: true, ..Default::default() },
+            ),
+        ];
+
+        {
+            // The lazy read, after the click that pays for it.
+            let mut app = inspector_editing(
+                crate::uistate::UiState {
+                    filter: "Prefix".to_string(),
+                    ..Default::default()
+                },
+                None,
+            );
+            // A prefix built by a different Proton, which is the case the
+            // warning exists for and the order it has to read in.
+            if let Some(p) = app.truth.prefix.as_mut() {
+                p.exists = true;
+                p.made_by = Some("11.0-100".to_string());
+                p.wants = Some("CachyOS-11.0-100".to_string());
+            }
+            app.anon = app.scrubber.snapshot(&app.truth);
+            app.dlls = Some(vec![
+                crate::engine::prefix_details::Dll {
+                    name: "d3d9".into(),
+                    path: String::new(),
+                    links_to: None,
+                    provider: Some("DXVK".into()),
+                    bytes: 6_900_000,
+                    override_setting: Some("native".into()),
+                },
+                crate::engine::prefix_details::Dll {
+                    name: "d3d12core".into(),
+                    path: String::new(),
+                    links_to: None,
+                    provider: Some("VKD3D-Proton".into()),
+                    bytes: 5_800_000,
+                    override_setting: Some("native".into()),
+                },
+                crate::engine::prefix_details::Dll {
+                    name: "d3d10core".into(),
+                    path: String::new(),
+                    links_to: None,
+                    provider: None,
+                    bytes: 135_168,
+                    override_setting: None,
+                },
+            ]);
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(1100.0, 420.0))
+                .build_eframe(move |cc| {
+                    cc.egui_ctx.set_zoom_factor(1.2);
+                    std::mem::replace(&mut app, inspector(Default::default()))
+                });
+            h.run_steps(4);
+            let path = dir.join("dlls.png");
+            h.render().expect("a GPU").save(&path).expect("to write");
+            println!("wrote {}", path.display());
+        }
+
+        {
+            // The buttons, made of rows from this very fixture.
+            let mut app = inspector_editing(
+                crate::uistate::UiState {
+                    buttons: vec![
+                        crate::uistate::Button {
+                            section: "logs".into(),
+                            label: "proton".into(),
+                        },
+                        crate::uistate::Button {
+                            section: "env".into(),
+                            label: "PROTON_CRASH_REPORT_DIR".into(),
+                        },
+                        crate::uistate::Button {
+                            section: "Overlay".into(),
+                            label: "mangohud".into(),
+                        },
+                    ],
+                    ..Default::default()
+                },
+                Some(mid_experiment()),
+            );
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(1100.0, 620.0))
+                .build_eframe(move |cc| {
+                    cc.egui_ctx.set_zoom_factor(1.2);
+                    std::mem::replace(&mut app, inspector(Default::default()))
+                });
+            h.run_steps(6);
+            let path = dir.join("buttons.png");
+            h.render().expect("a GPU").save(&path).expect("to write");
+            println!("wrote {}", path.display());
+        }
+
+        {
+            // The editing surface, which the other two cannot show: with no
+            // config file stlx is a pure inspector and the section reads
+            // "nothing set", which is true and uninformative.
+            let mut app = inspector_editing(
+                crate::uistate::UiState {
+                    filter: "LOG".to_string(),
+                    ..Default::default()
+                },
+                Some(mid_experiment()),
+            );
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(1100.0, 620.0))
+                .build_eframe(move |cc| {
+                    cc.egui_ctx.set_zoom_factor(1.2);
+                    std::mem::replace(&mut app, inspector(Default::default()))
+                });
+            h.run_steps(4);
+            let path = dir.join("settings.png");
+            h.render().expect("a GPU").save(&path).expect("to write");
+            println!("wrote {}", path.display());
+        }
+
+        for (name, state) in shots {
+            let mut h = harness(state);
+            let image = h.render().expect("a GPU to render with");
+            let path = dir.join(format!("{name}.png"));
+            image.save(&path).expect("to write the image");
+            println!("wrote {}", path.display());
+        }
+    }
+
+    /// The README's animation: one filter narrowing the whole report.
+    ///
+    /// Frames only — the generator writes numbered PNGs and `tools/demo.sh`
+    /// hands them to ffmpeg. Splitting it there keeps the encoder's dozen
+    /// flags out of a Rust test, and means the timing can be retuned without
+    /// re-rendering anything.
+    ///
+    /// Scripted by setting the filter directly rather than by simulating
+    /// keystrokes: what is being demonstrated is what the filter DOES, and
+    /// driving the text field would make the recording depend on focus,
+    /// key repeat and cursor position — three things that can break the video
+    /// without anything being wrong with the window.
+    #[test]
+    fn demo_frames() {
+        let Some(dir) = std::env::var_os("STLX_DEMO") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).expect("somewhere to put them");
+
+        // Typed one character at a time, then held, then cleared — the shape
+        // of actually using it.
+        let typed = "PROTON_";
+        let mut script: Vec<String> = vec![String::new(); 6];
+        for i in 1..=typed.len() {
+            script.push(typed[..i].to_string());
+        }
+        script.extend(std::iter::repeat_n(typed.to_string(), 6));
+        script.extend(std::iter::repeat_n(String::new(), 5));
+
+        let mut h = harness(crate::uistate::UiState::default());
+        for (frame, filter) in script.iter().enumerate() {
+            h.state_mut().filter.clone_from(filter);
+            h.run_steps(2);
+            let image = h.render().expect("a GPU to render with");
+            image
+                .save(dir.join(format!("{frame:03}.png")))
+                .expect("to write the frame");
+        }
+        println!("wrote {} frames to {}", script.len(), dir.display());
+    }
+
+    #[test]
+    fn space_pages_the_report_but_not_over_a_focused_row() {
+        // Space activates whatever has the keyboard — that is how a row opens
+        // its menu — so paging can only have the key when nothing does.
+        let mut h = harness(crate::uistate::UiState::default());
+        let before = h.state().report_offset;
+
+        h.key_press(egui::Key::Space);
+        h.run_steps(3);
+        let paged = h.state().report_offset;
+        assert!(paged > before, "space should page down when nothing is focused");
+
+        h.event_modifiers(
+            egui::Event::Key {
+                key: egui::Key::Space,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::SHIFT,
+            },
+            egui::Modifiers::SHIFT,
+        );
+        h.run_steps(3);
+        assert!(
+            h.state().report_offset < paged,
+            "shift and space should page back up"
+        );
+
+        // With a row focused it belongs to the row.
+        use egui_kittest::kittest::Queryable;
+        h.get_by_label_contains("CachyOS-11.0-100").focus();
+        h.run_steps(2);
+        let held = h.state().report_offset;
+        h.key_press(egui::Key::Space);
+        h.run_steps(3);
+        assert_eq!(
+            h.state().report_offset,
+            held,
+            "a focused row keeps space for its own menu"
+        );
+    }
+
+    #[test]
+    fn applying_to_a_tree_reports_both_halves() {
+        // A change that partly worked is not a success and not a failure, and
+        // saying only one half would be a lie in either direction.
+        let me = crate::engine::running::Process {
+            pid: std::process::id(),
+            name: "stlx".to_string(),
+            nice: 0,
+            threads: 1,
+            cpus: "0".to_string(),
+        };
+
+        // Nothing asked for is not an error to report, it is a question.
+        let (ok, message) = apply_to_tree(std::slice::from_ref(&me), "", "");
+        assert!(!ok && message.contains("nothing to apply"));
+
+        // A value that is not a number never reaches the kernel.
+        let (ok, message) = apply_to_tree(std::slice::from_ref(&me), "soon", "");
+        assert!(!ok, "{message}");
+        assert!(message.contains("not a nice value"), "{message}");
+
+        // And a refusal is carried through rather than swallowed: lowering
+        // nice needs a capability this has no business holding.
+        let (ok, message) = apply_to_tree(std::slice::from_ref(&me), "-5", "");
+        if !ok {
+            assert!(message.contains("CAP_SYS_NICE"), "{message}");
+        }
+    }
+
+    #[test]
+    fn the_heading_follows_the_scroll() {
+        // The report is long and its sections are tall, so by the time a
+        // value is interesting the thing that says what KIND of value it is
+        // has scrolled away.
+        let h = harness(crate::uistate::UiState::default());
+
+        // Against the geometry the window actually recorded, since the bug
+        // this replaces was a coordinate-space mistake: an offset compared
+        // against screen positions, which matched nothing anywhere.
+        let spans = h.state().board.spans.borrow().clone();
+        assert!(spans.len() > 3, "the report should have sections: {spans:?}");
+
+        for (title, rect) in &spans {
+            let inside = h.state().board.section_at(rect.min.y + 1.0);
+            assert_eq!(
+                inside.as_deref(),
+                Some(title.as_str()),
+                "a point just inside {title} should be in {title}"
+            );
+        }
+
+        // And the top of the report is the first section, which is what the
+        // heading says before anybody scrolls.
+        let first = &spans[0];
+        assert_eq!(
+            h.state().board.section_at(first.1.min.y + 1.0).as_deref(),
+            Some(first.0.as_str())
+        );
+    }
+
+    #[test]
+    fn every_section_that_drew_is_in_the_record_once_and_in_order() {
+        // The sticky-heading bug, generalised. It was three sections that
+        // build their own `CollapsingHeader` to carry a live count and so
+        // never reached the one place that recorded spans — including
+        // Environment, the longest section in the report and therefore the one
+        // you are most often inside when the heading goes blank.
+        //
+        // Now there is one place: the loop in `body`, which cannot miss a
+        // section because it IS the list of sections. This checks the shape
+        // that follows from that, so a future section drawn some other way
+        // fails here rather than in somebody's window.
+        let h = harness(crate::uistate::UiState::default());
+        let spans = h.state().board.spans.borrow().clone();
+        let drew: Vec<&str> = spans.iter().map(|(t, _)| t.as_str()).collect();
+
+        let order: Vec<&str> = SECTIONS.iter().map(|(t, _)| *t).collect();
+        let mut at = 0;
+        for title in &drew {
+            let Some(found) = order[at..].iter().position(|t| t == title) else {
+                panic!("{title} is drawn out of order, or is not in SECTIONS:\n{drew:?}");
+            };
+            at += found + 1;
+        }
+
+        // Twice would mean the pinned pass got into the record, which puts a
+        // section in the jump menu pointing at a panel it is not in.
+        for title in &drew {
+            assert_eq!(
+                drew.iter().filter(|t| *t == title).count(),
+                1,
+                "{title} recorded twice:\n{drew:?}"
+            );
+        }
+
+        // The one that regressed, by name.
+        assert!(drew.contains(&"Environment"), "Environment should record a span:\n{drew:?}");
+    }
+
+    #[test]
+    fn a_tool_offers_what_it_does_to_the_launch() {
+        // The wording is the safety feature. A button that quietly cancelled
+        // a launch to open something else is the surprise that gets a
+        // launch-path tool deleted, and the cardinal rule permits stopping
+        // only when it was asked for — so it has to be asked for in words.
+        let dir = std::env::temp_dir().join(format!("stlx-toolbtn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        // Two tools, because only one of them makes sense to have open while
+        // a game runs: installing components into a prefix a game is using is
+        // the corruption people come to a tool like this to avoid.
+        for name in ["winetricks", "oversteer"] {
+            std::fs::write(dir.join(name), "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+
+        let mut probe = crate::engine::input::LaunchInput::from_process(Vec::new(), true);
+        probe.env.insert("PATH".to_string(), dir.display().to_string());
+
+        let mut app = Inspector::new(
+            recorded(),
+            Mode::Inspect,
+            None,
+            true,
+            probe,
+            &crate::uistate::UiState {
+                collapsed: [("Tools".to_string(), true)].into_iter().collect(),
+                ..Default::default()
+            },
+        );
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1100.0, 900.0))
+            .build_eframe(move |_cc| {
+                std::mem::replace(&mut app, inspector(Default::default()))
+            });
+        h.run_steps(4);
+
+        // Three answers, because using it produced three: something you want
+        // running while you play, something you want only for this session,
+        // and something you are opening instead of playing.
+        // Including the button that ends the window: a launch that owes
+        // something a closing has to be watched, and the way to ask for that
+        // cannot be a flag nobody has read about.
+        let labels: Vec<String> = drawn(&h).into_iter().map(|(l, _)| l).collect();
+        for expected in [
+            "open winetricks",
+            "open oversteer",
+            // A toggle now, showing its state rather than its next action.
+            "with the game",
+            "stop and open",
+            "  Continue and watch  ",
+        ] {
+            assert!(
+                labels.iter().any(|l| l == expected),
+                "missing `{expected}`:\n{}",
+                labels.join("\n")
+            );
+        }
+
+        // And exactly one of them offers it: winetricks does not belong open
+        // while a game is running, and a button that makes no sense is worse
+        // than one that is missing.
+        assert_eq!(
+            labels.iter().filter(|l| *l == "with the game").count(),
+            1,
+            "only the tool it makes sense for:\n{}",
+            labels.join("\n")
+        );
+    }
+
+    #[test]
+    fn a_focused_row_copies_on_its_key() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut h = harness(crate::uistate::UiState::default());
+        // Focus a value the way Tab does, then press the key its menu
+        // advertises.
+        let row = h.get_by_label_contains("CachyOS-11.0-100");
+        row.focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::C);
+        h.run_steps(2);
+
+        assert_eq!(
+            h.state().notice.as_ref().map(|(_, m)| m.as_str()),
+            Some("copied"),
+            "C on a focused row should copy it"
+        );
+    }
+
+    #[test]
+    fn the_keys_work_while_the_menu_they_are_advertised_in_is_open() {
+        use egui_kittest::kittest::Queryable;
+
+        // The order somebody actually uses: Tab to a row, space to see what
+        // it offers, then the key it just showed you.
+        let mut h = harness(crate::uistate::UiState::default());
+        h.get_by_label_contains("CachyOS-11.0-100").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+        h.key_press(egui::Key::C);
+        h.run_steps(2);
+
+        assert_eq!(
+            h.state().notice.as_ref().map(|(_, m)| m.as_str()),
+            Some("copied"),
+            "C with the menu open should copy"
+        );
+        // And the menu goes away, because every menu anyone has used does.
+        // Without this the key looks like it did nothing: the answer is on the
+        // clipboard, and the thing you are looking at has not moved. Checked
+        // by looking for the menu's own entries rather than for popup state,
+        // since "can I still see it" is the actual complaint.
+        let entries: Vec<String> = drawn(&h).into_iter().map(|(l, _)| l).collect();
+        assert!(
+            !entries.iter().any(|l| l.starts_with("copy value")),
+            "the menu should close when a key runs one of its entries:\n{}",
+            entries.join("\n")
+        );
+    }
+
+    #[test]
+    fn an_anonymous_view_does_not_leak_a_path_through_a_menu() {
+        use egui_kittest::kittest::Queryable;
+
+        // The row read `<home>/…` while the menu beside it offered to open
+        // `/home/you/…`, and the notice afterwards named the real path too.
+        // Anonymising that stops at the edge of the report is anonymising
+        // that does not work.
+        let state = crate::uistate::UiState { anonymous: true, ..Default::default() };
+        let mut h = harness(state);
+        h.get_by_label_contains("steam-1145360.log").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+
+        let entries: Vec<String> = drawn(&h).into_iter().map(|(l, _)| l).collect();
+        let joined = entries.join("\n");
+        assert!(
+            joined.contains("open") && joined.contains("<home>"),
+            "the menu should offer the scrubbed path:\n{joined}"
+        );
+        assert!(
+            !joined.contains("/home/user/"),
+            "a real path reached the menu:\n{joined}"
+        );
+    }
+
+    #[test]
+    fn the_dlls_are_read_on_a_click_and_not_before() {
+        use egui_kittest::kittest::Queryable;
+
+        // A prefix with one recognisable DLL in it, so the click has something
+        // truthful to find.
+        let pfx = std::env::temp_dir().join(format!("stlx-lazy-{}", std::process::id()));
+        let sys = pfx.join("drive_c/windows/system32");
+        let _ = std::fs::remove_dir_all(&pfx);
+        std::fs::create_dir_all(&sys).unwrap();
+        std::fs::write(sys.join("d3d11.dll"), b"....DXVK_HUD....").unwrap();
+
+        let mut snap = recorded();
+        snap.prefix = Some(crate::snapshot::Prefix {
+            compat_data_path: pfx.display().to_string(),
+            pfx_path: pfx.display().to_string(),
+            exists: true,
+            made_by: None,
+            wants: None,
+        });
+
+        let mut app = Inspector::new(
+            snap,
+            Mode::Inspect,
+            None,
+            true,
+            crate::engine::input::LaunchInput::from_process(Vec::new(), true),
+            &crate::uistate::UiState::default(),
+        );
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1100.0, 900.0))
+            .build_eframe(move |_cc| {
+                std::mem::replace(&mut app, inspector(Default::default()))
+            });
+        harness.run_steps(4);
+
+        // Asserted on the app rather than on the drawn labels: the
+        // accessibility tree carries interactive nodes, and the answer here is
+        // plain text. Learned the hard way — the first version of this test
+        // could not see the result it was checking for.
+        assert!(harness.state().dlls.is_none(), "nothing read before the click");
+
+        harness.get_by_label("read the graphics DLLs").click();
+        harness.run_steps(4);
+
+        let found = harness.state().dlls.as_ref().expect("the click reads them");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "d3d11");
+        assert_eq!(found[0].provider.as_deref(), Some("DXVK"));
+    }
+
+    #[test]
+    fn a_button_survives_its_section_being_shut() {
+        // The reason the sections build their rows before their headers. A
+        // collapsed section never runs its body, so a row built inside one
+        // does not exist — and a button would have stopped working at exactly
+        // the moment it earned its place: when you had tidied the report away.
+        let state = crate::uistate::UiState {
+            buttons: vec![crate::uistate::Button {
+                section: "logs".into(),
+                label: "proton".into(),
+            }],
+            collapsed: [
+                ("Logs".to_string(), false),
+                ("Chain".to_string(), false),
+                ("Storage".to_string(), false),
+            ]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        let labels: Vec<String> = drawn(&harness(state)).into_iter().map(|(l, _)| l).collect();
+
+        assert!(
+            labels.iter().any(|l| l.starts_with("proton:")),
+            "the button vanished with its section:\n{}",
+            labels.join("\n")
+        );
+    }
+
+    #[test]
+    fn the_offer_to_make_a_button_names_what_it_would_do() {
+        // "Keep as a button" alone left the reader to guess which of a row's
+        // actions would be bound — and on a row affording none, it offered a
+        // button that would never appear.
+        let path = Row::path("proton", "/etc/hostname", "/etc/hostname");
+        let mut path = path;
+        path.section = "logs".to_string();
+        let offer = COMMANDS
+            .iter()
+            .find(|c| c.key == egui::Key::B)
+            .and_then(|c| (c.label)(&path))
+            .expect("a row with an action can be a button");
+        assert!(offer.contains("open"), "it should say what it binds: {offer}");
+
+        // Text has nothing but copy, which is never a button.
+        let mut text = Row::text("version", "1.2.3");
+        text.section = "chain-version".to_string();
+        assert!(
+            COMMANDS
+                .iter()
+                .find(|c| c.key == egui::Key::B)
+                .and_then(|c| (c.label)(&text))
+                .is_none(),
+            "a button that would do nothing should not be offered"
+        );
+    }
+
+    #[test]
+    fn a_setting_we_own_offers_its_other_value_as_a_button() {
+        // The case the whole toggle exists for: one press to try the other
+        // RUST_LOG, one to go back. The launch has to CONTAIN the variable for
+        // there to be a row — config alone is not enough, which is why the
+        // snapshot carries it here exactly as `apply` would have left it.
+        let mut snap = recorded();
+        snap.env.push(crate::snapshot::EnvVar {
+            key: "RUST_LOG".to_string(),
+            value: "warn".to_string(),
+            origin: "config-game".to_string(),
+            redacted: false,
+        });
+
+        let state = crate::uistate::UiState {
+            buttons: vec![crate::uistate::Button {
+                section: "env".into(),
+                label: "RUST_LOG".into(),
+            }],
+            ..Default::default()
+        };
+        let mut app = Inspector::new(
+            snap,
+            Mode::Inspect,
+            Some(mid_experiment()),
+            true,
+            crate::engine::input::LaunchInput::from_process(Vec::new(), true),
+            &state,
+        );
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1100.0, 900.0))
+            .build_eframe(move |_cc| {
+                std::mem::replace(&mut app, inspector(Default::default()))
+            });
+        h.run_steps(4);
+
+        let labels: Vec<String> = drawn(&h).into_iter().map(|(l, _)| l).collect();
+        assert!(
+            labels
+                .iter()
+                .any(|l| l.starts_with("RUST_LOG:") && l.contains("xrizer=all,trace")),
+            "the button should offer the value set aside, by name:\n{}",
+            labels.join("\n")
+        );
+    }
+
+    #[test]
+    fn a_pinned_row_becomes_a_button_and_an_absent_one_does_not() {
+        // `Overlay/mangohud` is pinned too and must NOT appear: this recording
+        // has no MangoHud, and a button for something not in the launch would
+        // be a promise the window cannot keep.
+        let state = crate::uistate::UiState {
+            buttons: vec![
+                crate::uistate::Button { section: "logs".into(), label: "proton".into() },
+                crate::uistate::Button {
+                    section: "env".into(),
+                    label: "PROTON_CRASH_REPORT_DIR".into(),
+                },
+                crate::uistate::Button { section: "Overlay".into(), label: "mangohud".into() },
+            ],
+            ..Default::default()
+        };
+        // With somewhere to write settings: a variable row offers nothing
+        // when there is no config to keep it in, which is correct and would
+        // make this test pass for the wrong reason.
+        let h = harness_editing(state, Some(mid_experiment()));
+        let labels: Vec<String> = drawn(&h).into_iter().map(|(l, _)| l).collect();
+        let joined = labels.join("\n");
+
+        assert!(
+            labels.iter().any(|l| l.starts_with("proton:")),
+            "no button for the proton log:\n{joined}"
+        );
+        // A variable somebody else set: the row offers to keep it, so the
+        // button does. This is the shape a settings toggle takes.
+        assert!(
+            labels
+                .iter()
+                .any(|l| l.starts_with("PROTON_CRASH_REPORT_DIR") && l.contains("keep")),
+            "no button for the variable:\n{joined}"
+        );
+        assert!(
+            !labels.iter().any(|l| l.starts_with("mangohud")),
+            "a button appeared for something not in this launch:\n{joined}"
+        );
+    }
+
+    #[test]
+    fn a_pinned_section_is_drawn_once_and_not_twice() {
+        // The other half of the two-pass rule, from the outside this time:
+        // the unit test proves `drawing` answers correctly, this proves the
+        // window as a whole agrees with it.
+        let state = crate::uistate::UiState {
+            pinned: Some("Chain".to_string()),
+            ..Default::default()
+        };
+        let headings = drawn(&harness(state)).into_iter().filter(|(l, _)| l == "Chain").count();
+        assert_eq!(headings, 1, "pinned sections must not render in both passes");
+    }
+}
+
+/// The tables and the board, asked directly.
+mod pieces {
+    use super::*;
+
+    #[test]
+    fn every_section_draws_in_exactly_one_pass() {
+        // The whole safety property. Drawing in both would duplicate every
+        // widget id in it — the "First use of widget ID" failure this window
+        // has already hit three times — and drawing in neither would make a
+        // section vanish the moment something else was pinned.
+        let state = Board::new(Default::default(), Some("Chain".to_string()), Vec::new());
+
+        // Over the table rather than four names picked by hand, so a section
+        // added later is covered by having been added.
+        for (title, _) in SECTIONS {
+            let mut drawn = 0;
+            for pass in [false, true] {
+                state.pinning.set(pass);
+                drawn += u32::from(state.drawing(title));
+            }
+            assert_eq!(drawn, 1, "{title} drew {drawn} times, not once");
+        }
+    }
+
+    #[test]
+    fn the_pinned_section_is_the_one_the_pinned_pass_draws() {
+        let state = Board::new(Default::default(), Some("Storage".to_string()), Vec::new());
+
+        state.pinning.set(true);
+        assert!(state.drawing("Storage"), "the pinned pass draws the pinned one");
+        assert!(!state.drawing("Chain"));
+
+        state.pinning.set(false);
+        assert!(!state.drawing("Storage"), "and the scroll below skips it");
+        assert!(state.drawing("Chain"));
+    }
+
+    #[test]
+    fn pinning_nothing_leaves_every_section_in_the_body() {
+        // The ordinary case, and the one a first run gets.
+        let state = Board::new(Default::default(), None, Vec::new());
+        state.pinning.set(false);
+        for (title, _) in SECTIONS {
+            assert!(state.drawing(title), "{title} should draw in the body");
+        }
+        state.pinning.set(true);
+        assert!(!state.drawing("Chain"), "nothing is pinned, so the panel is empty");
+    }
+
+    #[test]
+    fn a_heading_that_carries_a_count_is_never_pinned() {
+        // `Settings (0)` reaches egui, not `section_open`, so nothing can pin
+        // it — and it must therefore fall out as body-only rather than
+        // disappearing when something else is pinned.
+        let state = Board::new(Default::default(), Some("Settings (0)".to_string()), Vec::new());
+        state.pinning.set(false);
+        assert!(state.drawing("Settings"), "still drawn where it always was");
+    }
+
+    fn row_text() -> Row {
+        Row::text("label", "some text")
+    }
+
+    fn row_path(p: &str) -> Row {
+        Row::path("label", p, p)
+    }
+
+    fn row_var(settable: Settable) -> Row {
+        Row::var("PROTON_LOG", "1", "1", settable)
+    }
+
+    #[test]
+    fn a_command_that_offers_itself_can_always_carry_itself_out() {
+        // `label` returning Some IS the applicability test, so the two can
+        // never disagree — but only if every command honours that. A command
+        // that showed a button and then did nothing would be a dead entry in
+        // a menu, which is worse than an absent one.
+        let rows = [
+            row_text(),
+            row_path("/tmp"),
+            row_path("/etc/hostname"),
+            row_path("/nonexistent/thing"),
+            row_var(Settable::No),
+            row_var(Settable::Theirs),
+            row_var(Settable::Ours(edit::Scope::Game, None)),
+        ];
+        for row in &rows {
+            for cmd in COMMANDS {
+                if (cmd.label)(row).is_some() {
+                    assert!(
+                        (cmd.act)(row).is_some(),
+                        "{:?} offers itself on {:?} and then does nothing",
+                        cmd.key,
+                        row.display
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_command_is_described_somewhere_for_the_help_menu() {
+        // The help list is built from the same table, so a command added
+        // without a description would appear there as a dash.
+        for cmd in COMMANDS {
+            let generic = generic_label(cmd);
+            let on_plain = (cmd.label)(&row_text());
+            assert!(
+                generic != "—" || on_plain.is_some(),
+                "{:?} has no name in the help list",
+                cmd.key
+            );
+        }
+    }
+
+    #[test]
+    fn no_two_commands_share_a_key() {
+        // They are all live at once on a focused row, so a duplicate would
+        // fire both and the later would win silently.
+        let mut keys: Vec<String> = COMMANDS.iter().map(|c| format!("{:?}", c.key)).collect();
+        let before = keys.len();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), before, "two commands bound to one key");
+    }
+
+    #[test]
+    fn plain_text_offers_only_the_two_copies() {
+        // Nothing to open, nothing to configure. The menu on an ordinary row
+        // should not grow entries that cannot work.
+        let row = row_text();
+        let offered: Vec<String> =
+            COMMANDS.iter().filter_map(|c| (c.label)(&row)).collect();
+        assert_eq!(offered, ["copy value", "copy line"]);
+    }
+
+    #[test]
+    fn a_path_that_is_not_there_offers_nothing_to_open() {
+        // The old code checked a rendered string; this checks the value it was
+        // given. Either way, offering to open something absent is worse than
+        // offering nothing — and in anonymous mode the rendered string is
+        // `<root1>/…`, which is never there.
+        let row = row_path("/nonexistent/thing");
+        let offered: Vec<String> =
+            COMMANDS.iter().filter_map(|c| (c.label)(&row)).collect();
+        assert_eq!(offered, ["copy value", "copy line"]);
+    }
+
+    #[test]
+    fn copying_takes_the_display_and_opening_takes_the_truth() {
+        // The anonymising split, pinned: a scrubbed report must stay scrubbed
+        // on the clipboard, while `open` still has to reach a real directory.
+        let row = Row::path("pfx", "<root1>/steam", "/tmp");
+        let copy = COMMANDS.iter().find(|c| c.key == egui::Key::C).unwrap();
+        let open = COMMANDS.iter().find(|c| c.key == egui::Key::F).unwrap();
+
+        assert!(matches!((copy.act)(&row), Some(Act::Copy(s)) if s == "<root1>/steam"));
+        assert!(matches!((open.act)(&row), Some(Act::Open(s)) if s == "/tmp"));
+    }
+
+    #[test]
+    fn an_empty_filter_matches_everything() {
+        assert!(matches("", &["anything"]));
+        assert!(matches("", &[]));
+    }
+
+    #[test]
+    fn matching_is_case_insensitive_and_partial() {
+        assert!(matches("dxv", &["DXVK_HUD"]));
+        assert!(matches("PROTON", &["/path/to/proton"]));
+    }
+
+    #[test]
+    fn nonsense_matches_nothing() {
+        // The regression: a filter matching nothing left every section
+        // heading on screen, which read as "the filter is broken".
+        assert!(!matches("d.vjxasdlfk1", &["/usr/share/vulkan/icd.d/radeon_icd.json"]));
+        assert!(!matches("zzz", &["container", "SteamLinuxRuntime_4"]));
+    }
+}
