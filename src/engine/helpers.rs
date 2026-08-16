@@ -18,6 +18,17 @@ pub struct Helper {
     /// `(flatpak)` after it when both are installed and they need telling
     /// apart.
     pub name: String,
+    /// Arguments it needs to do anything. `wine` with none prints its usage
+    /// and exits, which looked exactly like a button that does nothing.
+    pub args: Vec<String>,
+    /// Whether running it WHILE a game runs is a sensible thing to do.
+    ///
+    /// Most of these are not: installing components into a prefix, or
+    /// changing which Proton is installed, while a game is using it invites
+    /// exactly the corruption people come to a tool like this to avoid. A
+    /// wheel panel or a clock monitor is the opposite — those are only useful
+    /// while something is running.
+    pub with_game: bool,
     pub what: &'static str,
     /// Set when the program wants the prefix in its environment.
     pub wants_prefix: bool,
@@ -36,22 +47,49 @@ pub struct Helper {
 ///
 /// An id that is wrong or has been renamed simply never matches, which makes
 /// the failure a missing entry rather than a broken one.
-const HELPERS: &[(&str, &str, &str, bool)] = &[
-    ("winetricks", "", "install components into the prefix", true),
-    (
+const HELPERS: &[Entry] = &[
+    Entry::new("winetricks", "", "install components into the prefix").prefix(),
+    Entry::new(
         "protontricks",
         "com.github.Matoking.protontricks",
         "the same, for a Steam game's prefix",
-        false,
     ),
-    ("protonup-qt", "net.davidotek.pupgui2", "install Proton builds", false),
-    ("lutris", "net.lutris.Lutris", "the other launcher", false),
-    ("bottles", "com.usebottles.bottles", "prefixes as a managed thing", false),
-    ("oversteer", "io.github.berarma.Oversteer", "wheel settings and force feedback", false),
-    ("corectrl", "", "GPU clocks and fan curves", false),
-    ("goverlay", "io.github.benjamimgois.goverlay", "MangoHud, configured", false),
-    ("wine", "", "winecfg, regedit and the rest", true),
+    Entry::new("protonup-qt", "net.davidotek.pupgui2", "install Proton builds"),
+    Entry::new("lutris", "net.lutris.Lutris", "the other launcher"),
+    Entry::new("bottles", "com.usebottles.bottles", "prefixes as a managed thing"),
+    Entry::new(
+        "oversteer",
+        "io.github.berarma.Oversteer",
+        "wheel settings and force feedback",
+    )
+    .during(),
+    Entry::new("corectrl", "", "GPU clocks and fan curves").during(),
+    Entry::new("goverlay", "io.github.benjamimgois.goverlay", "MangoHud, configured"),
 ];
+
+/// One row of the table.
+struct Entry {
+    name: &'static str,
+    flatpak: &'static str,
+    what: &'static str,
+    wants_prefix: bool,
+    with_game: bool,
+}
+
+impl Entry {
+    const fn new(name: &'static str, flatpak: &'static str, what: &'static str) -> Self {
+        Entry { name, flatpak, what, wants_prefix: false, with_game: false }
+    }
+    const fn prefix(mut self) -> Self {
+        self.wants_prefix = true;
+        self
+    }
+    /// Sensible to have open while a game is running.
+    const fn during(mut self) -> Self {
+        self.with_game = true;
+        self
+    }
+}
 
 /// The ones actually installed, in the order above.
 ///
@@ -71,7 +109,9 @@ pub fn installed(path_var: Option<&str>) -> Vec<Helper> {
     };
 
     let mut out = Vec::new();
-    for (name, flatpak, what, wants_prefix) in HELPERS {
+    for entry in HELPERS {
+        let (name, flatpak, what, wants_prefix) =
+            (entry.name, entry.flatpak, entry.what, entry.wants_prefix);
         let native = found(name);
         let packaged = (!flatpak.is_empty()).then(|| found(flatpak)).flatten();
         // Both installed: name them apart rather than choosing. They are
@@ -80,9 +120,11 @@ pub fn installed(path_var: Option<&str>) -> Vec<Helper> {
 
         if let Some(path) = native {
             out.push(Helper {
-                name: (*name).to_string(),
+                name: name.to_string(),
+                args: Vec::new(),
+                with_game: entry.with_game,
                 what,
-                wants_prefix: *wants_prefix,
+                wants_prefix,
                 path,
             });
         }
@@ -91,15 +133,39 @@ pub fn installed(path_var: Option<&str>) -> Vec<Helper> {
                 name: if both {
                     format!("{name} (flatpak)")
                 } else {
-                    (*name).to_string()
+                    name.to_string()
                 },
+                args: Vec::new(),
+                with_game: entry.with_game,
                 what,
-                wants_prefix: *wants_prefix,
+                wants_prefix,
                 path,
             });
         }
     }
     out
+}
+
+/// The wine this launch actually uses, running its settings panel.
+///
+/// **Not the system `winecfg`.** A Proton prefix is built and maintained by
+/// that Proton's own wine, and pointing a different build at it rewrites the
+/// registry to that build's idea of correct — the kind of quiet damage this
+/// tool exists to prevent. The launch already names the wine that owns this
+/// prefix, so that is the one offered.
+pub fn winecfg(proton_path: &str) -> Option<Helper> {
+    let wine = std::path::Path::new(proton_path).parent()?.join("files/bin/wine");
+    if !is_executable(&wine) {
+        return None;
+    }
+    Some(Helper {
+        name: "winecfg".to_string(),
+        args: vec!["winecfg".to_string()],
+        with_game: false,
+        what: "wine settings, using this launch's own wine",
+        wants_prefix: true,
+        path: wine,
+    })
 }
 
 fn is_executable(path: &std::path::Path) -> bool {

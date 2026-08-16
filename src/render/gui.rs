@@ -295,6 +295,15 @@ impl Inspector {
         // memory.
         let scrubber = crate::anon::Scrubber::from_snapshot(&snap);
         let anon = scrubber.snapshot(&snap);
+        // Before the snapshot is moved into the app: the wine that owns this
+        // prefix is named in this launch's chain.
+        let mut helpers =
+            crate::engine::helpers::installed(probe.env.get("PATH").map(String::as_str));
+        if let Some(proton) = snap.chain.iter().find(|l| l.role == "proton")
+            && let Some(cfg) = crate::engine::helpers::winecfg(&proton.path)
+        {
+            helpers.push(cfg);
+        }
         Inspector {
             appid: snap.appid,
             key: snap.key.clone(),
@@ -319,9 +328,7 @@ impl Inspector {
             pad_seen: None,
             dlls: None,
             with_game: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
-            helpers: crate::engine::helpers::installed(
-                probe.env.get("PATH").map(String::as_str),
-            ),
+            helpers,
             board: Board::new(
                 ui_state.collapsed.clone(),
                 ui_state.pinned.clone(),
@@ -530,7 +537,7 @@ impl Inspector {
                         // the closing. Offered greyed rather than hidden, so
                         // the reason is visible rather than the option being
                         // mysteriously absent on one machine.
-                        if waiting {
+                        if waiting && helper.with_game {
                             // Never disabled. It was greyed unless the launch
                             // was already being watched, which put the
                             // requirement before the intention: you had to
@@ -555,13 +562,14 @@ impl Inspector {
                             {
                                 act = Some(Act::Helper(program.clone(), When::WithGame));
                             }
-                            if ui
+                        }
+                        if waiting
+                            && ui
                                 .button("stop and open")
                                 .on_hover_text("this game will NOT start")
                                 .clicked()
-                            {
-                                act = Some(Act::Helper(program.clone(), When::Instead));
-                            }
+                        {
+                            act = Some(Act::Helper(program.clone(), When::Instead));
                         }
                     });
                     ui.weak(helper.what);
@@ -1518,7 +1526,15 @@ impl Inspector {
                             )
                         }
                     }
-                    When::Alongside | When::Instead => start_outside(&program, &[], &envs),
+                    When::Alongside | When::Instead => {
+                        let args: Vec<&str> = self
+                            .helpers
+                            .iter()
+                            .find(|h| h.path.display().to_string() == program)
+                            .map(|h| h.args.iter().map(String::as_str).collect())
+                            .unwrap_or_default();
+                        start_outside(&program, &args, &envs)
+                    }
                 };
 
                 self.notice = Some((ok, message));
@@ -3904,10 +3920,15 @@ mod window {
         let dir = std::env::temp_dir().join(format!("stlx-toolbtn-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("winetricks"), "#!/bin/sh\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir.join("winetricks"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
+        // Two tools, because only one of them makes sense to have open while
+        // a game runs: installing components into a prefix a game is using is
+        // the corruption people come to a tool like this to avoid.
+        for name in ["winetricks", "oversteer"] {
+            std::fs::write(dir.join(name), "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
 
         let mut probe = crate::engine::input::LaunchInput::from_process(Vec::new(), true);
         probe.env.insert("PATH".to_string(), dir.display().to_string());
@@ -3939,6 +3960,7 @@ mod window {
         let labels: Vec<String> = drawn(&h).into_iter().map(|(l, _)| l).collect();
         for expected in [
             "open winetricks",
+            "open oversteer",
             "open with the game",
             "stop and open",
             "  Continue and watch  ",
@@ -3949,6 +3971,16 @@ mod window {
                 labels.join("\n")
             );
         }
+
+        // And exactly one of them offers it: winetricks does not belong open
+        // while a game is running, and a button that makes no sense is worse
+        // than one that is missing.
+        assert_eq!(
+            labels.iter().filter(|l| *l == "open with the game").count(),
+            1,
+            "only the tool it makes sense for:\n{}",
+            labels.join("\n")
+        );
     }
 
     #[test]
