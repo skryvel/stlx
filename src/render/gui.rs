@@ -85,12 +85,13 @@ enum Act {
 /// What came back out of the window.
 pub struct Decision {
     pub outcome: Outcome,
-    /// Programs to end once the game does.
+    /// Programs to start WITH the game and end when it does.
     ///
-    /// Only reachable while watching, since something has to outlive the game
-    /// to do it — the supervising path is what makes this answer possible at
-    /// all.
-    pub close_after: Vec<u32>,
+    /// Paths rather than pids, because they have not been started yet: "open
+    /// with the game" means when the game opens, not when the button is
+    /// pressed. Pressing it while still reading the report used to launch a
+    /// wheel tool over the top of the report.
+    pub with_game: Vec<String>,
     /// Whether to leave a snapshot behind.
     ///
     /// The window can only ever turn this OFF: it starts from the caller's
@@ -135,7 +136,7 @@ pub fn show(
     };
 
     let app = Inspector::new(snap, mode, editing, save, probe, &ui_state);
-    let close_after = std::rc::Rc::clone(&app.close_after);
+    let with_game = std::rc::Rc::clone(&app.with_game);
     // The window runs on this thread; results come back through shared cells
     // rather than return values, so hold a handle to each before the app is
     // moved into the closure.
@@ -166,7 +167,7 @@ pub fn show(
         outcome: decision.get(),
         save: save.get(),
         edited: edited.borrow_mut().take(),
-        close_after: close_after.borrow().clone(),
+        with_game: with_game.borrow().clone(),
     })
 }
 
@@ -225,8 +226,8 @@ struct Inspector {
     pad: crate::engine::gamepad::Reader,
     /// Sections the reader has explicitly opened or shut.
     board: Board,
-    /// Programs started to live only as long as the game does.
-    close_after: std::rc::Rc<std::cell::RefCell<Vec<u32>>>,
+    /// Programs to start when the game does, and end when it ends.
+    with_game: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
     /// Programs installed on this machine that stlx can hand off to.
     ///
     /// Read once, at construction: `PATH` does not change while a window is
@@ -317,7 +318,7 @@ impl Inspector {
             pad: crate::engine::gamepad::Reader::open(&probe),
             pad_seen: None,
             dlls: None,
-            close_after: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
+            with_game: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
             helpers: crate::engine::helpers::installed(
                 probe.env.get("PATH").map(String::as_str),
             ),
@@ -390,7 +391,7 @@ impl Inspector {
                         // the button that ends the window: something waiting
                         // to be closed with the game means the game is
                         // watched, whichever of these was pressed.
-                        let owed = !self.close_after.borrow().is_empty();
+                        let owed = !self.with_game.borrow().is_empty();
                         if ui.button("  Continue  ").clicked() {
                             self.decision
                                 .set(if owed { Outcome::Watch } else { Outcome::Continue });
@@ -536,12 +537,20 @@ impl Inspector {
                             // know about a flag to reach the button that
                             // explains what the flag is for. Pressing it now
                             // asks for the watching, and says so.
+                            let queued =
+                                self.with_game.borrow().contains(&program);
                             if ui
-                                .button("open with the game")
-                                .on_hover_text(
-                                    "start it now and close it when the game exits — the \
-                                     launch will be watched so that it can be",
-                                )
+                                .button(if queued {
+                                    "not with the game"
+                                } else {
+                                    "open with the game"
+                                })
+                                .on_hover_text(if queued {
+                                    "no longer opens when the game does"
+                                } else {
+                                    "opens WHEN the game starts, and closes when it exits — \
+                                     the launch will be watched so that it can be"
+                                })
                                 .clicked()
                             {
                                 act = Some(Act::Helper(program.clone(), When::WithGame));
@@ -1488,30 +1497,28 @@ impl Inspector {
                 // Only where the program reads it; a launcher does not.
                 let envs: Vec<(&str, String)> = prefix.into_iter().collect();
 
-                // Started outside our tree unless it has to die with the
-                // game: something we must be able to signal has to stay
-                // reachable, and that means staying our child.
-                let (ok, message) = if when == When::WithGame {
-                    let mut command = std::process::Command::new(&program);
-                    for (key, value) in &envs {
-                        command.env(key, value);
-                    }
-                    detach(&mut command);
-                    match command.spawn() {
-                        Ok(child) => {
-                            self.close_after.borrow_mut().push(child.id());
+                let (ok, message) = match when {
+                    // NOT started now. "With the game" means when the game
+                    // starts — pressing it while still reading the report
+                    // opened a wheel tool over the top of the report, which
+                    // is the opposite of what it says.
+                    When::WithGame => {
+                        let already = self.with_game.borrow().contains(&program);
+                        if already {
+                            self.with_game.borrow_mut().retain(|p| *p != program);
+                            (true, format!("{program} will no longer open with the game"))
+                        } else {
+                            self.with_game.borrow_mut().push(program.clone());
                             (
                                 true,
                                 format!(
-                                    "started {program}; it closes with the game, so this \
-                                     launch will be watched"
+                                    "{program} will open when the game does, and close with \
+                                     it — so this launch will be watched"
                                 ),
                             )
                         }
-                        Err(e) => (false, format!("could not start {program}: {e}")),
                     }
-                } else {
-                    start_outside(&program, &[], &envs)
+                    When::Alongside | When::Instead => start_outside(&program, &[], &envs),
                 };
 
                 self.notice = Some((ok, message));
@@ -4457,13 +4464,26 @@ pub struct Inside {
     pub proton: Option<String>,
 }
 
-pub fn watch(pid: u32, started: std::time::Instant, inside: Option<Inside>) -> Watched {
+pub fn watch(
+    child: &mut std::process::Child,
+    started: std::time::Instant,
+    inside: Option<Inside>,
+    key: String,
+) -> Watched {
+    let pid = child.id();
     let outcome = std::rc::Rc::new(std::cell::Cell::new(Watched::Ran));
     let out = std::rc::Rc::clone(&outcome);
+    // Shared because the closure outlives this call and the child does not
+    // belong to it: the loop asks whether it has ended, the caller collects
+    // the status afterwards.
+    let ended: std::rc::Rc<std::cell::Cell<Option<i32>>> =
+        std::rc::Rc::new(std::cell::Cell::new(None));
+    let seen = std::rc::Rc::clone(&ended);
+    let watched_pid = pid;
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([420.0, 150.0])
+            .with_inner_size([460.0, 210.0])
             .with_title("stlx — running"),
         ..Default::default()
     };
@@ -4472,62 +4492,107 @@ pub fn watch(pid: u32, started: std::time::Instant, inside: Option<Inside>) -> W
     let mut said: Option<(bool, String)> = None;
 
     let _ = eframe::run_ui_native("stlx — running", options, move |ui, _frame| {
-        // A clock is the whole reason to repaint.
+        // Half a second is a clock's worth of impatience, and it is also how
+        // often the game is asked whether it is still there.
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-        {
-            ui.add_space(8.0);
-            ui.heading("The game is running.");
-            ui.add_space(4.0);
-            grid(ui, "watching", 2, |ui| {
-                label_cell(ui, "pid");
-                ui.monospace(pid.to_string());
-                ui.end_row();
-                label_cell(ui, "running for");
-                ui.monospace(ago_secs(started.elapsed().as_secs()));
-                ui.end_row();
-            });
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button("  Stop the game  ").clicked() {
-                    out.set(Watched::Stop);
-                    ui.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-                ui.weak("closing this window leaves the game running");
-            });
 
-            // The one thing that can only be done from HERE. A container
-            // exists while the game does, and a program run inside it shares
-            // the game's namespaces and its wineserver — which is the
-            // difference between an injector that sees the game and one that
-            // sees nothing at all.
-            if let Some(inside) = &inside {
+        // Asked here rather than waited on: a window that only notices the
+        // game ended when somebody closes it is a window that says something
+        // untrue for as long as it is open, which is what happened.
+        if seen.get().is_none() && exited(watched_pid) {
+            seen.set(Some(0));
+        }
+
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(14, 12))
+            .show(ui, |ui| {
+                let done = seen.get().is_some();
+                ui.heading(if done {
+                    "The game has ended."
+                } else {
+                    "The game is running."
+                });
+                ui.add_space(6.0);
+                grid(ui, "watching", 2, |ui| {
+                    label_cell(ui, "pid");
+                    ui.monospace(pid.to_string());
+                    ui.end_row();
+                    label_cell(ui, if done { "ran for" } else { "running for" });
+                    ui.monospace(ago_secs(started.elapsed().as_secs()));
+                    ui.end_row();
+                });
                 ui.add_space(10.0);
-                ui.separator();
-                ui.weak("run inside the game's container");
                 ui.horizontal(|ui| {
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                    ui.add(
-                        egui::TextEdit::singleline(&mut target)
-                            .hint_text("a Windows .exe, or a Linux command")
-                            .desired_width(240.0),
-                    );
-                    if ui.button("run").clicked() && !target.trim().is_empty() {
-                        said = Some(launch_inside(inside, target.trim()));
+                    if done {
+                        // Straight back to the report, which is where the next
+                        // change gets made — the whole point of staying open
+                        // is the loop between playing and adjusting.
+                        if ui.button("  Look at the report  ").clicked() {
+                            let me = std::env::current_exe()
+                                .map(|p| p.display().to_string())
+                                .unwrap_or_else(|_| "stlx".to_string());
+                            let _ = start_outside(&me, &["last", &key, "--gui"], &[]);
+                        }
+                        if ui.button("  Close  ").clicked() {
+                            ui.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    } else {
+                        if ui.button("  Stop the game  ").clicked() {
+                            out.set(Watched::Stop);
+                            ui.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        ui.weak("closing this window leaves the game running");
                     }
                 });
-                if let Some((ok, message)) = &said {
-                    let colour = if *ok {
-                        ui.visuals().weak_text_color()
-                    } else {
-                        ui.visuals().error_fg_color
-                    };
-                    ui.colored_label(colour, message);
+
+                // The one thing that can only be done from HERE. A container
+                // exists while the game does, and a program run inside it
+                // shares the game's namespaces and its wineserver — which is
+                // the difference between an injector that sees the game and
+                // one that sees nothing at all.
+                if let Some(inside) = &inside
+                    && !done
+                {
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.weak("run inside the game's container");
+                    ui.horizontal(|ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut target)
+                                .hint_text("a Windows .exe, or a Linux command")
+                                .desired_width(240.0),
+                        );
+                        if ui.button("run").clicked() && !target.trim().is_empty() {
+                            said = Some(launch_inside(inside, target.trim()));
+                        }
+                    });
+                    if let Some((ok, message)) = &said {
+                        let colour = if *ok {
+                            ui.visuals().weak_text_color()
+                        } else {
+                            ui.visuals().error_fg_color
+                        };
+                        ui.colored_label(colour, message);
+                    }
                 }
-            }
-        }
+            });
     });
 
     outcome.get()
+}
+
+/// Has this process gone?
+///
+/// `kill(pid, 0)` asks the kernel whether the process is still there without
+/// touching it. Used rather than `try_wait`, because the child belongs to the
+/// caller — which is what collects the exit status, and must be the only
+/// thing that reaps it.
+fn exited(pid: u32) -> bool {
+    // SAFETY: signal 0 delivers nothing; it only reports whether the process
+    // exists and is signallable.
+    unsafe { libc::kill(pid as i32, 0) != 0 }
 }
 
 /// Hand a command to the launcher service running beside the game.

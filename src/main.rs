@@ -185,8 +185,13 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
 
     let mut cancelled = false;
     let mut watch = parsed.options.watch;
-    // Programs the window started to live only as long as the game.
-    let mut close_after: Vec<u32> = Vec::new();
+    // Programs to start with the game and end when it ends.
+    let mut with_game: Vec<String> = Vec::new();
+    // The prefix, for the ones that read it, and what this game is filed
+    // under — both live inside the guarded block where the snapshot exists.
+    let mut prefix_path: Option<String> = None;
+    #[cfg(feature = "gui")]
+    let mut watch_key = String::new();
     // What the running window needs to reach into the container. Captured
     // where the snapshot exists, which is inside the guarded block below.
     #[cfg(feature = "gui")]
@@ -342,7 +347,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
                     // `--help`.
                     watch = watch || decision.outcome == stlx::render::gui::Outcome::Watch;
                     save = decision.save;
-                    close_after = decision.close_after;
+                    with_game = decision.with_game;
                     // The whole reason the window hands config back: an edit
                     // made in front of a waiting game applies to THAT game,
                     // not to the next one (spec §3).
@@ -380,6 +385,16 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
         // Only when the service was actually asked for: without it nothing is
         // listening, and a button that fails every time it is pressed is
         // worse than one that is not there.
+        #[cfg(feature = "gui")]
+        {
+            watch_key = snap.key.clone();
+            prefix_path = snap
+                .prefix
+                .as_ref()
+                .filter(|p| p.exists)
+                .map(|p| p.pfx_path.clone());
+        }
+
         #[cfg(feature = "gui")]
         if snap
             .container
@@ -434,9 +449,16 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     // there is no stlx left to misbehave.
     if watch {
         #[cfg(feature = "gui")]
-        supervise(command, &final_env, &close_after, inside);
+        supervise(
+            command,
+            &final_env,
+            &with_game,
+            inside,
+            &watch_key,
+            prefix_path.as_deref(),
+        );
         #[cfg(not(feature = "gui"))]
-        supervise(command, &final_env, &close_after);
+        supervise(command, &final_env, &with_game);
     }
 
     // The wrapped command when config supplied wrappers, the original
@@ -930,8 +952,10 @@ fn exec(command: &[OsString], env: &[(String, String)]) -> ! {
 fn supervise(
     command: &[OsString],
     env: &[(String, String)],
-    close_after: &[u32],
+    with_game: &[String],
     inside: Option<stlx::render::gui::Inside>,
+    key: &str,
+    prefix: Option<&str>,
 ) {
     let started = std::time::Instant::now();
     let child = std::process::Command::new(&command[0])
@@ -947,7 +971,21 @@ fn supervise(
         }
     };
 
-    let outcome = stlx::render::gui::watch(child.id(), started, inside);
+    // Started WITH the game, which is what the button says: these stay our
+    // children on purpose, because we have to be able to end them.
+    let mut ours: Vec<std::process::Child> = Vec::new();
+    for program in with_game {
+        let mut helper = std::process::Command::new(program);
+        if let Some(prefix) = prefix {
+            helper.env("WINEPREFIX", prefix);
+        }
+        match helper.spawn() {
+            Ok(child) => ours.push(child),
+            Err(e) => eprintln!("stlx: could not start {program}: {e}"),
+        }
+    }
+
+    let outcome = stlx::render::gui::watch(&mut child, started, inside, key.to_string());
     if outcome == stlx::render::gui::Watched::Stop {
         // Asked for, so it is an instruction rather than a failure. The game
         // gets a chance to save: SIGTERM, and the wait below is what actually
@@ -958,13 +996,14 @@ fn supervise(
 
     let status = child.wait();
 
-    // Asked for when they were started, and the reason `--watch` had to exist
+    // Asked for when they were queued, and the reason `--watch` had to exist
     // for that answer to be available at all. SIGTERM rather than SIGKILL:
     // these are ordinary programs with settings to write out.
-    for pid in close_after {
-        // SAFETY: a pid this process spawned. A dead one is an ESRCH we
-        // deliberately ignore — the program having closed itself is fine.
-        unsafe { libc::kill(*pid as i32, libc::SIGTERM) };
+    for helper in &mut ours {
+        // SAFETY: our own child's pid. A dead one is an ESRCH we deliberately
+        // ignore — the program having closed itself is fine.
+        unsafe { libc::kill(helper.id() as i32, libc::SIGTERM) };
+        let _ = helper.wait();
     }
 
     let code = status.ok().and_then(|s| s.code()).unwrap_or(0);
@@ -973,7 +1012,7 @@ fn supervise(
 
 #[cfg(not(feature = "gui"))]
 #[cfg(not(feature = "gui"))]
-fn supervise(_command: &[OsString], _env: &[(String, String)], _close_after: &[u32]) {}
+fn supervise(_command: &[OsString], _env: &[(String, String)], _with_game: &[String]) {}
 
 fn usage() {
     usage_to(&mut std::io::stderr());

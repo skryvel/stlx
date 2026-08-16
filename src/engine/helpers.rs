@@ -14,7 +14,10 @@ use std::path::PathBuf;
 /// A program worth offering, and what it is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Helper {
-    pub name: &'static str,
+    /// What to call it on screen — the plain name, or the name with
+    /// `(flatpak)` after it when both are installed and they need telling
+    /// apart.
+    pub name: String,
     pub what: &'static str,
     /// Set when the program wants the prefix in its environment.
     pub wants_prefix: bool,
@@ -23,16 +26,31 @@ pub struct Helper {
 
 /// The table, flagged as one: nothing on the machine says which programs are
 /// relevant to a wine prefix, so this is a list of what we know about.
-const HELPERS: &[(&str, &str, bool)] = &[
-    ("winetricks", "install components into the prefix", true),
-    ("protontricks", "the same, for a Steam game's prefix", false),
-    ("protonup-qt", "install Proton builds", false),
-    ("ProtonUp-Qt", "install Proton builds", false),
-    ("lutris", "the other launcher", false),
-    ("bottles", "prefixes as a managed thing", false),
-    ("corectrl", "GPU clocks and fan curves", false),
-    ("goverlay", "MangoHud, configured", false),
-    ("wine", "winecfg, regedit and the rest", true),
+///
+/// The second column is the Flatpak application id, because a Flatpak install
+/// puts *that* on `PATH` — `com.github.Matoking.protontricks`, not
+/// `protontricks` — and a table looking only for the plain name misses a tool
+/// that is installed and working. Both can be present, and then both are
+/// offered: they are different installations with different prefixes and file
+/// access, and picking one for somebody would be guessing which they meant.
+///
+/// An id that is wrong or has been renamed simply never matches, which makes
+/// the failure a missing entry rather than a broken one.
+const HELPERS: &[(&str, &str, &str, bool)] = &[
+    ("winetricks", "", "install components into the prefix", true),
+    (
+        "protontricks",
+        "com.github.Matoking.protontricks",
+        "the same, for a Steam game's prefix",
+        false,
+    ),
+    ("protonup-qt", "net.davidotek.pupgui2", "install Proton builds", false),
+    ("lutris", "net.lutris.Lutris", "the other launcher", false),
+    ("bottles", "com.usebottles.bottles", "prefixes as a managed thing", false),
+    ("oversteer", "io.github.berarma.Oversteer", "wheel settings and force feedback", false),
+    ("corectrl", "", "GPU clocks and fan curves", false),
+    ("goverlay", "io.github.benjamimgois.goverlay", "MangoHud, configured", false),
+    ("wine", "", "winecfg, regedit and the rest", true),
 ];
 
 /// The ones actually installed, in the order above.
@@ -48,13 +66,40 @@ pub fn installed(path_var: Option<&str>) -> Vec<Helper> {
         .map(PathBuf::from)
         .collect();
 
-    HELPERS
-        .iter()
-        .filter_map(|(name, what, wants_prefix)| {
-            let path = dirs.iter().map(|d| d.join(name)).find(|p| is_executable(p))?;
-            Some(Helper { name, what, wants_prefix: *wants_prefix, path })
-        })
-        .collect()
+    let found = |program: &str| -> Option<PathBuf> {
+        dirs.iter().map(|d| d.join(program)).find(|p| is_executable(p))
+    };
+
+    let mut out = Vec::new();
+    for (name, flatpak, what, wants_prefix) in HELPERS {
+        let native = found(name);
+        let packaged = (!flatpak.is_empty()).then(|| found(flatpak)).flatten();
+        // Both installed: name them apart rather than choosing. They are
+        // different installations, with different file access.
+        let both = native.is_some() && packaged.is_some();
+
+        if let Some(path) = native {
+            out.push(Helper {
+                name: (*name).to_string(),
+                what,
+                wants_prefix: *wants_prefix,
+                path,
+            });
+        }
+        if let Some(path) = packaged {
+            out.push(Helper {
+                name: if both {
+                    format!("{name} (flatpak)")
+                } else {
+                    (*name).to_string()
+                },
+                what,
+                wants_prefix: *wants_prefix,
+                path,
+            });
+        }
+    }
+    out
 }
 
 fn is_executable(path: &std::path::Path) -> bool {
@@ -96,7 +141,7 @@ mod tests {
         bin(&dir, "corectrl", true);
 
         let found = installed(Some(&dir.display().to_string()));
-        let names: Vec<&str> = found.iter().map(|h| h.name).collect();
+        let names: Vec<&str> = found.iter().map(|h| h.name.as_str()).collect();
         assert_eq!(names, ["winetricks", "corectrl"]);
     }
 
@@ -110,5 +155,51 @@ mod tests {
     #[test]
     fn no_path_means_nothing_rather_than_a_guess() {
         assert!(installed(None).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod flatpak_tests {
+    use super::*;
+
+    fn scratch(label: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("stlx-flatpak-{}-{label}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    fn bin(dir: &std::path::Path, name: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join(name), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn a_flatpak_install_is_found_under_its_application_id() {
+        // A Flatpak puts `com.github.Matoking.protontricks` on PATH, never
+        // `protontricks` — so a table looking only for the plain name misses
+        // a tool that is installed and working. Measured on a real machine.
+        let dir = scratch("id");
+        bin(&dir, "com.github.Matoking.protontricks");
+
+        let found = installed(Some(&dir.display().to_string()));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "protontricks");
+    }
+
+    #[test]
+    fn both_installed_are_told_apart_rather_than_chosen_between() {
+        // Different installations with different file access. Picking one
+        // would be guessing which was meant.
+        let dir = scratch("both");
+        bin(&dir, "lutris");
+        bin(&dir, "net.lutris.Lutris");
+
+        let names: Vec<String> = installed(Some(&dir.display().to_string()))
+            .into_iter()
+            .map(|h| h.name)
+            .collect();
+        assert_eq!(names, ["lutris", "lutris (flatpak)"]);
     }
 }
