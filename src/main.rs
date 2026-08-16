@@ -188,17 +188,12 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     // Programs to start with the game and end when it ends. From config, so
     // it is remembered rather than asked for on every launch.
     let mut with_game: Vec<String> = Vec::new();
-    // The prefix, for the ones that read it, and what this game is filed
-    // under — both live inside the guarded block where the snapshot exists.
-    let mut prefix_path: Option<String> = None;
+    // Everything the running window needs, gathered in one place because it
+    // is all gathered at one moment: inside the guarded block below, where the
+    // snapshot exists. Nothing outside that block may read the snapshot, and
+    // the window opens long after it has gone out of scope.
     #[cfg(feature = "gui")]
-    let mut watch_key = String::new();
-    #[cfg(feature = "gui")]
-    let mut watch_light = false;
-    // What the running window needs to reach into the container. Captured
-    // where the snapshot exists, which is inside the guarded block below.
-    #[cfg(feature = "gui")]
-    let mut inside: Option<stlx::render::gui::Inside> = None;
+    let mut watching = Watching::default();
     // Config can prepend wrappers or swap the Proton, so the command that
     // finally execs is NOT the one we were given, and the environment the game
     // inherits is not this process's. Both have to come back out of the
@@ -401,34 +396,35 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
 
         #[cfg(feature = "gui")]
         {
-            watch_key = snap.key.clone();
-            watch_light = stlx::uistate::load(&stlx::uistate::path(&input.state_root)).light;
-            prefix_path = snap
+            watching.key = snap.key.clone();
+            watching.name = snap.game_name.clone().unwrap_or_default();
+            watching.light =
+                stlx::uistate::load(&stlx::uistate::path(&input.state_root)).light;
+            watching.prefix = snap
                 .prefix
                 .as_ref()
                 .filter(|p| p.exists)
                 .map(|p| p.pfx_path.clone());
-        }
 
-        #[cfg(feature = "gui")]
-        if snap
-            .container
-            .iter()
-            .any(|f| f.what == "launcher service" && !f.detail.starts_with("off"))
-        {
-            inside = snap
+            if snap
                 .container
                 .iter()
-                .find(|f| f.what == "launch client")
-                .map(|f| stlx::render::gui::Inside {
-                    client: f.detail.clone(),
-                    appid: snap.appid,
-                    proton: snap
-                        .chain
-                        .iter()
-                        .find(|l| l.role == "proton")
-                        .map(|l| l.path.clone()),
-                });
+                .any(|f| f.what == "launcher service" && !f.detail.starts_with("off"))
+            {
+                watching.inside = snap
+                    .container
+                    .iter()
+                    .find(|f| f.what == "launch client")
+                    .map(|f| stlx::render::gui::Inside {
+                        client: f.detail.clone(),
+                        appid: snap.appid,
+                        proton: snap
+                            .chain
+                            .iter()
+                            .find(|l| l.role == "proton")
+                            .map(|l| l.path.clone()),
+                    });
+            }
         }
 
         if let Err(e) = stlx::store::write(&input.state_root, &snap, parsed.options.keep) {
@@ -464,17 +460,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     // there is no stlx left to misbehave.
     if watch {
         #[cfg(feature = "gui")]
-        supervise(
-            command,
-            &final_env,
-            &with_game,
-            inside,
-            &watch_key,
-            prefix_path.as_deref(),
-            // The same choice the report was read with, from the file both
-            // windows share.
-            watch_light,
-        );
+        supervise(command, &final_env, &with_game, watching);
         #[cfg(not(feature = "gui"))]
         supervise(command, &final_env, &with_game);
     }
@@ -966,15 +952,34 @@ fn exec(command: &[OsString], env: &[(String, String)]) -> ! {
 /// The exit status is passed on deliberately. Steam reads it, and a game that
 /// crashed must not look like a game that finished — which is the one way
 /// supervising could quietly change what the rest of the system sees.
+/// What the window that stays open while the game runs needs to know.
+///
+/// A struct rather than five more parameters, because these are not five
+/// decisions — they are one moment. Every field is read off the snapshot
+/// inside the guarded block, and the window opens long afterwards.
+#[cfg(feature = "gui")]
+#[derive(Default)]
+struct Watching {
+    /// How to reach into the game's container, if it has one.
+    inside: Option<stlx::render::gui::Inside>,
+    /// What this launch is filed under, for the button back to the report.
+    key: String,
+    /// Which game — "the game is running" is true of every game.
+    name: String,
+    /// For the tools started alongside that read `WINEPREFIX`.
+    prefix: Option<String>,
+    /// The same choice the report was read with, from the file both windows
+    /// share. Two windows from one program disagreeing about whether it is
+    /// daytime reads as two programs.
+    light: bool,
+}
+
 #[cfg(feature = "gui")]
 fn supervise(
     command: &[OsString],
     env: &[(String, String)],
     with_game: &[String],
-    inside: Option<stlx::render::gui::Inside>,
-    key: &str,
-    prefix: Option<&str>,
-    light: bool,
+    watching: Watching,
 ) {
     let started = std::time::Instant::now();
     let child = std::process::Command::new(&command[0])
@@ -995,7 +1000,7 @@ fn supervise(
     let mut ours: Vec<std::process::Child> = Vec::new();
     for program in with_game {
         let mut helper = std::process::Command::new(program);
-        if let Some(prefix) = prefix {
+        if let Some(prefix) = &watching.prefix {
             helper.env("WINEPREFIX", prefix);
         }
         match helper.spawn() {
@@ -1004,8 +1009,14 @@ fn supervise(
         }
     }
 
-    let outcome =
-        stlx::render::gui::watch(&mut child, started, inside, key.to_string(), light);
+    let outcome = stlx::render::gui::watch(
+        &mut child,
+        started,
+        watching.inside,
+        watching.key,
+        &watching.name,
+        watching.light,
+    );
     if outcome == stlx::render::gui::Watched::Stop {
         // Asked for, so it is an instruction rather than a failure. The game
         // gets a chance to save: SIGTERM, and the wait below is what actually
@@ -1030,7 +1041,6 @@ fn supervise(
     std::process::exit(code);
 }
 
-#[cfg(not(feature = "gui"))]
 #[cfg(not(feature = "gui"))]
 fn supervise(_command: &[OsString], _env: &[(String, String)], _with_game: &[String]) {}
 

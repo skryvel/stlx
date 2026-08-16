@@ -597,9 +597,19 @@ impl Inspector {
                 drew = true;
                 let button = egui::Button::new(format!("{}: {label}", row.label))
                     .min_size(egui::vec2(0.0, 30.0));
-                let response = ui
-                    .add(button)
-                    .on_hover_text(format!("{}\n\nright click to remove", row.display));
+                // What it will reach, when it reaches outside this window.
+                // `openvr: open documentation` is a button that will not say
+                // which page until you have already pressed it, and the URL
+                // cannot go in the label without making the button unreadable.
+                let target = (cmd.act)(row)
+                    .as_ref()
+                    .and_then(|a| reaches(a, &self.board))
+                    .map(|t| format!("\n{t}"))
+                    .unwrap_or_default();
+                let response = ui.add(button).on_hover_text(format!(
+                    "{}{target}\n\nright click to remove",
+                    row.display
+                ));
                 if response.clicked() {
                     act = (cmd.act)(row);
                 }
@@ -677,38 +687,36 @@ impl Inspector {
 
         let act = self.header(ui);
 
-        ui.horizontal(|ui| {
-            ui.label("filter");
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text("paths, variables, anything")
-                    .desired_width(340.0),
-            );
-            if !self.filter.is_empty() && ui.button("clear").clicked() {
-                self.filter.clear();
-            }
-            r
-        });
         let mut undo = false;
-        ui.horizontal(|ui| {
-            if !self.undo.is_empty() {
-                // Scoped honestly: Open and Run have already happened outside
-                // this process and cannot be taken back, so this says what it
-                // covers rather than promising a general undo.
-                undo = ui
-                    .button("undo last settings change")
-                    .on_hover_text("settings only — copying, opening and running are not undone")
-                    .clicked();
-            }
-            if let Some((ok, message)) = &self.notice {
-                let colour = if *ok {
-                    ui.visuals().weak_text_color()
-                } else {
-                    ui.visuals().error_fg_color
-                };
-                ui.colored_label(colour, message);
-            }
-        });
+        // The notice and the undo share the filter's row, which had the whole
+        // right half of the window empty while the controls above had the
+        // whole left half — two half-rows where one full one would do. Drawn
+        // only when there is something to say, so the row does not sit there
+        // reserving space for a message that is not there.
+        if !self.undo.is_empty() || self.notice.is_some() {
+            ui.horizontal_wrapped(|ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                if !self.undo.is_empty() {
+                    // Scoped honestly: Open and Run have already happened
+                    // outside this process and cannot be taken back, so this
+                    // says what it covers rather than promising a general undo.
+                    undo = ui
+                        .button("undo last settings change")
+                        .on_hover_text(
+                            "settings only — copying, opening and running are not undone",
+                        )
+                        .clicked();
+                }
+                if let Some((ok, message)) = &self.notice {
+                    let colour = if *ok {
+                        ui.visuals().weak_text_color()
+                    } else {
+                        ui.visuals().error_fg_color
+                    };
+                    ui.colored_label(colour, message);
+                }
+            });
+        }
         if undo {
             self.undo();
         }
@@ -928,6 +936,27 @@ impl Inspector {
                         self.save.set(keep);
                     }
                 }
+
+                // The filter takes what the controls left, on the same row.
+                //
+                // It had a row to itself with the right half of the window
+                // empty, directly under a row of controls with the left half
+                // empty — two half-rows where one full one does. This is the
+                // egui shape for it: a right-to-left layout claims the
+                // remainder, so a left-to-right layout nested INSIDE it gets
+                // exactly what the controls did not use, and neither can
+                // overrun the other however long the game's name is.
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.label("filter");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.filter)
+                            .hint_text("paths, variables, anything")
+                            .desired_width(f32::INFINITY),
+                    );
+                    if !self.filter.is_empty() && ui.button("clear").clicked() {
+                        self.filter.clear();
+                    }
+                });
             });
         });
         if self.view().argv_lossy {

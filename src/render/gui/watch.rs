@@ -55,9 +55,16 @@ pub fn watch(
     started: std::time::Instant,
     inside: Option<Inside>,
     key: String,
+    name: &str,
     light: bool,
 ) -> Watched {
     let pid = child.id();
+    let title = if name.is_empty() {
+        "stlx — running".to_string()
+    } else {
+        format!("{name} — stlx")
+    };
+    let name = name.to_string();
     let outcome = std::rc::Rc::new(std::cell::Cell::new(Watched::Ran));
     let out = std::rc::Rc::clone(&outcome);
     // Shared because the closure outlives this call and the child does not
@@ -75,7 +82,7 @@ pub fn watch(
             // like a finished one.
             .with_inner_size([760.0, 520.0])
             .with_min_inner_size([420.0, 240.0])
-            .with_title("stlx — running"),
+            .with_title(title.clone()),
         ..Default::default()
     };
 
@@ -90,7 +97,7 @@ pub fn watch(
     let mut cpus = String::new();
     let mut applied: Option<(bool, String)> = None;
 
-    let _ = eframe::run_ui_native("stlx — running", options, move |ui, _frame| {
+    let _ = eframe::run_ui_native(&title, options, move |ui, _frame| {
         // Half a second is a clock's worth of impatience, and it is also how
         // often the game is asked whether it is still there.
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
@@ -115,10 +122,15 @@ pub fn watch(
             .inner_margin(egui::Margin::symmetric(14, 12))
             .show(ui, |ui| {
                 let done = seen.get().is_some();
-                ui.heading(if done {
-                    "The game has ended."
-                } else {
-                    "The game is running."
+                // Named, because "the game" is true of every game. Somebody
+                // watching two launches has two of these windows, and the
+                // taskbar entry is the only thing telling them apart — which
+                // is also why the name is in the title bar.
+                ui.heading(match (done, name.is_empty()) {
+                    (false, false) => format!("{name} is running."),
+                    (true, false) => format!("{name} has ended."),
+                    (false, true) => "The game is running.".to_string(),
+                    (true, true) => "The game has ended.".to_string(),
                 });
                 ui.add_space(6.0);
                 grid(ui, "watching", 2, |ui| {

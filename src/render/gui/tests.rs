@@ -27,7 +27,7 @@ mod rendered {
 
     /// A snapshot of a recorded launch — Hades under Proton in the Steam
     /// Linux Runtime. Never the machine running the test.
-    fn recorded() -> Snapshot {
+    pub(super) fn recorded() -> Snapshot {
         let input =
             crate::engine::input::LaunchInput::from_fixture("tests/fixtures/slr-proton").unwrap();
         let mut snap = crate::engine::build_snapshot(&input);
@@ -1178,6 +1178,43 @@ mod pieces {
 
         assert!(matches!((copy.act)(&row), Some(Act::Copy(s)) if s == "<root1>/steam"));
         assert!(matches!((open.act)(&row), Some(Act::Open(s)) if s == "/tmp"));
+    }
+
+    #[test]
+    fn a_command_that_leaves_the_window_says_where_it_goes() {
+        // "open documentation" is a fine label until you want to know WHICH
+        // page — and the URL cannot go in the label without wrecking a pinned
+        // button reading `openvr: open documentation https://…`. So it is a
+        // hover, taken from the action itself rather than from a column, which
+        // is what keeps the hint and the destination from disagreeing.
+        let plain = Board::new(Default::default(), None, Vec::new());
+
+        assert_eq!(
+            reaches(&Act::Open("https://github.com/ValveSoftware/Proton".into()), &plain).as_deref(),
+            Some("https://github.com/ValveSoftware/Proton")
+        );
+        assert_eq!(
+            reaches(&Act::Run("wine cmd".into()), &plain).as_deref(),
+            Some("wine cmd")
+        );
+        // Copy has already told you what it will copy: it is on screen.
+        assert_eq!(reaches(&Act::Copy("anything".into()), &plain), None);
+        assert_eq!(reaches(&Act::ReadDlls, &plain), None);
+    }
+
+    #[test]
+    fn a_hover_that_names_a_path_is_scrubbed_like_everything_else() {
+        // The recurring bug, in its newest possible home: this hint is built
+        // from the TRUTH, because that is what the command has to act on, and
+        // shown as-is it would put the real path on screen beside a row that
+        // reads `<home>/…`.
+        let board = Board::new(Default::default(), None, Vec::new());
+        let snap = crate::anon::Scrubber::from_snapshot(&rendered::recorded());
+        *board.scrub.borrow_mut() = Some(snap);
+
+        let hint = reaches(&Act::Open("/home/user/.config/MangoHud".into()), &board)
+            .expect("a path hint");
+        assert!(!hint.contains("/home/user"), "the hover leaked a real path: {hint}");
     }
 
     #[test]

@@ -76,7 +76,29 @@ pub fn inspect(input: &LaunchInput, chain: &[ChainLink]) -> Vec<Fact> {
         });
     }
 
+    // The path that is NOT there, which is the one you want when the answer is
+    // "settings for this game only".
+    //
+    // Every other path in this report is somewhere something already is. This
+    // one is a place, named because MangoHud will look there and find nothing:
+    // without it, a reader who wants to tune one game has to know the naming
+    // rule — `Game.exe` becomes `Game.conf`, extension replaced rather than
+    // appended — and getting it wrong looks exactly like MangoHud ignoring the
+    // file. The row cannot be opened, but the folder it names can.
+    if let Some(path) = absent_per_game(input, exe) {
+        out.push(Fact::at("per-game (none yet)", path));
+    }
+
     out
+}
+
+/// Where a per-game configuration would go, when there is not one.
+///
+/// `None` once one exists — at that point the row above is the answer and this
+/// would be the same path twice.
+fn absent_per_game(input: &LaunchInput, exe: &str) -> Option<String> {
+    let path = per_game_path(input, exe)?;
+    (!input.resolve(&path).is_file()).then_some(path)
 }
 
 /// The Vulkan layer that `MANGOHUD=1` switches on, if it is installed.
@@ -141,15 +163,10 @@ fn config_files(input: &LaunchInput, exe: &str) -> Vec<(&'static str, String)> {
     let Some(home) = input.env.get("HOME").filter(|h| !h.is_empty()) else { return out };
     let dir = format!("{}/.config/MangoHud", home.trim_end_matches('/'));
 
-    // `Game.exe` is looked up as `Game.conf` — the extension is replaced, not
-    // appended, which is the sort of detail that makes a hand-written guess
-    // silently miss.
-    let stem = exe.strip_suffix(".exe").or_else(|| exe.strip_suffix(".EXE")).unwrap_or(exe);
-    if !stem.is_empty() {
-        let per_game = format!("{dir}/{stem}.conf");
-        if input.resolve(&per_game).is_file() {
-            out.push(("per-game", per_game));
-        }
+    if let Some(per_game) = per_game_path(input, exe)
+        && input.resolve(&per_game).is_file()
+    {
+        out.push(("per-game", per_game));
     }
 
     let global = format!("{dir}/MangoHud.conf");
@@ -158,6 +175,20 @@ fn config_files(input: &LaunchInput, exe: &str) -> Vec<(&'static str, String)> {
     }
 
     out
+}
+
+/// Where MangoHud looks for this game's own configuration.
+///
+/// `Game.exe` is looked up as `Game.conf` — the extension is **replaced**, not
+/// appended, which is the sort of detail that makes a hand-written guess
+/// silently miss, and the reason naming this path is worth doing at all.
+fn per_game_path(input: &LaunchInput, exe: &str) -> Option<String> {
+    let home = input.env.get("HOME").filter(|h| !h.is_empty())?;
+    let stem = exe.strip_suffix(".exe").or_else(|| exe.strip_suffix(".EXE")).unwrap_or(exe);
+    if stem.is_empty() {
+        return None;
+    }
+    Some(format!("{}/.config/MangoHud/{stem}.conf", home.trim_end_matches('/')))
 }
 
 fn is_mangohud(name: &str) -> bool {
@@ -227,6 +258,8 @@ mod tests {
 
     #[test]
     fn a_machine_without_mangohud_gets_no_section() {
+        // Including the place a per-game file WOULD go, which exists on every
+        // machine — naming it must not be what makes the section appear.
         let (root, _home) = scratch("none");
         let i = input_with(&root);
         assert!(inspect(&i, &[game("/games/G.exe")]).is_empty());
@@ -257,9 +290,40 @@ mod tests {
 
         let i = input_with(&root);
         let facts = inspect(&i, &[wrapper("/usr/bin/mangohud"), game("/games/G.exe")]);
-        assert_eq!(facts.len(), 2);
-        assert_eq!(facts[1].what, "global");
-        assert!(facts[1].concern.is_none());
+        let what: Vec<&str> = facts.iter().map(|f| f.what.as_str()).collect();
+
+        assert_eq!(what, ["mangohud", "global", "per-game (none yet)"]);
+        assert!(facts.iter().all(|f| f.concern.is_none()), "nothing is shadowed");
+    }
+
+    #[test]
+    fn the_per_game_path_is_named_even_though_it_is_not_there() {
+        // The one path in this report that is a PLACE rather than a thing.
+        // Somebody who wants to tune a single game has to know that `G.exe`
+        // becomes `G.conf` — extension replaced, not appended — and getting it
+        // wrong looks exactly like MangoHud ignoring the file.
+        let (root, home) = scratch("absent");
+        std::fs::write(home.join(".config/MangoHud/MangoHud.conf"), "fps\n").unwrap();
+
+        let i = input_with(&root);
+        let facts = inspect(&i, &[wrapper("/usr/bin/mangohud"), game("/games/G.exe")]);
+        let offered = facts.iter().find(|f| f.what == "per-game (none yet)").expect("the place");
+
+        assert!(offered.detail.ends_with("/.config/MangoHud/G.conf"), "{}", offered.detail);
+        // Openable as a path, so the folder it names is one press away.
+        assert_eq!(offered.path.as_deref(), Some(offered.detail.as_str()));
+    }
+
+    #[test]
+    fn a_per_game_file_that_exists_is_not_also_offered_as_absent() {
+        let (root, home) = scratch("both");
+        std::fs::write(home.join(".config/MangoHud/G.conf"), "fps\n").unwrap();
+
+        let i = input_with(&root);
+        let facts = inspect(&i, &[wrapper("/usr/bin/mangohud"), game("/games/G.exe")]);
+        let what: Vec<&str> = facts.iter().map(|f| f.what.as_str()).collect();
+
+        assert_eq!(what, ["mangohud", "per-game"], "the same path twice would be noise:\n{what:?}");
     }
 
     #[test]

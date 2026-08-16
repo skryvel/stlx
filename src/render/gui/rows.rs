@@ -457,16 +457,39 @@ pub(crate) fn value_menu(
             ui.push_id(popup_id, |ui| {
                 for cmd in COMMANDS {
                     let Some(label) = (cmd.label)(row) else { continue };
-                    let label = board.shown(&label);
+                    let shown = board.shown(&label);
                     // The key beside the name, so the keyboard is
                     // discoverable from the same place the mouse is.
-                    if ui.button(format!("{label}   {:?}", cmd.key)).clicked() {
+                    let entry = ui.button(format!("{shown}   {:?}", cmd.key));
+                    let entry = match (cmd.act)(row).as_ref().and_then(|a| reaches(a, board)) {
+                        Some(target) => entry.on_hover_text(target),
+                        None => entry,
+                    };
+                    if entry.clicked() {
                         act = (cmd.act)(row);
                     }
                 }
             });
         });
     act
+}
+
+/// Where a command would actually take you, for a hover.
+///
+/// **Derived from the action, not from a column in `COMMANDS`.** "open
+/// documentation" is a fine label until you want to know *which* page, and
+/// putting the URL in the label makes a mess of a pinned button reading
+/// `openvr: open documentation https://…`. The answer is the same for every
+/// command that leaves this window: show what it will reach, and get it from
+/// the thing it will reach it with, so it cannot say one and do another.
+///
+/// Through `shown`, because these are truthful paths and the report may be
+/// anonymised. A URL passes through untouched.
+pub(crate) fn reaches(act: &Act, board: &Board) -> Option<String> {
+    match act {
+        Act::Open(target) | Act::Run(target) => Some(board.shown(target)),
+        _ => None,
+    }
 }
 
 /// The directory a path lives in, if it is there.
