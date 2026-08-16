@@ -525,6 +525,102 @@ mod rendered {
     }
 
     #[test]
+    fn a_warning_is_drawn_under_the_row_it_is_about() {
+        // Facts collected their warnings and drew them all together at the
+        // foot of the section, which is how "this one wins and the global file
+        // below is not read" ended up with no "this one" to point at — and why
+        // somebody had to say out loud that the orange note belonged up beside
+        // the wine version.
+        let row = Row::text("mangohud", "/home/you/.config/MangoHud/MangoHud.conf")
+            .worrying(Some("MangoHud stops at the first configuration it finds."));
+        let board = Board::new(Default::default(), None, Vec::new());
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(700.0, 300.0))
+            .build_ui(move |ui| {
+                rows_section(ui, "Overlay", "", std::slice::from_ref(&row), true, true, &board);
+            });
+        h.run_steps(3);
+
+        let placed: Vec<(String, egui::Rect)> = h
+            .root()
+            .children_recursive()
+            .filter_map(|n| {
+                let node = n.accesskit_node();
+                node.label().or_else(|| node.value()).map(|l| (l.to_string(), n.rect()))
+            })
+            .collect();
+        let find = |needle: &str| {
+            placed
+                .iter()
+                .find(|(l, _)| l.contains(needle))
+                .unwrap_or_else(|| panic!("{needle} should be on screen:\n{placed:?}"))
+                .1
+        };
+        let value = find("MangoHud.conf");
+        let warning = find("stops at the first");
+
+        assert!(
+            warning.min.y >= value.min.y,
+            "the warning should be under its row, not above it"
+        );
+        // In the value column, so it lines up with what it is about rather
+        // than starting at the label margin.
+        assert!(
+            warning.min.x >= value.min.x - 1.0,
+            "the warning should line up with the value it explains: \
+             warning at x {}, value at x {}",
+            warning.min.x,
+            value.min.x
+        );
+    }
+
+    #[test]
+    fn a_fact_that_is_a_path_can_be_opened_and_still_copies_the_scrubbed_form() {
+        // The capability half of giving `Fact` a path. Which MangoHud config
+        // wins is only half an answer without "so what is in it" — and the
+        // menu has to reach the real file while the report still reads
+        // `<home>/…`.
+        let row = Row::path("mangohud", "<home>/.config/MangoHud/MangoHud.conf", "/tmp");
+        let offered: Vec<String> = COMMANDS.iter().filter_map(|c| (c.label)(&row)).collect();
+        assert!(
+            offered.iter().any(|l| l.contains("folder")),
+            "a path should offer its folder: {offered:?}"
+        );
+
+        let copy = COMMANDS.iter().find(|c| c.key == egui::Key::C).unwrap();
+        let open = COMMANDS.iter().find(|c| c.key == egui::Key::F).unwrap();
+        assert!(matches!((copy.act)(&row), Some(Act::Copy(s)) if s.starts_with("<home>")));
+        assert!(matches!((open.act)(&row), Some(Act::Open(s)) if s == "/tmp"));
+    }
+
+    #[test]
+    fn a_shut_section_still_offers_its_rows_as_buttons() {
+        // A row recorded while drawing stops existing the moment its section
+        // is shut — so a button made of one stopped working exactly when you
+        // had tidied the report down to the few things you care about. Chain,
+        // Storage and Logs each worked around this on their own.
+        let rows = vec![Row::text("card1", "AMD Radeon"), Row::text("card2", "iGPU")];
+        let board = Board::new(Default::default(), None, Vec::new());
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let out = std::rc::Rc::clone(&seen);
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(700.0, 300.0))
+            .build_ui(move |ui| {
+                // `open: false` — shut, which is the whole point.
+                rows_section(ui, "GPU", "", &rows, true, false, &board);
+                *out.borrow_mut() =
+                    board.take_seen().into_iter().map(|r| r.label).collect();
+            });
+        h.run_steps(3);
+
+        assert_eq!(
+            *seen.borrow(),
+            ["card1", "card2"],
+            "a shut section should still record what it holds"
+        );
+    }
+
+    #[test]
     fn every_section_that_drew_is_in_the_record_once_and_in_order() {
         // The sticky-heading bug, generalised. It was three sections that
         // build their own `CollapsingHeader` to carry a live count and so

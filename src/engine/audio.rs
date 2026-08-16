@@ -54,6 +54,7 @@ pub fn inspect(input: &LaunchInput) -> Vec<Fact> {
                     .to_string(),
             ),
             offer: None,
+            path: None,
         },
     });
 

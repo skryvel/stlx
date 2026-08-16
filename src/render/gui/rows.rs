@@ -29,6 +29,19 @@ pub(crate) struct Row {
     /// know where it was.
     pub(crate) section: String,
     pub(crate) pinned: bool,
+    /// Why this row is worth noticing, when it is.
+    ///
+    /// **On the row, not at the foot of the section.** Facts collected their
+    /// warnings and drew them all together underneath, which meant reading
+    /// "this one wins and the global file below is not read" with no way to
+    /// tell which "this one" was meant — and somebody had to say out loud that
+    /// the orange note belonged up beside the wine version. A warning is about
+    /// one line; it goes under that line.
+    ///
+    /// Only where the failure mode is known. A row that carries a concern
+    /// because something might conceivably go wrong is a row that teaches
+    /// people to ignore orange text.
+    pub(crate) concern: Option<String>,
 }
 
 #[derive(Clone)]
@@ -99,11 +112,25 @@ impl Row {
             value,
             section: String::new(),
             pinned: false,
+            concern: None,
         }
     }
 
+    /// Attach the reason this row matters. `None` leaves it alone, so a
+    /// caller with an `Option` in hand does not need a branch.
+    pub(crate) fn worrying(mut self, concern: Option<impl Into<String>>) -> Self {
+        if let Some(c) = concern {
+            self.concern = Some(c.into());
+        }
+        self
+    }
+
+    /// The filter reads the concern too. A section is often searched for the
+    /// word in its warning — "cramped", "shader" — and a filter that hid the
+    /// row whose warning matched would be a filter working against the reason
+    /// somebody typed into it.
     pub(crate) fn matches(&self, filter: &str) -> bool {
-        matches(filter, &[&self.label, &self.display])
+        matches(filter, &[&self.label, &self.display, self.concern.as_deref().unwrap_or("")])
     }
 }
 

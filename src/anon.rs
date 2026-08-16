@@ -154,8 +154,22 @@ impl Scrubber {
         for d in &mut out.input_devices {
             d.name = t(&d.name);
         }
-        for f in out.kernel.iter_mut().chain(out.vr.iter_mut()).chain(out.audio.iter_mut()).chain(out.overlay.iter_mut()) {
+        // Every list of facts there is. `container` was missing from this
+        // chain, and one of its facts is the bare path of the launch client —
+        // so an anonymised report named a real directory. A list written out
+        // by hand is a list something gets left off; this one is at least in
+        // one place, and `path` travels with `detail` because they are the
+        // same string twice.
+        for f in out
+            .kernel
+            .iter_mut()
+            .chain(out.vr.iter_mut())
+            .chain(out.audio.iter_mut())
+            .chain(out.overlay.iter_mut())
+            .chain(out.container.iter_mut())
+        {
             f.detail = t(&f.detail);
+            f.path = f.path.as_ref().map(t);
         }
         out.graphics.mesa_workarounds =
             out.graphics.mesa_workarounds.iter().map(t).collect();
@@ -521,5 +535,42 @@ mod tests {
             "/home/user/compatdata/1/pfx",
             "the stored snapshot stays truthful"
         );
+    }
+
+    #[test]
+    fn every_list_of_facts_is_scrubbed_including_the_one_that_was_missed() {
+        // `container` was left off the chain, and one of its facts is the bare
+        // path of the launch client — so an anonymised report named a real
+        // directory next to rows that read `<home>/…`. Anonymising that stops
+        // at the edge of one list is anonymising that does not work.
+        //
+        // Over every field of `Snapshot` that is a `Vec<Fact>`, so the next
+        // one added fails here rather than in somebody's bug report.
+        let mut original = snap_with(&[("HOME", "/home/user"), ("USER", "user")]);
+        let leak = |what: &str| {
+            vec![crate::snapshot::Fact::at(what, "/home/user/.local/share/Steam/thing")]
+        };
+        original.kernel = leak("kernel");
+        original.vr = leak("vr");
+        original.audio = leak("audio");
+        original.overlay = leak("overlay");
+        original.container = leak("container");
+
+        let scrubbed = Scrubber::from_snapshot(&original).snapshot(&original);
+
+        for facts in [
+            &scrubbed.kernel,
+            &scrubbed.vr,
+            &scrubbed.audio,
+            &scrubbed.overlay,
+            &scrubbed.container,
+        ] {
+            let f = &facts[0];
+            assert!(!f.detail.contains("/home/user"), "{}: {}", f.what, f.detail);
+            // And the path beside it, which is the same string twice and would
+            // be the half that leaked through the menu.
+            let path = f.path.as_deref().unwrap_or("");
+            assert!(!path.contains("/home/user"), "{}: {path}", f.what);
+        }
     }
 }

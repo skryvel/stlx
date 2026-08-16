@@ -55,25 +55,24 @@ pub fn inspect(input: &LaunchInput, chain: &[ChainLink]) -> Vec<Fact> {
             offer: layer
                 .is_some()
                 .then(|| ("MANGOHUD".to_string(), "1".to_string())),
+            path: None,
         },
     }];
 
     if let Some(path) = &layer {
-        out.push(Fact::plain("vulkan layer", path.clone()));
+        out.push(Fact::at("vulkan layer", path.clone()));
     }
 
     // First wins, and saying which is the entire point.
     for (index, (what, path)) in files.iter().enumerate() {
         out.push(Fact {
-            what: what.to_string(),
-            detail: path.clone(),
             concern: (index == 0 && files.len() > 1 && *what != "global").then(|| {
                 "MangoHud stops at the first configuration it finds, so this one wins and \
                  the global file below is not read at all. A per-game file written once \
                  and forgotten is the usual reason a global setting appears to do nothing."
                     .to_string()
             }),
-            offer: None,
+            ..Fact::at(what, path.clone())
         });
     }
 

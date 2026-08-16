@@ -1671,62 +1671,29 @@ impl Inspector {
         // Merged before filtering: the prefix and the game are almost always
         // on one drive, and saying so twice only makes a reader check whether
         // the two lines differ. Two rows now mean two filesystems.
-        let truth = crate::render::storage_rows(&self.truth.filesystems);
-        let kept: Vec<(crate::render::StorageRow, String)> =
-            crate::render::storage_rows(&self.view().filesystems)
-                .into_iter()
-                .zip(truth.into_iter().map(|r| r.mount_point))
-                .filter(|(r, _)| {
-                    matches(
-                        &self.filter,
-                        &[&r.what, &r.where_(), r.concern.as_deref().unwrap_or("")],
-                    )
-                })
-                .collect();
-        if kept.is_empty() {
-            return None;
-        }
-        // Built before the header, not inside it. A collapsed section never
-        // runs its body, and a row that was never built cannot be a button —
-        // so a button would have stopped working the moment its section was
-        // shut, which is exactly when you most want one.
-        //
         // The mount arrives as its own field, so nothing has to be split back
-        // out of the formatted line.
-        let rows: Vec<Row> = kept
-            .iter()
-            .map(|(shown, mount)| Row::path(&shown.what, shown.where_(), mount))
+        // out of the formatted line: the row shows `btrfs on /mnt/games` and
+        // acts on `/mnt/games`.
+        let mounts: Vec<String> = crate::render::storage_rows(&self.truth.filesystems)
+            .into_iter()
+            .map(|r| r.mount_point)
             .collect();
-        self.board.record_all("storage", &rows);
+        let rows: Vec<Row> = crate::render::storage_rows(&self.view().filesystems)
+            .into_iter()
+            .zip(mounts)
+            .map(|(shown, mount)| {
+                // Two reasons this line matters, and a row carries one: the
+                // engine's, and the one derived from how much room is left.
+                // Both are paragraphs, so they read as paragraphs.
+                let concern = match (shown.concern.clone(), shown.cramped()) {
+                    (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
+                    (a, b) => a.or(b),
+                };
+                Row::path(&shown.what, shown.where_(), mount).worrying(concern)
+            })
+            .collect();
 
-        let mut act = None;
-        section(ui, "Storage", &self.board, |ui| {
-            grid(ui, "storage", 2, |ui| {
-                for (row, ((shown, _), r)) in kept.iter().zip(rows.iter()).enumerate() {
-                    label_cell(ui, &shown.what);
-                    if let Some(a) = value_menu(ui, "storage", row, r, &self.board) {
-                        act = Some(a);
-                    }
-                    ui.end_row();
-                    // The concern is the reason the section exists, so it is
-                    // not hidden behind a hover or an expander.
-                    for c in [shown.concern.as_deref(), shown.cramped().as_deref()]
-                        .into_iter()
-                        .flatten()
-                    {
-                        ui.label("");
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(c).color(ui.visuals().warn_fg_color),
-                            )
-                            .wrap(),
-                        );
-                        ui.end_row();
-                    }
-                }
-            });
-        });
-        act
+        rows_section(ui, "Storage", &self.filter, &rows, true, true, &self.board)
     }
 
     /// Which GPU this launch gets, and whether anything is steering it.
@@ -1743,14 +1710,7 @@ impl Inspector {
             })
             .collect();
 
-        // Pulled out of the environment rather than stored twice: the answer
-        // to "is something overriding my GPU" is buried among 170 rows
-        // otherwise.
-        for key in crate::engine::gpu::OVERRIDES {
-            if let Some(v) = self.view().env.iter().find(|v| &v.key == key) {
-                rows.push(Row::text("override", format!("{}={}", v.key, v.value)));
-            }
-        }
+        rows.extend(self.override_rows(crate::engine::gpu::OVERRIDES));
         for (truth, shown) in self.pairs(|s| &s.graphics.mesa_workarounds) {
             rows.push(Row::path("mesa", format!("this executable is named in {shown}"), truth));
         }
@@ -1820,64 +1780,62 @@ impl Inspector {
     /// which is why `Fact` exists at all. Concerns render under the rows
     /// rather than beside them: they are sentences, and a sentence in a value
     /// column is unreadable at any width.
+    /// The one renderer for a list of `Fact`, which is what four sections are.
+    ///
+    /// Takes a selector rather than a slice so it can read BOTH snapshots:
+    /// `display` from the view, so an anonymised report stays anonymised, and
+    /// `path` from the truth, so `open` reaches somewhere that exists. Handed
+    /// a single slice it could only have one of the two, which is the mistake
+    /// this whole `truth`/`view` split exists to prevent.
     fn facts(
         &self,
         ui: &mut egui::Ui,
         title: &str,
-        facts: &[crate::snapshot::Fact],
+        which: impl Fn(&Snapshot) -> &Vec<crate::snapshot::Fact>,
         overrides: &[&str],
     ) -> Option<Act> {
-        if facts.is_empty() {
+        if which(self.view()).is_empty() {
             return None;
         }
-        let mut rows: Vec<Row> = facts
-            .iter()
-            .map(|f| match &f.offer {
-                // The engine attached a variable that would change this fact,
-                // so the row IS that variable — and every command that works
-                // on a variable works here for nothing extra.
-                Some((key, value)) => Row::new(
-                    &f.what,
-                    &f.detail,
-                    Value::Var {
-                        key: key.clone(),
-                        value: value.clone(),
-                        settable: Settable::Offer,
-                    },
-                ),
-                None => Row::text(&f.what, &f.detail),
+        let mut rows: Vec<Row> = self
+            .pairs(&which)
+            .map(|(truth, shown)| {
+                let row = match (&shown.offer, &truth.path) {
+                    // The engine attached a variable that would change this
+                    // fact, so the row IS that variable — and every command
+                    // that works on a variable works here for nothing extra.
+                    (Some((key, value)), _) => Row::new(
+                        &shown.what,
+                        &shown.detail,
+                        Value::Var {
+                            key: key.clone(),
+                            value: value.clone(),
+                            settable: Settable::Offer,
+                        },
+                    ),
+                    // The fact is about a file, so the row can be opened. Which
+                    // MangoHud config wins is only half an answer without it.
+                    (None, Some(path)) => Row::path(&shown.what, &shown.detail, path),
+                    (None, None) => Row::text(&shown.what, &shown.detail),
+                };
+                row.worrying(shown.concern.as_deref())
             })
             .collect();
-        for key in overrides {
-            if let Some(v) = self.view().env.iter().find(|v| &v.key == key) {
-                rows.push(Row::text("override", format!("{}={}", v.key, v.value)));
-            }
-        }
+        rows.extend(self.override_rows(overrides));
 
-        let concerns: Vec<&str> = facts.iter().filter_map(|f| f.concern.as_deref()).collect();
-        rows_section_with(
-            ui,
-            title,
-            &self.filter,
-            &rows,
-            true,
-            true,
-            &self.board,
-            |ui| {
-                // INSIDE the section, so shutting it puts them away. They used
-                // to be drawn after it, which meant a collapsed VR section
-                // still showed two paragraphs of orange — the section shut and
-                // its reasons still shouting.
-                for c in &concerns {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(*c).color(ui.visuals().warn_fg_color),
-                        )
-                        .wrap(),
-                    );
-                }
-            },
-        )
+        rows_section(ui, title, &self.filter, &rows, true, true, &self.board)
+    }
+
+    /// Variables in this launch that override what a section just reported.
+    ///
+    /// Pulled out of the environment rather than stored twice: the answer to
+    /// "is something overriding this" is buried among 170 rows otherwise. It
+    /// was written twice, identically, before there was one of it.
+    fn override_rows(&self, keys: &[&str]) -> Vec<Row> {
+        keys.iter()
+            .filter_map(|key| self.view().env.iter().find(|v| &v.key == key))
+            .map(|v| Row::text("override", format!("{}={}", v.key, v.value)))
+            .collect()
     }
 
     fn input_devices(&self, ui: &mut egui::Ui) {
@@ -2180,15 +2138,15 @@ pub(crate) const SECTIONS: &[(&str, fn(&mut Inspector, &mut egui::Ui) -> Option<
     // Four sections that are the same section: a list of `Fact`, rendered by
     // one function. What differs is which list and which variables override
     // it, which is data — see `facts`.
-    ("VR", |s, ui| s.facts(ui, "VR", &s.view().vr, crate::engine::vr::OVERRIDES)),
+    ("VR", |s, ui| s.facts(ui, "VR", |x| &x.vr, crate::engine::vr::OVERRIDES)),
     ("Audio", |s, ui| {
-        s.facts(ui, "Audio", &s.view().audio, crate::engine::audio::OVERRIDES)
+        s.facts(ui, "Audio", |x| &x.audio, crate::engine::audio::OVERRIDES)
     }),
     ("Container", |s, ui| {
-        s.facts(ui, "Container", &s.view().container, crate::engine::container::OVERRIDES)
+        s.facts(ui, "Container", |x| &x.container, crate::engine::container::OVERRIDES)
     }),
     ("Overlay", |s, ui| {
-        s.facts(ui, "Overlay", &s.view().overlay, crate::engine::overlay::OVERRIDES)
+        s.facts(ui, "Overlay", |x| &x.overlay, crate::engine::overlay::OVERRIDES)
     }),
     ("Input devices", |s, ui| {
         s.input_devices(ui);

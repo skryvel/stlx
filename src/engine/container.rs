@@ -49,12 +49,13 @@ pub fn inspect(input: &LaunchInput, chain: &[ChainLink]) -> Vec<Fact> {
                 "STEAM_COMPAT_LAUNCHER_SERVICE".to_string(),
                 "proton".to_string(),
             )),
+            path: None,
         },
         (None, None) => return Vec::new(),
     });
 
     if let Some(path) = client {
-        out.push(Fact::plain("launch client", path));
+        out.push(Fact::at("launch client", path));
     }
     out
 }

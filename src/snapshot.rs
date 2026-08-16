@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever the document shape changes. Old snapshots are DISCARDED,
 /// never migrated — they are derived and disposable (spec §5.1).
-pub const SCHEMA_VERSION: u32 = 13;
+pub const SCHEMA_VERSION: u32 = 14;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -183,12 +183,38 @@ pub struct Fact {
     /// is worse than no button.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offer: Option<(String, String)>,
+
+    /// The file or directory this fact is ABOUT, when it is about one.
+    ///
+    /// `detail` is prose that may have a path inside it, and prose cannot be
+    /// opened. Without this, the row naming the MangoHud config file that wins
+    /// — the one whose warning says the global file below is never read —
+    /// offered nothing but "copy", and the obvious next question is "so what
+    /// is in it".
+    ///
+    /// Truthful, like every other value: the anonymised copy carries the
+    /// scrubbed form for display, and the window reads the path from the
+    /// truthful snapshot so `open` reaches somewhere that exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 impl Fact {
     /// A fact with no opinion attached, which is most of them.
     pub fn plain(what: &str, detail: impl Into<String>) -> Self {
-        Fact { what: what.to_string(), detail: detail.into(), concern: None, offer: None }
+        Fact {
+            what: what.to_string(),
+            detail: detail.into(),
+            concern: None,
+            offer: None,
+            path: None,
+        }
+    }
+
+    /// A fact whose detail IS a path, so the row can be opened.
+    pub fn at(what: &str, path: impl Into<String>) -> Self {
+        let path = path.into();
+        Fact { path: Some(path.clone()), ..Fact::plain(what, path) }
     }
 }
 

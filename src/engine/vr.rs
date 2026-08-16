@@ -91,6 +91,7 @@ fn active(input: &LaunchInput, installed: &[(String, String)]) -> Fact {
                     (None, true) => None,
                 },
                 offer: None,
+                path: None,
             }
         }
     }
@@ -201,6 +202,7 @@ fn openvr(input: &LaunchInput) -> Vec<Fact> {
                         .to_string()
                 }),
                 offer: None,
+                path: None,
             }
         })
         .collect()

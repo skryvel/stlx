@@ -155,10 +155,21 @@ impl Board {
     /// draw — as they are built. A button whose row only exists once its
     /// section has been opened would be a button that stops working when you
     /// tidy up.
+    ///
+    /// Ignores a repeat of one already recorded this frame. A section may
+    /// record its rows up front AND draw them through `value_menu`, which
+    /// records too; without this the same row would be offered as a button
+    /// twice. Dropping the later one loses nothing, since a button is found by
+    /// section and label and two rows sharing both could only ever have been
+    /// one button.
     pub(crate) fn record(&self, section: &str, mut row: Row) {
         row.section = section.to_string();
         row.pinned = self.is_button(section, &row.label);
-        self.seen.borrow_mut().push(row);
+        let mut seen = self.seen.borrow_mut();
+        if seen.iter().any(|r| r.section == row.section && r.label == row.label) {
+            return;
+        }
+        seen.push(row);
     }
 
     /// Remember several at once, for a section that builds its rows before
@@ -299,6 +310,16 @@ pub(crate) fn rows_section_with(
     if kept.is_empty() {
         return None;
     }
+    // Before the header, not inside it. A collapsed section never runs its
+    // body, so a row recorded while drawing stops existing the moment its
+    // section is shut — and a button made of it stops working exactly when
+    // you have tidied the report down to the few things you care about.
+    // Chain, Storage and Logs each discovered this and worked around it on
+    // their own; doing it here covers every section that uses this.
+    if mono {
+        board.record_all(title, kept.iter().copied());
+    }
+
     let mut act = None;
     section_open(ui, title, open, board, |ui| {
         grid(ui, title, 2, |ui| {
@@ -312,6 +333,22 @@ pub(crate) fn rows_section_with(
                     ui.add(egui::Label::new(&row.display));
                 }
                 ui.end_row();
+
+                // Directly under the row it is about, in the value column, so
+                // it lines up with the thing it is talking about. Collected at
+                // the foot of the section instead — which is where facts used
+                // to put them — a warning that says "this one wins" has no
+                // "this one" to point at.
+                if let Some(concern) = &row.concern {
+                    ui.label("");
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(concern).color(ui.visuals().warn_fg_color),
+                        )
+                        .wrap(),
+                    );
+                    ui.end_row();
+                }
             }
         });
         tail(ui);
