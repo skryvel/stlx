@@ -59,6 +59,12 @@ pub struct Snapshot {
     /// game, which has no DXVK.
     #[serde(default)]
     pub dxvk: Vec<Fact>,
+    /// What the machine is set to do about speed at the moment of the launch:
+    /// governor, energy preference, boost, GPU clocks, I/O schedulers. A
+    /// baseline — gamemode and friends change it the instant the game starts,
+    /// and none of that is legible afterwards without knowing where it began.
+    #[serde(default)]
+    pub power: Vec<Fact>,
     /// Whether anything else can be run inside this launch's container.
     /// Empty for a launch that has no container.
     #[serde(default)]
@@ -257,6 +263,15 @@ pub struct Filesystem {
     pub available_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_bytes: Option<u64>,
+    /// What the mount table says this is mounted FROM — `/dev/dm-3`, `tmpfs`,
+    /// a network share.
+    ///
+    /// Kept because it is the only route from a mount to the hardware under
+    /// it. mountinfo's `major:minor` is no use for this: btrfs reports an
+    /// anonymous device number (`0:28`) rather than the disk, so the source
+    /// string is what leads to `/sys/class/block` and to the I/O scheduler.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 /// Every origin an environment variable can have, in display order.
@@ -338,6 +353,7 @@ impl Snapshot {
             audio: Vec::new(),
             overlay: Vec::new(),
             dxvk: Vec::new(),
+            power: Vec::new(),
             container: Vec::new(),
             logs: Vec::new(),
             commands: Commands::default(),

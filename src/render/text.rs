@@ -122,90 +122,19 @@ pub fn render(snap: &Snapshot) -> String {
         let _ = writeln!(o, "  available      {icd}");
     }
 
-    if !snap.kernel.is_empty() {
-        section(&mut o, "KERNEL");
-        for f in &snap.kernel {
-            let _ = writeln!(o, "  {:<12} {}", f.what, f.detail);
-            if let Some(c) = &f.concern {
-                let _ = writeln!(o, "  {:<12} ! {c}", "");
-            }
-        }
-    }
+    facts(&mut o, snap, "KERNEL", &snap.kernel, &[]);
 
-    if !snap.vr.is_empty() {
-        section(&mut o, "VR");
-        for f in &snap.vr {
-            let _ = writeln!(o, "  {:<12} {}", f.what, f.detail);
-            if let Some(c) = &f.concern {
-                let _ = writeln!(o, "  {:<12} ! {c}", "");
-            }
-        }
-        for key in crate::engine::vr::OVERRIDES {
-            if let Some(v) = snap.env.iter().find(|v| &v.key == key) {
-                let _ = writeln!(o, "  {:<12} {}={}", "override", v.key, elide(&v.value));
-            }
-        }
-    }
+    facts(&mut o, snap, "VR", &snap.vr, crate::engine::vr::OVERRIDES);
 
-    if !snap.audio.is_empty() {
-        section(&mut o, "AUDIO");
-        for f in &snap.audio {
-            let _ = writeln!(o, "  {:<12} {}", f.what, f.detail);
-            if let Some(c) = &f.concern {
-                let _ = writeln!(o, "  {:<12} ! {c}", "");
-            }
-        }
-        for key in crate::engine::audio::OVERRIDES {
-            if let Some(v) = snap.env.iter().find(|v| &v.key == key) {
-                let _ = writeln!(o, "  {:<12} {}={}", "override", v.key, elide(&v.value));
-            }
-        }
-    }
+    facts(&mut o, snap, "AUDIO", &snap.audio, crate::engine::audio::OVERRIDES);
 
-    if !snap.container.is_empty() {
-        section(&mut o, "CONTAINER");
-        for f in &snap.container {
-            let _ = writeln!(o, "  {:<12} {}", f.what, f.detail);
-            if let Some(c) = &f.concern {
-                let _ = writeln!(o, "  {:<12} ! {c}", "");
-            }
-        }
-        for key in crate::engine::container::OVERRIDES {
-            if let Some(v) = snap.env.iter().find(|v| &v.key == key) {
-                let _ = writeln!(o, "  {:<12} {}={}", "override", v.key, elide(&v.value));
-            }
-        }
-    }
+    facts(&mut o, snap, "CONTAINER", &snap.container, crate::engine::container::OVERRIDES);
 
-    if !snap.overlay.is_empty() {
-        section(&mut o, "OVERLAY");
-        for f in &snap.overlay {
-            let _ = writeln!(o, "  {:<12} {}", f.what, f.detail);
-            if let Some(c) = &f.concern {
-                let _ = writeln!(o, "  {:<12} ! {c}", "");
-            }
-        }
-        for key in crate::engine::overlay::OVERRIDES {
-            if let Some(v) = snap.env.iter().find(|v| &v.key == key) {
-                let _ = writeln!(o, "  {:<12} {}={}", "override", v.key, elide(&v.value));
-            }
-        }
-    }
+    facts(&mut o, snap, "OVERLAY", &snap.overlay, crate::engine::overlay::OVERRIDES);
 
-    if !snap.dxvk.is_empty() {
-        section(&mut o, "DXVK");
-        for f in &snap.dxvk {
-            let _ = writeln!(o, "  {:<12} {}", f.what, f.detail);
-            if let Some(c) = &f.concern {
-                let _ = writeln!(o, "  {:<12} ! {c}", "");
-            }
-        }
-        for key in crate::engine::dxvk::OVERRIDES {
-            if let Some(v) = snap.env.iter().find(|v| &v.key == key) {
-                let _ = writeln!(o, "  {:<12} {}={}", "override", v.key, elide(&v.value));
-            }
-        }
-    }
+    facts(&mut o, snap, "DXVK", &snap.dxvk, crate::engine::dxvk::OVERRIDES);
+
+    facts(&mut o, snap, "POWER", &snap.power, &[]);
 
     if !snap.input_devices.is_empty() {
         section(&mut o, "INPUT DEVICES");
@@ -260,6 +189,36 @@ pub fn render(snap: &Snapshot) -> String {
     }
 
     o
+}
+
+/// A section made of `Fact`, which seven of them are.
+///
+/// Written out seven times before this existed, and the copies had started to
+/// differ — `KERNEL` and `POWER` never grew the override lines the other five
+/// had. One function is also what makes the label column a single decision:
+/// twelve characters cut `energy preference` in half.
+fn facts(
+    o: &mut String,
+    snap: &Snapshot,
+    title: &str,
+    list: &[crate::snapshot::Fact],
+    overrides: &[&str],
+) {
+    if list.is_empty() {
+        return;
+    }
+    section(o, title);
+    for f in list {
+        let _ = writeln!(o, "  {:<18} {}", f.what, f.detail);
+        if let Some(c) = &f.concern {
+            let _ = writeln!(o, "  {:<18} ! {c}", "");
+        }
+    }
+    for key in overrides {
+        if let Some(v) = snap.env.iter().find(|v| &v.key == key) {
+            let _ = writeln!(o, "  {:<18} {}={}", "override", v.key, elide(&v.value));
+        }
+    }
 }
 
 fn section(o: &mut String, title: &str) {

@@ -54,14 +54,15 @@ fn targets(env: &BTreeMap<String, String>) -> Vec<(&'static str, String)> {
 }
 
 fn classify(
-    mounts: &[(String, String)],
+    mounts: &[Mount],
     targets: Vec<(&'static str, String)>,
     input: Option<&LaunchInput>,
 ) -> Vec<Filesystem> {
     targets
         .into_iter()
         .filter_map(|(what, path)| {
-            let (mount_point, fstype) = owner(mounts, &path)?;
+            let mount = owner(mounts, &path)?;
+            let (mount_point, fstype) = (&mount.point, &mount.fstype);
             // Measured through the launch's view of the filesystem, so a
             // fixture measures its own tree or nothing at all.
             let (available_bytes, total_bytes) = match input {
@@ -76,6 +77,7 @@ fn classify(
                 concern: concern(fstype).map(str::to_string),
                 available_bytes,
                 total_bytes,
+                source: Some(mount.source.clone()).filter(|s| !s.is_empty()),
             })
         })
         .collect()
@@ -89,15 +91,30 @@ fn classify(
 /// parseable at all. Paths escape space, tab, newline and backslash as octal,
 /// which is also why splitting on `" - "` is safe: a literal one cannot occur
 /// inside a path field.
-fn parse(text: &str) -> Vec<(String, String)> {
+fn parse(text: &str) -> Vec<Mount> {
     text.lines()
         .filter_map(|line| {
             let (before, after) = line.split_once(" - ")?;
             let mount_point = before.split(' ').nth(4)?;
-            let fstype = after.split(' ').next()?;
-            Some((unescape(mount_point), fstype.to_string()))
+            let mut tail = after.split(' ');
+            let fstype = tail.next()?;
+            // The device the filesystem lives on, which `major:minor` cannot
+            // give: btrfs reports an anonymous number there.
+            let source = tail.next().unwrap_or_default();
+            Some(Mount {
+                point: unescape(mount_point),
+                fstype: fstype.to_string(),
+                source: unescape(source),
+            })
         })
         .collect()
+}
+
+/// One line of the mount table, in the three parts anything here needs.
+struct Mount {
+    point: String,
+    fstype: String,
+    source: String,
 }
 
 /// The mount a path lives on: the longest mount point it sits under.
@@ -106,12 +123,11 @@ fn parse(text: &str) -> Vec<(String, String)> {
 /// claim a path on `/mnt/games` — which a string prefix would. On a
 /// tie the LAST match wins, because a second mount at the same point overlays
 /// the first.
-fn owner<'a>(mounts: &'a [(String, String)], target: &str) -> Option<(&'a String, &'a String)> {
+fn owner<'a>(mounts: &'a [Mount], target: &str) -> Option<&'a Mount> {
     mounts
         .iter()
-        .filter(|(mount_point, _)| Path::new(target).starts_with(mount_point))
-        .max_by_key(|(mount_point, _)| mount_point.len())
-        .map(|(mp, fs)| (mp, fs))
+        .filter(|m| Path::new(target).starts_with(&m.point))
+        .max_by_key(|m| m.point.len())
 }
 
 fn unescape(s: &str) -> String {
@@ -224,7 +240,8 @@ mod tests {
     #[test]
     fn a_path_belongs_to_its_longest_mount_point() {
         let mounts = parse(SAMPLE);
-        let (mp, fs) = owner(&mounts, "/mnt/games/steam/steamapps/common/Hades").unwrap();
+        let m = owner(&mounts, "/mnt/games/steam/steamapps/common/Hades").unwrap();
+        let (mp, fs) = (&m.point, &m.fstype);
         assert_eq!(mp, "/mnt/games");
         assert_eq!(fs, "ntfs3");
     }
@@ -234,14 +251,15 @@ mod tests {
         // The regression a string `starts_with` would introduce: /mnt/extra
         // is a prefix of the /mnt/games STRING but not of its PATH.
         let mounts = parse(SAMPLE);
-        let (mp, _) = owner(&mounts, "/mnt/games/anything").unwrap();
+        let mp = &owner(&mounts, "/mnt/games/anything").unwrap().point;
         assert_ne!(mp, "/mnt/extra");
     }
 
     #[test]
     fn anything_unclaimed_falls_back_to_the_root_mount() {
         let mounts = parse(SAMPLE);
-        let (mp, fs) = owner(&mounts, "/var/lib/whatever").unwrap();
+        let m = owner(&mounts, "/var/lib/whatever").unwrap();
+        let (mp, fs) = (&m.point, &m.fstype);
         assert_eq!(mp, "/");
         assert_eq!(fs, "btrfs");
     }
@@ -249,7 +267,8 @@ mod tests {
     #[test]
     fn escaped_mount_points_are_decoded() {
         let mounts = parse(SAMPLE);
-        let (mp, fs) = owner(&mounts, "/mnt/my drive/steamapps").unwrap();
+        let m = owner(&mounts, "/mnt/my drive/steamapps").unwrap();
+        let (mp, fs) = (&m.point, &m.fstype);
         assert_eq!(mp, "/mnt/my drive");
         assert_eq!(fs, "exfat");
     }

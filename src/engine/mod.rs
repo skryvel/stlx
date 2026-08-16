@@ -5,6 +5,7 @@ pub mod commands;
 pub mod compat_tools;
 pub mod container;
 pub mod dxvk;
+pub mod power;
 pub mod env;
 pub mod filesystems;
 pub mod gamepad;
@@ -99,6 +100,9 @@ pub fn build_snapshot(input: &LaunchInput) -> Snapshot {
     // After the runtime: a native game has no DXVK, and the Windows layer is
     // what says so.
     snap.dxvk = dxvk::inspect(input, &snap.runtime);
+    // After the cards and the filesystems: it reports on what those two found
+    // rather than scanning for hardware a second time.
+    snap.power = power::inspect(input, &snap.graphics, &snap.filesystems);
 
     let (vulkan, errs) = vulkan::inspect(input);
     snap.vulkan = vulkan;

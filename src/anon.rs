@@ -168,6 +168,7 @@ impl Scrubber {
             .chain(out.overlay.iter_mut())
             .chain(out.container.iter_mut())
             .chain(out.dxvk.iter_mut())
+            .chain(out.power.iter_mut())
         {
             f.detail = t(&f.detail);
             f.path = f.path.as_ref().map(t);
@@ -345,6 +346,7 @@ mod tests {
             concern: None,
             available_bytes: None,
             total_bytes: None,
+            source: None,
         }
     }
 

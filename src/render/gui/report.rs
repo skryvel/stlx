@@ -2197,6 +2197,7 @@ pub(crate) const SECTIONS: &[(&str, fn(&mut Inspector, &mut egui::Ui) -> Option<
         s.facts(ui, "Overlay", |x| &x.overlay, crate::engine::overlay::OVERRIDES)
     }),
     ("DXVK", |s, ui| s.facts(ui, "DXVK", |x| &x.dxvk, crate::engine::dxvk::OVERRIDES)),
+    ("Power", |s, ui| s.facts(ui, "Power", |x| &x.power, crate::engine::power::OVERRIDES)),
     ("Input devices", |s, ui| {
         s.input_devices(ui);
         None
