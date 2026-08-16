@@ -184,6 +184,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     }
 
     let mut cancelled = false;
+    let mut watch = parsed.options.watch;
     // Programs the window started to live only as long as the game.
     let mut close_after: Vec<u32> = Vec::new();
     // What the running window needs to reach into the container. Captured
@@ -332,19 +333,14 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
                 }),
                 save,
                 Some(stlx::uistate::path(&input.state_root)),
-                {
-                    // The window offers "close it when the game exits" only
-                    // when something will be alive to do the closing. Told
-                    // rather than guessed: it cannot see our flags.
-                    let mut probe = probe;
-                    if parsed.options.watch {
-                        probe.env.insert("STLX_WATCHING".to_string(), "1".to_string());
-                    }
-                    probe
-                },
+                probe,
             ) {
                 Ok(decision) => {
                     cancelled = decision.outcome == stlx::render::gui::Outcome::Cancel;
+                    // Asked for by the window rather than only by a flag, so
+                    // the feature is reachable by somebody who has never read
+                    // `--help`.
+                    watch = watch || decision.outcome == stlx::render::gui::Outcome::Watch;
                     save = decision.save;
                     close_after = decision.close_after;
                     // The whole reason the window hands config back: an edit
@@ -436,7 +432,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     // Asked for, or the game replaces us. `exec` is the default because it
     // has no failure modes of its own: the game's exit status IS ours, and
     // there is no stlx left to misbehave.
-    if parsed.options.watch {
+    if watch {
         #[cfg(feature = "gui")]
         supervise(command, &final_env, &close_after, inside);
         #[cfg(not(feature = "gui"))]

@@ -29,6 +29,8 @@ pub enum Mode {
 /// What the user decided.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Outcome {
+    /// Start the game, and stay alive beside it.
+    Watch,
     Continue,
     /// Do not launch. This is the ONE way stlx stops a game from starting, and
     /// it is not a violation of spec §9: that rule constrains *failures*, and
@@ -223,9 +225,6 @@ struct Inspector {
     pad: crate::engine::gamepad::Reader,
     /// Sections the reader has explicitly opened or shut.
     board: Board,
-    /// Whether this launch will be watched, which is what makes "close it
-    /// with the game" possible.
-    watching: bool,
     /// Programs started to live only as long as the game does.
     close_after: std::rc::Rc<std::cell::RefCell<Vec<u32>>>,
     /// Programs installed on this machine that stlx can hand off to.
@@ -318,7 +317,6 @@ impl Inspector {
             pad: crate::engine::gamepad::Reader::open(&probe),
             pad_seen: None,
             dlls: None,
-            watching: probe.env.contains_key("STLX_WATCHING"),
             close_after: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
             helpers: crate::engine::helpers::installed(
                 probe.env.get("PATH").map(String::as_str),
@@ -388,8 +386,29 @@ impl Inspector {
                     // undo from here — continuing, you just quit the game.
                     ui.weak("Closing this window continues; Esc cancels.");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // A promise made by a button in the report is kept by
+                        // the button that ends the window: something waiting
+                        // to be closed with the game means the game is
+                        // watched, whichever of these was pressed.
+                        let owed = !self.close_after.borrow().is_empty();
                         if ui.button("  Continue  ").clicked() {
-                            self.decision.set(Outcome::Continue);
+                            self.decision
+                                .set(if owed { Outcome::Watch } else { Outcome::Continue });
+                            ui.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        // The flag made this unreachable unless you already
+                        // knew it existed — and the thing it enables is
+                        // offered in the report, which is where somebody
+                        // finds out they want it.
+                        if ui
+                            .button("  Continue and watch  ")
+                            .on_hover_text(
+                                "start the game and keep a small window beside it: what is \
+                                 running, and anything asked to close with it",
+                            )
+                            .clicked()
+                        {
+                            self.decision.set(Outcome::Watch);
                             ui.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                         if ui.button("  Cancel  ").clicked() {
@@ -511,17 +530,18 @@ impl Inspector {
                         // the reason is visible rather than the option being
                         // mysteriously absent on one machine.
                         if waiting {
-                            let can = self.watching;
+                            // Never disabled. It was greyed unless the launch
+                            // was already being watched, which put the
+                            // requirement before the intention: you had to
+                            // know about a flag to reach the button that
+                            // explains what the flag is for. Pressing it now
+                            // asks for the watching, and says so.
                             if ui
-                                .add_enabled(
-                                    can,
-                                    egui::Button::new("open with the game"),
+                                .button("open with the game")
+                                .on_hover_text(
+                                    "start it now and close it when the game exits — the \
+                                     launch will be watched so that it can be",
                                 )
-                                .on_hover_text(if can {
-                                    "start it now and close it when the game exits"
-                                } else {
-                                    "needs --watch: something has to outlive the game"
-                                })
                                 .clicked()
                             {
                                 act = Some(Act::Helper(program.clone(), When::WithGame));
@@ -1459,45 +1479,47 @@ impl Inspector {
                 if when == When::Instead {
                     self.decision.set(Outcome::Cancel);
                 }
-                let mut command = std::process::Command::new(&program);
-                detach(&mut command);
-                if let Some(prefix) = self
+                let prefix = self
                     .truth
                     .prefix
                     .as_ref()
                     .filter(|p| p.exists)
-                    .map(|p| p.pfx_path.clone())
-                {
-                    // Only where the program reads it; a launcher does not.
-                    command.env("WINEPREFIX", prefix);
-                }
-                match command.spawn() {
-                    Ok(child) => {
-                        let pid = child.id();
-                        self.notice = Some((
-                            true,
-                            match when {
-                                When::Alongside => format!("started {program} ({pid})"),
-                                When::WithGame => {
-                                    format!("started {program} ({pid}); it closes with the game")
-                                }
-                                When::Instead => format!("started {program} ({pid})"),
-                            },
-                        ));
-                        if when == When::WithGame {
-                            self.close_after.borrow_mut().push(pid);
+                    .map(|p| ("WINEPREFIX", p.pfx_path.clone()));
+                // Only where the program reads it; a launcher does not.
+                let envs: Vec<(&str, String)> = prefix.into_iter().collect();
+
+                // Started outside our tree unless it has to die with the
+                // game: something we must be able to signal has to stay
+                // reachable, and that means staying our child.
+                let (ok, message) = if when == When::WithGame {
+                    let mut command = std::process::Command::new(&program);
+                    for (key, value) in &envs {
+                        command.env(key, value);
+                    }
+                    detach(&mut command);
+                    match command.spawn() {
+                        Ok(child) => {
+                            self.close_after.borrow_mut().push(child.id());
+                            (
+                                true,
+                                format!(
+                                    "started {program}; it closes with the game, so this \
+                                     launch will be watched"
+                                ),
+                            )
                         }
-                        // Only the third answer ends the window: the other two
-                        // are things you do BEFORE pressing Continue.
-                        self.closing = when == When::Instead;
+                        Err(e) => (false, format!("could not start {program}: {e}")),
                     }
-                    // Nothing has been cancelled from the launch's point of
-                    // view until the window closes, so a failed spawn leaves
-                    // everything as it was.
-                    Err(e) => {
-                        self.decision.set(Outcome::Continue);
-                        self.notice = Some((false, format!("could not start {program}: {e}")));
-                    }
+                } else {
+                    start_outside(&program, &[], &envs)
+                };
+
+                self.notice = Some((ok, message));
+                if !ok {
+                    // Nothing is cancelled by something that did not happen.
+                    self.decision.set(Outcome::Continue);
+                } else {
+                    self.closing = when == When::Instead;
                 }
             }
             Act::Run(command) => {
@@ -2762,18 +2784,71 @@ fn open_externally(target: &str) -> (bool, String) {
 /// A shell because the reconstructed strings are shell syntax — they contain
 /// `VAR=value` prefixes and quoting that only a shell resolves. That is also
 /// why this is offered on the tool's own output and nowhere else.
-/// Put a child in its own session, out of Steam's reach.
+/// Start a program that is nobody's descendant.
 ///
-/// **Measured, not precautionary.** stlx runs behind Valve's `reaper`, which
-/// kills a process GROUP — so a helper spawned as an ordinary child inherits
-/// that group and two things follow. Steam goes on showing the game as
-/// running, because from its side something in the group still is; and when
-/// the group is killed the helper dies with it, which is why winetricks
-/// appeared and vanished and corectrl never appeared at all.
+/// **`setsid` was not enough, and the reason is in Valve's reaper.** It calls
+/// `prctl` to make itself a CHILD SUBREAPER, so an orphaned descendant is
+/// reparented to it rather than to init — at any depth, session or no session.
+/// The helper therefore stayed inside the tree Steam watches, and Steam went
+/// on showing the game as running after the launch had been stopped. Measured
+/// on a real launch: `stop and open` lutris left the game "running" forever.
 ///
-/// `setsid` makes the child a session leader with no controlling terminal and
-/// no membership in our group. It outlives us, which for a program somebody
-/// asked to open is the whole point.
+/// `systemd-run --user` asks the service manager to start it instead, so the
+/// program is systemd's child and not in our tree at all. Failing that — no
+/// systemd, no user bus — it falls back to the old way, which still opens the
+/// program and only leaves the bookkeeping wrong.
+fn start_outside(program: &str, args: &[&str], envs: &[(&str, String)]) -> (bool, String) {
+    if let Some(runner) = which("systemd-run") {
+        let mut command = std::process::Command::new(runner);
+        command.args(["--user", "--collect", "--quiet", "--"]);
+        command.arg(program).args(args);
+        for (key, value) in envs {
+            command.env(key, value);
+        }
+        // `systemd-run` returns as soon as the unit is started, so waiting on
+        // it is quick and turns "did this work" into an answer rather than a
+        // guess.
+        match command.status() {
+            Ok(status) if status.success() => {
+                return (true, format!("started {program}, outside Steam's tree"));
+            }
+            // A user manager that refused is worth saying, then working
+            // around rather than surrendering to.
+            Ok(_) | Err(_) => {}
+        }
+    }
+
+    let mut command = std::process::Command::new(program);
+    command.args(args);
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    detach(&mut command);
+    match command.spawn() {
+        Ok(child) => (
+            true,
+            format!(
+                "started {program} ({}) — Steam may go on showing the game as running",
+                child.id()
+            ),
+        ),
+        Err(e) => (false, format!("could not start {program}: {e}")),
+    }
+}
+
+/// The first match on `PATH`, or nothing.
+fn which(program: &str) -> Option<std::path::PathBuf> {
+    std::env::var_os("PATH")?
+        .to_string_lossy()
+        .split(':')
+        .filter(|d| !d.is_empty())
+        .map(|d| std::path::Path::new(d).join(program))
+        .find(|p| p.is_file())
+}
+
+/// Put a child in its own session. Kept for the fallback path and for
+/// anything started while stlx stays alive, where being in our tree is
+/// harmless.
 fn detach(command: &mut std::process::Command) {
     use std::os::unix::process::CommandExt;
     // SAFETY: `setsid` is async-signal-safe and this runs in the child
@@ -3851,8 +3926,16 @@ mod window {
         // Three answers, because using it produced three: something you want
         // running while you play, something you want only for this session,
         // and something you are opening instead of playing.
+        // Including the button that ends the window: a launch that owes
+        // something a closing has to be watched, and the way to ask for that
+        // cannot be a flag nobody has read about.
         let labels: Vec<String> = drawn(&h).into_iter().map(|(l, _)| l).collect();
-        for expected in ["open winetricks", "open with the game", "stop and open"] {
+        for expected in [
+            "open winetricks",
+            "open with the game",
+            "stop and open",
+            "  Continue and watch  ",
+        ] {
             assert!(
                 labels.iter().any(|l| l == expected),
                 "missing `{expected}`:\n{}",
