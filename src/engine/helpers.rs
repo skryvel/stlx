@@ -29,7 +29,9 @@ pub struct Helper {
     /// wheel panel or a clock monitor is the opposite — those are only useful
     /// while something is running.
     pub with_game: bool,
-    pub what: &'static str,
+    /// One line saying what it is for. Owned rather than `&'static str`,
+    /// because a tool somebody defined brings its own.
+    pub what: String,
     /// Set when the program wants the prefix in its environment.
     pub wants_prefix: bool,
     pub path: PathBuf,
@@ -123,7 +125,7 @@ pub fn installed(path_var: Option<&str>) -> Vec<Helper> {
                 name: name.to_string(),
                 args: Vec::new(),
                 with_game: entry.with_game,
-                what,
+                what: what.to_string(),
                 wants_prefix,
                 path,
             });
@@ -137,13 +139,80 @@ pub fn installed(path_var: Option<&str>) -> Vec<Helper> {
                 },
                 args: Vec::new(),
                 with_game: entry.with_game,
-                what,
+                what: what.to_string(),
                 wants_prefix,
                 path,
             });
         }
     }
     out
+}
+
+/// The programs somebody put in their own config.
+///
+/// **A `.exe` goes through THIS launch's wine, against THIS launch's prefix.**
+/// That is the same reconstruction the Commands section prints, and it is the
+/// reason a user tool is worth having here at all rather than in a desktop
+/// launcher: an injector or a mod manager started against the wrong prefix, or
+/// by a different build of wine than made it, is precisely the quiet damage
+/// this tool exists to prevent. With no Proton in the launch there is no wine
+/// that owns the prefix, so the entry is skipped rather than pointed at a
+/// system wine that may not match.
+///
+/// Anything else is started directly. A bare name is looked up on the launch's
+/// `PATH`, an absolute path is used as given, and one that resolves to nothing
+/// is left out — the same rule the built-in table lives by, because an offer
+/// to run something absent is a button that fails.
+pub fn user(tools: &[crate::config::Tool], proton: Option<&str>, path_var: Option<&str>) -> Vec<Helper> {
+    let dirs: Vec<PathBuf> = path_var
+        .unwrap_or_default()
+        .split(':')
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .collect();
+
+    tools
+        .iter()
+        .filter(|t| !t.name.is_empty() && !t.run.is_empty())
+        .filter_map(|tool| {
+            let windows = tool.run.to_ascii_lowercase().ends_with(".exe");
+            let (path, mut args) = if windows {
+                let wine = std::path::Path::new(proton?).parent()?.join("files/bin/wine");
+                if !is_executable(&wine) {
+                    return None;
+                }
+                (wine, vec![tool.run.clone()])
+            } else {
+                let program = PathBuf::from(&tool.run);
+                let found = if program.is_absolute() {
+                    is_executable(&program).then_some(program)
+                } else {
+                    dirs.iter().map(|d| d.join(&tool.run)).find(|p| is_executable(p))
+                };
+                (found?, Vec::new())
+            };
+            args.extend(tool.args.iter().cloned());
+
+            Some(Helper {
+                name: tool.name.clone(),
+                args,
+                with_game: tool.during,
+                what: if tool.what.is_empty() {
+                    // Not left blank: the column beside every other tool says
+                    // what it is for, and a gap reads as a tool that failed to
+                    // load rather than one nobody described.
+                    "yours".to_string()
+                } else {
+                    tool.what.clone()
+                },
+                // A Windows program needs the prefix; a Linux one is told
+                // about it too, because a mod manager that reads WINEPREFIX is
+                // exactly the sort of thing somebody puts here.
+                wants_prefix: true,
+                path,
+            })
+        })
+        .collect()
 }
 
 /// The wine this launch actually uses, running its settings panel.
@@ -162,7 +231,7 @@ pub fn winecfg(proton_path: &str) -> Option<Helper> {
         name: "winecfg".to_string(),
         args: vec!["winecfg".to_string()],
         with_game: false,
-        what: "wine settings, using this launch's own wine",
+        what: "wine settings, using this launch's own wine".to_string(),
         wants_prefix: true,
         path: wine,
     })
@@ -196,6 +265,86 @@ mod tests {
         let d = std::env::temp_dir().join(format!("stlx-helpers-{}-{label}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    fn tool(name: &str, run: &str) -> crate::config::Tool {
+        crate::config::Tool { name: name.into(), run: run.into(), ..Default::default() }
+    }
+
+    /// A Proton layout: the script, with its wine where Proton keeps it.
+    fn proton(root: &std::path::Path) -> String {
+        bin(&root.join("files/bin"), "wine", true);
+        bin(root, "proton", true);
+        root.join("proton").display().to_string()
+    }
+
+    #[test]
+    fn a_windows_tool_runs_through_this_launchs_own_wine() {
+        // The whole reason a user tool belongs in this window rather than in a
+        // desktop launcher: an injector started by a different build of wine
+        // than made the prefix is the quiet damage this exists to prevent.
+        let root = scratch("userexe");
+        let script = proton(&root);
+
+        let mut t = tool("UEVR", "/home/me/uevr/UEVRInjector.exe");
+        t.args = vec!["--attach".to_string()];
+        let found = user(std::slice::from_ref(&t), Some(&script), None);
+
+        assert_eq!(found.len(), 1);
+        assert!(found[0].path.ends_with("files/bin/wine"), "{:?}", found[0].path);
+        assert_eq!(found[0].args, ["/home/me/uevr/UEVRInjector.exe", "--attach"]);
+        assert!(found[0].wants_prefix, "it has to be pointed at this launch's prefix");
+    }
+
+    #[test]
+    fn a_windows_tool_with_no_proton_in_the_launch_is_skipped() {
+        // There is no wine that owns the prefix, and the system one may not
+        // match it. Silence beats pointing at the wrong build.
+        let t = tool("UEVR", "/home/me/uevr/UEVRInjector.exe");
+        assert!(user(std::slice::from_ref(&t), None, None).is_empty());
+    }
+
+    #[test]
+    fn a_linux_tool_is_found_on_the_launchs_path_and_keeps_its_arguments() {
+        let root = scratch("userlinux");
+        bin(&root, "modman", true);
+
+        let mut t = tool("mod manager", "modman");
+        t.args = vec!["--profile".to_string(), "Deadfire".to_string()];
+        t.during = true;
+        let found = user(std::slice::from_ref(&t), None, Some(&root.display().to_string()));
+
+        assert_eq!(found[0].path, root.join("modman"));
+        assert_eq!(found[0].args, ["--profile", "Deadfire"]);
+        assert!(found[0].with_game, "`during` is what says it belongs beside a running game");
+    }
+
+    #[test]
+    fn a_tool_that_resolves_to_nothing_is_not_offered() {
+        // The same rule the built-in table lives by: an offer to run something
+        // absent is a button that fails.
+        let root = scratch("usermissing");
+        std::fs::create_dir_all(&root).unwrap();
+        let absent = tool("ghost", "not-installed-anywhere");
+        let unreadable = tool("ghost2", "/nonexistent/thing");
+
+        let path = root.display().to_string();
+        assert!(user(&[absent, unreadable], None, Some(&path)).is_empty());
+    }
+
+    #[test]
+    fn a_tool_with_nothing_to_say_still_says_something() {
+        // The column beside every other tool says what it is for, and a gap
+        // there reads as a tool that failed to load.
+        let root = scratch("userwhat");
+        bin(&root, "thing", true);
+
+        let found = user(
+            std::slice::from_ref(&tool("thing", "thing")),
+            None,
+            Some(&root.display().to_string()),
+        );
+        assert_eq!(found[0].what, "yours");
     }
 
     #[test]

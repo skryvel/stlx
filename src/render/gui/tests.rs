@@ -711,7 +711,7 @@ mod rendered {
             "open oversteer",
             // A toggle now, showing its state rather than its next action.
             "with the game",
-            "stop and open",
+            "instead of the game",
             "  Continue and watch  ",
         ] {
             assert!(

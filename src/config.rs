@@ -36,6 +36,36 @@ pub struct Config {
 ///
 /// Every field is optional so that "unset at this scope" and "set to a falsy
 /// value" stay distinguishable — which is the whole point of provenance.
+/// A program you told stlx about.
+///
+/// Deliberately not a shell string. Splitting one means inventing quoting
+/// rules, and a path with a space in it is the normal case on a machine with
+/// games on it — so the program is one field and its arguments are a list,
+/// and there is nothing to get wrong.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tool {
+    /// What to call it on screen.
+    pub name: String,
+    /// The program. A `.exe` goes through this launch's wine; anything else is
+    /// started directly, and a bare name is looked up on `PATH`.
+    pub run: String,
+    /// Arguments, verbatim.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// One line saying what it is for. Yours, since we cannot know.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub what: String,
+    /// Whether it makes sense to have open WHILE the game runs.
+    ///
+    /// Off by default, and that is the safe direction: most things that touch
+    /// a prefix must not touch it while a game is using it, and the button
+    /// that queues something alongside a launch only appears for tools that
+    /// say they belong there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub during: bool,
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -70,6 +100,19 @@ pub struct Settings {
     /// nothing else. Whole paths, since that is what gets started.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub with_game: Vec<String>,
+    /// Programs of your own, offered beside the ones stlx knows about.
+    ///
+    /// The built-in list is a table of things we know exist; this is for
+    /// everything else — an injector, a mod manager, a script. A `.exe` is run
+    /// through THIS launch's own wine against THIS launch's prefix, which is
+    /// the same reconstruction the Commands section prints.
+    ///
+    /// **These add up rather than replacing.** Every other setting here is one
+    /// value and the game's answer wins; a tool list is not a value, it is
+    /// what is available — and a game-specific entry silently hiding the four
+    /// you set globally would be a surprise with no upside.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<Tool>,
     /// Which compatibility tool provides the Windows layer, by the name Steam
     /// stores — `"proton-cachyos-11.0-20260703-slr-x86_64"`, `"Proton-stl"`.
     ///
@@ -130,8 +173,16 @@ impl Config {
             }
         }
 
+        // Concatenated, not picked: see `Settings::tools`. Defaults first, so
+        // the order on screen is the order in the file read top to bottom.
+        let mut tools = self.defaults.tools.clone();
+        if let Some(g) = game {
+            tools.extend(g.tools.iter().cloned());
+        }
+
         ResolvedSettings {
             env,
+            tools,
             wrappers: pick(
                 (!self.defaults.wrappers.is_empty()).then(|| self.defaults.wrappers.clone()),
                 game.and_then(|g| (!g.wrappers.is_empty()).then(|| g.wrappers.clone())),
@@ -168,6 +219,9 @@ fn pick<T>(default: Option<T>, game: Option<T>) -> Option<Resolved<T>> {
 #[derive(Debug, Default, Clone)]
 pub struct ResolvedSettings {
     pub env: BTreeMap<String, Resolved<String>>,
+    /// Defaults' tools followed by this game's. No provenance, because there
+    /// is no conflict to resolve: they all apply.
+    pub tools: Vec<Tool>,
     pub wrappers: Option<Resolved<Vec<String>>>,
     pub with_game: Option<Resolved<Vec<String>>>,
     pub compat_tool: Option<Resolved<String>>,
@@ -248,6 +302,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d.join("config.toml")
+    }
+
+    #[test]
+    fn tools_add_up_where_every_other_setting_replaces() {
+        // A tool list is not a value, it is what is available — and a
+        // game-specific entry silently hiding the ones set globally would be a
+        // surprise with no upside. Round-tripped through TOML, because the
+        // shape somebody has to type is half of whether this is usable.
+        let text = r#"
+version = 1
+
+[[defaults.tools]]
+name = "protontricks"
+run = "protontricks"
+
+[[games."560130".tools]]
+name = "UEVR"
+run = "/home/me/uevr/UEVRInjector.exe"
+args = ["--attach"]
+what = "VR injector"
+during = true
+"#;
+        let cfg: Config = toml::from_str(text).expect("the shape people have to type");
+
+        let mine = cfg.resolve("560130");
+        let names: Vec<&str> = mine.tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["protontricks", "UEVR"], "defaults first, then the game's");
+        assert_eq!(mine.tools[1].args, ["--attach"]);
+        assert!(mine.tools[1].during);
+
+        // And another game gets only the defaults.
+        assert_eq!(cfg.resolve("440").tools.len(), 1);
     }
 
     #[test]

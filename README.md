@@ -171,12 +171,38 @@ Each one says what it does to the launch:
   Remembered per game, so a wheel panel is ticked once. Offered only where it
   makes sense: installing components into a prefix a game is using is the
   corruption this tool exists to prevent.
-- **stop and open** — this game will not start. An instruction rather than a
-  failure, so the cardinal rule permits it — and the button says so in words.
+- **instead of the game** — this game will not start. An instruction rather than
+  a failure, so the cardinal rule permits it — and the button says so in words.
 
 Tools start through `systemd-run --user` where it exists, so they are not
 descendants of the launch. Valve's `reaper` makes itself a child subreaper, and
 anything left inside its tree keeps Steam showing the game as running.
+
+Your own programs go beside them, from config:
+
+```toml
+[[defaults.tools]]
+name = "protontricks"
+run = "protontricks"
+
+[[games.560130.tools]]
+name = "UEVR"
+run = "/home/me/uevr/UEVRInjector.exe"
+args = ["--attach"]
+what = "VR injector"
+during = true          # sensible to have open while the game runs
+```
+
+A `.exe` runs through **this launch's own wine, against this launch's prefix** —
+the same reconstruction the Commands section prints, and the reason a tool like
+an injector belongs here rather than in a desktop launcher. Anything else starts
+directly; a bare name is looked up on the launch's `PATH`. The program and its
+arguments are separate fields, so there are no quoting rules to get wrong and a
+path with a space in it just works.
+
+Tool lists **add up** rather than replacing — every other setting is one value
+and the game's answer wins, but a game-specific tool silently hiding the ones you
+set globally would be a surprise with no upside.
 
 `winecfg` runs through **this launch's own wine**, never the system one: a Proton
 prefix is maintained by that Proton's wine, and pointing a different build at it

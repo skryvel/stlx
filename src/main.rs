@@ -187,7 +187,9 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     let mut watch = parsed.options.watch;
     // Programs to start with the game and end when it ends. From config, so
     // it is remembered rather than asked for on every launch.
-    let mut with_game: Vec<String> = Vec::new();
+    // Program plus arguments, because a tool somebody defined may need them
+    // and a list of bare paths silently dropped them.
+    let mut with_game: Vec<Vec<String>> = Vec::new();
     // Everything the running window needs, gathered in one place because it
     // is all gathered at one moment: inside the guarded block below, where the
     // snapshot exists. Nothing outside that block may read the snapshot, and
@@ -389,7 +391,21 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
             .with_game
             .as_ref()
             .map(|r| r.value.clone())
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            // The arguments live with the tool that declared them, and
+            // `with_game` stores the path because that is what gets started.
+            // Rejoining them here is the one place that knows both.
+            .map(|program| {
+                let args = settings
+                    .tools
+                    .iter()
+                    .find(|t| t.run == program)
+                    .map(|t| t.args.clone())
+                    .unwrap_or_default();
+                std::iter::once(program).chain(args).collect()
+            })
+            .collect();
         // Something that must be closed with the game means the game is
         // watched, whichever button ended the window.
         watch = watch || !with_game.is_empty();
@@ -978,7 +994,7 @@ struct Watching {
 fn supervise(
     command: &[OsString],
     env: &[(String, String)],
-    with_game: &[String],
+    with_game: &[Vec<String>],
     watching: Watching,
 ) {
     let started = std::time::Instant::now();
@@ -998,8 +1014,10 @@ fn supervise(
     // Started WITH the game, which is what the button says: these stay our
     // children on purpose, because we have to be able to end them.
     let mut ours: Vec<std::process::Child> = Vec::new();
-    for program in with_game {
+    for command in with_game {
+        let Some((program, args)) = command.split_first() else { continue };
         let mut helper = std::process::Command::new(program);
+        helper.args(args);
         if let Some(prefix) = &watching.prefix {
             helper.env("WINEPREFIX", prefix);
         }
@@ -1042,7 +1060,7 @@ fn supervise(
 }
 
 #[cfg(not(feature = "gui"))]
-fn supervise(_command: &[OsString], _env: &[(String, String)], _with_game: &[String]) {}
+fn supervise(_command: &[OsString], _env: &[(String, String)], _with_game: &[Vec<String>]) {}
 
 fn usage() {
     usage_to(&mut std::io::stderr());

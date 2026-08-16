@@ -129,12 +129,23 @@ impl Inspector {
         let anon = scrubber.snapshot(&snap);
         // Before the snapshot is moved into the app: the wine that owns this
         // prefix is named in this launch's chain.
-        let mut helpers =
-            crate::engine::helpers::installed(probe.env.get("PATH").map(String::as_str));
-        if let Some(proton) = snap.chain.iter().find(|l| l.role == "proton")
-            && let Some(cfg) = crate::engine::helpers::winecfg(&proton.path)
+        let path_var = probe.env.get("PATH").map(String::as_str);
+        let proton = snap.chain.iter().find(|l| l.role == "proton").map(|l| l.path.clone());
+        let mut helpers = crate::engine::helpers::installed(path_var);
+        if let Some(proton) = &proton
+            && let Some(cfg) = crate::engine::helpers::winecfg(proton)
         {
             helpers.push(cfg);
+        }
+        // Yours last, under the ones stlx knows about: the built-in list is
+        // the same on every machine and makes a stable place to look, and a
+        // config that grew to fifteen entries should not push it off screen.
+        if let Some(editing) = &editing {
+            helpers.extend(crate::engine::helpers::user(
+                &editing.config.resolve(&snap.key).tools,
+                proton.as_deref(),
+                path_var,
+            ));
         }
         Inspector {
             appid: snap.appid,
@@ -357,6 +368,11 @@ impl Inspector {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             grid(ui, "helpers", 2, |ui| {
                 for helper in &self.helpers {
+                    // The NAME, not the path. Two `.exe` tools both run
+                    // through the same wine, so a path identifies neither of
+                    // them — and the arguments looked up by it belonged to
+                    // whichever was listed first.
+                    let name = helper.name.clone();
                     let program = helper.path.display().to_string();
                     ui.horizontal(|ui| {
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
@@ -365,7 +381,7 @@ impl Inspector {
                             .on_hover_text("start it; the launch carries on")
                             .clicked()
                         {
-                            act = Some(Act::Helper(program.clone(), When::Alongside));
+                            act = Some(Act::Helper(name.clone(), When::Alongside));
                         }
                         // Only where something will outlive the game to do
                         // the closing. Offered greyed rather than hidden, so
@@ -396,19 +412,24 @@ impl Inspector {
                                 })
                                 .clicked()
                             {
-                                act = Some(Act::Helper(program.clone(), When::WithGame));
+                                act = Some(Act::Helper(name.clone(), When::WithGame));
                             }
                         }
+                        // Parallel with "with the game", because they are
+                        // the two halves of one question. It read "stop and
+                        // open", which describes the mechanism rather than
+                        // the choice — and beside a toggle saying WHEN
+                        // something opens, the odd one out was the wording.
                         if waiting
                             && ui
-                                .button("stop and open")
-                                .on_hover_text("this game will NOT start")
+                                .button("instead of the game")
+                                .on_hover_text("opens it, and this game will NOT start")
                                 .clicked()
                         {
-                            act = Some(Act::Helper(program.clone(), When::Instead));
+                            act = Some(Act::Helper(name.clone(), When::Instead));
                         }
                     });
-                    ui.weak(helper.what);
+                    ui.weak(&helper.what);
                     ui.end_row();
                 }
             });
@@ -1427,7 +1448,12 @@ impl Inspector {
             // The launch ends BEFORE the program starts, which is the whole
             // point — winetricks writing into a prefix that a game is booting
             // out of is the state this avoids.
-            Act::Helper(program, when) => {
+            Act::Helper(name, when) => {
+                let Some(helper) = self.helpers.iter().find(|h| h.name == name) else {
+                    return;
+                };
+                let program = helper.path.display().to_string();
+                let args: Vec<String> = helper.args.clone();
                 if when == When::Instead {
                     self.decision.set(Outcome::Cancel);
                 }
@@ -1478,12 +1504,7 @@ impl Inspector {
                         }
                     }
                     When::Alongside | When::Instead => {
-                        let args: Vec<&str> = self
-                            .helpers
-                            .iter()
-                            .find(|h| h.path.display().to_string() == program)
-                            .map(|h| h.args.iter().map(String::as_str).collect())
-                            .unwrap_or_default();
+                        let args: Vec<&str> = args.iter().map(String::as_str).collect();
                         start_outside(&program, &args, &envs)
                     }
                 };
