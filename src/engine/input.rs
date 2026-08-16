@@ -41,6 +41,18 @@ pub struct LaunchInput {
     /// Prepended to absolute paths taken from the environment or hardcoded.
     /// `/` in production, `<fixture>/root` in tests.
     pub fs_root: PathBuf,
+    /// The directory the game will start in.
+    ///
+    /// **Not derived from the executable's path — measured.** stlx sits inside
+    /// `%command%`, so Steam started it with the working directory the game is
+    /// meant to have, and `exec` hands that on unchanged. Our own cwd IS the
+    /// game's. Guessing it from the exe would be wrong for every game whose
+    /// binary lives in a subdirectory of its install — Hades is at
+    /// `common/Hades/x64/Hades.exe` and starts in `common/Hades`.
+    ///
+    /// It matters because DXVK looks for `dxvk.conf` there, by a bare relative
+    /// path. `None` when it cannot be read, or in a fixture that recorded none.
+    pub cwd: Option<PathBuf>,
 }
 
 impl LaunchInput {
@@ -76,6 +88,7 @@ impl LaunchInput {
             steam_root: default_steam_root(&env),
             state_root: default_state_root(&env),
             fs_root: PathBuf::from("/"),
+            cwd: std::env::current_dir().ok(),
             command_os,
             command,
             command_lossy,
@@ -105,6 +118,10 @@ impl LaunchInput {
             steam_root: PathBuf::new(),
             state_root: dir.join("state"),
             fs_root: root,
+            // Recorded beside `argv` and `environ` when the capture had one.
+            cwd: std::fs::read_to_string(dir.join("cwd"))
+                .ok()
+                .map(|c| PathBuf::from(c.trim())),
             env,
         };
 
@@ -128,6 +145,7 @@ impl LaunchInput {
             command_lossy: false,
             env: self.env.clone(),
             redact: self.redact,
+            cwd: self.cwd.clone(),
             steam_root: self.steam_root.clone(),
             state_root: self.state_root.clone(),
             fs_root: self.fs_root.clone(),

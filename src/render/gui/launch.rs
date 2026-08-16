@@ -18,6 +18,77 @@ pub(crate) fn open_externally(target: &str) -> (bool, String) {
     }
 }
 
+/// Make a configuration file that is not there, then hand it to the desktop.
+///
+/// The report says where MangoHud will look and that nothing is there. This
+/// is the rest of that sentence — the useful next step is a text editor open
+/// on that path, and getting there by hand means creating a directory,
+/// remembering that `Game.exe` becomes `Game.conf`, and finding the example.
+///
+/// **It will not overwrite.** The existence check is here as well as in
+/// `Row::as_place`, because the two are separated by however long the window
+/// has been open and the file may have appeared in between. A file somebody
+/// spent an evening on is not something to lose to a double-press.
+///
+/// `example` is copied verbatim when it is there — MangoHud's own annotated
+/// four hundred lines beat any starter written here. When it is not, the file
+/// gets a comment naming the thing it configures, so an editor opening on an
+/// empty buffer at least says what it is for.
+pub(crate) fn create_and_open(
+    path: &std::path::Path,
+    example: Option<&std::path::Path>,
+) -> (bool, String) {
+    if path.exists() {
+        // Not an error: the thing you wanted is there, so do the other half.
+        let (ok, message) = open_externally(&path.display().to_string());
+        return (ok, format!("{} already exists — {message}", path.display()));
+    }
+
+    if let Some(parent) = path.parent()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        return (false, format!("could not make {}: {e}", parent.display()));
+    }
+
+    let contents = match example {
+        Some(from) => match std::fs::read(from) {
+            Ok(bytes) => bytes,
+            // The example was there when the snapshot was taken and is not
+            // now, or is unreadable. Still worth making the file.
+            Err(_) => starter(path),
+        },
+        None => starter(path),
+    };
+
+    // `create_new`, so two presses a second apart cannot race into a truncate.
+    match std::fs::File::create_new(path)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, &contents))
+    {
+        Ok(()) => {
+            let (_, opened) = open_externally(&path.display().to_string());
+            (true, format!("created {} — {opened}", path.display()))
+        }
+        Err(e) => (false, format!("could not create {}: {e}", path.display())),
+    }
+}
+
+/// What goes in a configuration file we have no example for.
+///
+/// A comment, and a true one: an editor opening on an empty buffer says
+/// nothing about what the file is or where its options are written down.
+fn starter(path: &std::path::Path) -> Vec<u8> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    format!(
+        "# {name}\n\
+         #\n\
+         # Created by stlx. Empty means every default is in force — this file\n\
+         # existing changes nothing until something below it is uncommented.\n\
+         #\n\
+         # The options are documented by whoever reads this file, not here.\n"
+    )
+    .into_bytes()
+}
+
 /// Run a reconstructed command through a shell, detached.
 ///
 /// A shell because the reconstructed strings are shell syntax — they contain

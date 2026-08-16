@@ -1180,6 +1180,90 @@ mod pieces {
         assert!(matches!((open.act)(&row), Some(Act::Open(s)) if s == "/tmp"));
     }
 
+    fn scratch(label: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("stlx-create-{}-{label}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn a_place_offers_to_be_made_and_a_file_does_not() {
+        // The whole reason `Place` is its own variant. Offering "open this
+        // file" for something that is not there gives you a dialog about a
+        // missing file; offering "create it" for something that IS there is
+        // how a configuration gets destroyed.
+        let dir = scratch("offers");
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("Game.conf");
+        let real = dir.join("MangoHud.conf");
+        std::fs::write(&real, "fps_limit=60\n").unwrap();
+
+        let place = Row::place("per-game (none yet)", missing.display().to_string(), &missing, None);
+        let offered: Vec<String> = COMMANDS.iter().filter_map(|c| (c.label)(&place)).collect();
+        assert!(
+            offered.iter().any(|l| l.starts_with("create it")),
+            "a place should offer to be made: {offered:?}"
+        );
+        assert!(
+            !offered.iter().any(|l| l.contains("open this file")),
+            "and not to be opened, since there is nothing there: {offered:?}"
+        );
+        // The folder it names does exist, and going there is the other half.
+        assert!(offered.iter().any(|l| l.contains("folder")), "{offered:?}");
+
+        let there = Row::path("global", real.display().to_string(), &real);
+        let offered: Vec<String> = COMMANDS.iter().filter_map(|c| (c.label)(&there)).collect();
+        assert!(
+            !offered.iter().any(|l| l.starts_with("create it")),
+            "a file that exists must never be offered creation: {offered:?}"
+        );
+    }
+
+    #[test]
+    fn creating_copies_the_example_and_never_overwrites() {
+        // The example is MangoHud's own four hundred annotated lines, which
+        // beats anything written here — and the second press must not throw
+        // away whatever was typed after the first.
+        let dir = scratch("copies");
+        std::fs::create_dir_all(&dir).unwrap();
+        let example = dir.join("MangoHud.conf.example");
+        std::fs::write(&example, "# every option\n# fps_limit=0\n").unwrap();
+        // Deliberately two levels down, so the directory has to be made.
+        let target = dir.join("config/MangoHud/Game.conf");
+
+        let (ok, message) = create_and_open(&target, Some(&example));
+        assert!(ok, "{message}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "# every option\n# fps_limit=0\n");
+
+        // Now somebody edits it, and presses again.
+        std::fs::write(&target, "fps_limit=144\n").unwrap();
+        let (ok, message) = create_and_open(&target, Some(&example));
+        assert!(ok, "an existing file is not a failure: {message}");
+        assert!(message.contains("already exists"), "{message}");
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "fps_limit=144\n",
+            "what somebody wrote must survive a second press"
+        );
+    }
+
+    #[test]
+    fn with_no_example_the_file_still_says_what_it_is() {
+        // An editor opening on an empty buffer says nothing at all.
+        let dir = scratch("nostarter");
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("dxvk.conf");
+
+        let (ok, message) = create_and_open(&target, None);
+        assert!(ok, "{message}");
+        let text = std::fs::read_to_string(&target).unwrap();
+        assert!(text.contains("dxvk.conf"), "it names itself:\n{text}");
+        assert!(
+            text.lines().all(|l| l.is_empty() || l.starts_with('#')),
+            "and changes nothing until something is uncommented:\n{text}"
+        );
+    }
+
     #[test]
     fn a_command_that_leaves_the_window_says_where_it_goes() {
         // "open documentation" is a fine label until you want to know WHICH

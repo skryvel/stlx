@@ -172,16 +172,43 @@ pub(crate) fn copyable(ui: &mut egui::Ui, label: &str, value: &str, runnable: bo
 
 /// The small amount of styling that makes egui's defaults look deliberate.
 ///
-/// **Spacing and size, not colours or a theme.** The defaults are built for
-/// a debug overlay squeezed into a corner of a game, which is exactly what
-/// somebody said this looked like — and the fix is not decoration, it is the
-/// room between things and the size of what you press. Left at defaults:
-/// every colour, so light and dark keep working, and every shape, so nothing
-/// here has to be maintained against egui's own changes.
+/// **Mostly spacing and size.** The defaults are built for a debug overlay
+/// squeezed into a corner of a game, which is exactly what somebody said this
+/// looked like — and the fix for that is not decoration, it is the room
+/// between things and the size of what you press.
+///
+/// The one colour change is the dark background, and it is a lift rather than
+/// a palette: egui's dark theme paints its panels at grey 27 out of 255, which
+/// is nearly black on an OLED and dark enough on anything else that a window
+/// full of text reads as a terminal. Everything here moves the *backgrounds*
+/// up a few steps and nothing else — no text colour, no accent, no shape — so
+/// the light theme is untouched, contrast only improves, and there is no
+/// palette to maintain against egui's own changes.
 pub(crate) fn presentable(ui: &mut egui::Ui) {
-    let spacing = &mut ui.style_mut().spacing;
+    let style = ui.style_mut();
+    let spacing = &mut style.spacing;
     spacing.item_spacing = egui::vec2(10.0, 8.0);
     spacing.button_padding = egui::vec2(10.0, 5.0);
     spacing.interact_size.y = 26.0;
     spacing.indent = 20.0;
+
+    if style.visuals.dark_mode {
+        let v = &mut style.visuals;
+        // The page itself. 27 → 38: still unmistakably a dark theme, and no
+        // longer the same colour as the space around the window.
+        v.panel_fill = egui::Color32::from_gray(38);
+        v.window_fill = egui::Color32::from_gray(38);
+        // Text fields and the striped rows behind long lists, which are read
+        // AGAINST the page — they have to move with it or the contrast that
+        // makes a wall of paths legible goes away.
+        v.extreme_bg_color = egui::Color32::from_gray(22);
+        v.faint_bg_color = egui::Color32::from_gray(46);
+        // Buttons and checkboxes, so a control still reads as a raised thing
+        // rather than a label with a rectangle round it.
+        v.widgets.noninteractive.bg_fill = egui::Color32::from_gray(38);
+        v.widgets.inactive.bg_fill = egui::Color32::from_gray(66);
+        v.widgets.inactive.weak_bg_fill = egui::Color32::from_gray(56);
+        v.widgets.hovered.bg_fill = egui::Color32::from_gray(84);
+        v.widgets.hovered.weak_bg_fill = egui::Color32::from_gray(84);
+    }
 }

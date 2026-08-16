@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever the document shape changes. Old snapshots are DISCARDED,
 /// never migrated — they are derived and disposable (spec §5.1).
-pub const SCHEMA_VERSION: u32 = 14;
+pub const SCHEMA_VERSION: u32 = 15;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -55,6 +55,10 @@ pub struct Snapshot {
     pub audio: Vec<Fact>,
     /// MangoHUD, and which of its three config files will actually be read.
     pub overlay: Vec<Fact>,
+    /// Which `dxvk.conf` this launch will read, if any. Empty for a native
+    /// game, which has no DXVK.
+    #[serde(default)]
+    pub dxvk: Vec<Fact>,
     /// Whether anything else can be run inside this launch's container.
     /// Empty for a launch that has no container.
     #[serde(default)]
@@ -197,6 +201,19 @@ pub struct Fact {
     /// truthful snapshot so `open` reaches somewhere that exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+
+    /// A file already on this machine that `path` could be started from.
+    ///
+    /// For the paths that are not there yet. MangoHud ships a 400-line
+    /// annotated `MangoHud.conf.example`; copying it beats anything that could
+    /// be written here, because it is the real list of options for the version
+    /// that is actually installed, and it goes stale exactly never.
+    ///
+    /// Found rather than assumed, like everything else in this module — the
+    /// engine looks for it, and `None` simply means this machine has not got
+    /// one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub example: Option<String>,
 }
 
 impl Fact {
@@ -208,6 +225,7 @@ impl Fact {
             concern: None,
             offer: None,
             path: None,
+            example: None,
         }
     }
 
@@ -319,6 +337,7 @@ impl Snapshot {
             vr: Vec::new(),
             audio: Vec::new(),
             overlay: Vec::new(),
+            dxvk: Vec::new(),
             container: Vec::new(),
             logs: Vec::new(),
             commands: Commands::default(),

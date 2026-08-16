@@ -1386,6 +1386,10 @@ impl Inspector {
                 let (ok, message) = open_externally(&target);
                 self.notice = Some((ok, self.view_text(&message)));
             }
+            Act::Create(path, example) => {
+                let (ok, message) = create_and_open(&path, example.as_deref());
+                self.notice = Some((ok, self.view_text(&message)));
+            }
             // Deliberately not offered while a game is waiting: `%command%` is
             // already about to start this title, and a second copy launched
             // from the window that is holding the first is a footgun with no
@@ -1844,7 +1848,22 @@ impl Inspector {
                     ),
                     // The fact is about a file, so the row can be opened. Which
                     // MangoHud config wins is only half an answer without it.
-                    (None, Some(path)) => Row::path(&shown.what, &shown.detail, path),
+                    //
+                    // Whether it is THERE is tested here rather than trusted
+                    // from the fact, using the same check the commands use, so
+                    // a file created since the snapshot cannot leave the row
+                    // offering to create it a second time.
+                    (None, Some(path)) if std::path::Path::new(path).is_file() => {
+                        Row::path(&shown.what, &shown.detail, path)
+                    }
+                    // A place, not a thing: nothing is there, and the useful
+                    // action is making it rather than opening it.
+                    (None, Some(path)) => Row::place(
+                        &shown.what,
+                        &shown.detail,
+                        path,
+                        truth.example.as_ref().map(std::path::PathBuf::from),
+                    ),
                     (None, None) => Row::text(&shown.what, &shown.detail),
                 };
                 row.worrying(shown.concern.as_deref())
@@ -2177,6 +2196,7 @@ pub(crate) const SECTIONS: &[(&str, fn(&mut Inspector, &mut egui::Ui) -> Option<
     ("Overlay", |s, ui| {
         s.facts(ui, "Overlay", |x| &x.overlay, crate::engine::overlay::OVERRIDES)
     }),
+    ("DXVK", |s, ui| s.facts(ui, "DXVK", |x| &x.dxvk, crate::engine::dxvk::OVERRIDES)),
     ("Input devices", |s, ui| {
         s.input_devices(ui);
         None

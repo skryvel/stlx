@@ -4,6 +4,7 @@ pub mod chain;
 pub mod commands;
 pub mod compat_tools;
 pub mod container;
+pub mod dxvk;
 pub mod env;
 pub mod filesystems;
 pub mod gamepad;
@@ -95,6 +96,9 @@ pub fn build_snapshot(input: &LaunchInput) -> Snapshot {
     // After the chain: the per-game config file is named for the executable.
     snap.overlay = overlay::inspect(input, &snap.chain);
     snap.container = container::inspect(input, &snap.chain);
+    // After the runtime: a native game has no DXVK, and the Windows layer is
+    // what says so.
+    snap.dxvk = dxvk::inspect(input, &snap.runtime);
 
     let (vulkan, errs) = vulkan::inspect(input);
     snap.vulkan = vulkan;

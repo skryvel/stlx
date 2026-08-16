@@ -11,6 +11,12 @@
 //! **the config file, on explicit action, and nothing else.** A failed write
 //! is shown in the window rather than propagated — nothing about editing may
 //! reach the launch path (spec §9).
+//!
+//! One thing it writes that is NOT stlx's config: a configuration file for
+//! something else, at a path the report is already showing as empty, on an
+//! explicit press, and never over a file that exists. See `Act::Create`. The
+//! rule it is narrow against is "do not surprise anybody", and a file being
+//! made where the report just said there is none is not a surprise.
 
 use crate::render::edit;
 use crate::snapshot::{EnvVar, Snapshot};
@@ -107,6 +113,13 @@ pub(crate) enum Act {
     Helper(String, When),
     /// Hand a path or a URL to the desktop.
     Open(String),
+    /// Make a configuration file that is not there, and open it.
+    ///
+    /// The second path is an example on this machine to copy from. This is the
+    /// only thing the window writes outside stlx's own config, and it is
+    /// narrow on purpose: a path the report is already showing as empty, on an
+    /// explicit press, and never over an existing file.
+    Create(PathBuf, Option<PathBuf>),
     /// Run a reconstructed command. `Review` only — see `perform`.
     Run(String),
 }

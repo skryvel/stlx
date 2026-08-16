@@ -15,8 +15,18 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Process {
     pub pid: u32,
-    /// What it calls itself: `comm`, which for wine is the Windows executable
-    /// rather than `wine` — the one place the kernel knows the game's name.
+    /// What it calls itself.
+    ///
+    /// **From `cmdline`, falling back to `comm`.** `comm` is the obvious
+    /// source and it is what this used, but the kernel stores it in
+    /// `TASK_COMM_LEN` bytes — sixteen, one of them the terminator — so any
+    /// name longer than fifteen characters arrives cut: `PillarsOfEterni`.
+    /// That is not a rendering problem to work around in the window, it is the
+    /// wrong field. `cmdline` holds the whole argument vector, untruncated,
+    /// and its first entry is the program.
+    ///
+    /// `comm` still answers for the processes `cmdline` cannot: a kernel
+    /// thread has an empty one, and so does a process caught mid-`exec`.
     pub name: String,
     pub nice: i64,
     pub threads: u32,
@@ -96,6 +106,25 @@ fn ppid(dir: &Path) -> Option<u32> {
     after.split_whitespace().nth(1)?.parse().ok()
 }
 
+/// The program this process is running, from its own argument vector.
+///
+/// **Both separators.** A wine process's `argv[0]` is a Windows path —
+/// `Z:\home\you\…\Game.exe`, or `C:\Program Files\…` — so splitting on `/`
+/// alone leaves the whole thing, and splitting on `\` alone leaves the whole
+/// of a Linux one. Taking the last component under either rule is right for
+/// both, and harmless for a name with no separator at all.
+///
+/// `None` where there is nothing to read: `cmdline` is empty for a kernel
+/// thread, and for a process caught between `exec` and its new image.
+fn program(dir: &Path) -> Option<String> {
+    let raw = std::fs::read(dir.join("cmdline")).ok()?;
+    // NUL-separated, and it ends with one. `argv[0]` is the first entry.
+    let first = raw.split(|b| *b == 0).next()?;
+    let argv0 = String::from_utf8_lossy(first);
+    let name = argv0.rsplit(['/', '\\']).next().unwrap_or_default().trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
 fn read(root: &Path, pid: u32) -> Option<Process> {
     let dir = root.join(format!("proc/{pid}"));
     let stat = std::fs::read_to_string(dir.join("stat")).ok()?;
@@ -104,12 +133,15 @@ fn read(root: &Path, pid: u32) -> Option<Process> {
     // `nice` is the 19th field of stat, which is the 17th after `comm`.
     let nice = fields.get(16).and_then(|n| n.parse().ok()).unwrap_or(0);
 
-    let name = std::fs::read_to_string(dir.join("comm"))
-        .ok()
-        .map(|n| n.trim().to_string())
-        .filter(|n| !n.is_empty())
-        // The name in `stat` is the same thing, and having it twice means one
-        // of them can be missing without losing the answer.
+    let name = program(&dir)
+        .or_else(|| {
+            std::fs::read_to_string(dir.join("comm"))
+                .ok()
+                .map(|n| n.trim().to_string())
+                .filter(|n| !n.is_empty())
+        })
+        // The name in `stat` is the same thing as `comm`, and having it twice
+        // means one of them can be missing without losing the answer.
         .or_else(|| {
             stat.split_once('(').and_then(|(_, rest)| rest.rsplit_once(')')).map(|(n, _)| n.to_string())
         })?;
@@ -310,6 +342,55 @@ mod tests {
             format!("Name:\t{comm}\nThreads:\t7\nCpus_allowed_list:\t{cpus}\n"),
         )
         .unwrap();
+    }
+
+    /// The argument vector, as the kernel writes it: NUL-separated, NUL-ended.
+    fn cmdline(root: &Path, pid: u32, argv: &[&str]) {
+        let mut raw = Vec::new();
+        for arg in argv {
+            raw.extend_from_slice(arg.as_bytes());
+            raw.push(0);
+        }
+        std::fs::write(root.join(format!("proc/{pid}/cmdline")), raw).unwrap();
+    }
+
+    #[test]
+    fn a_long_name_is_not_cut_at_fifteen_characters() {
+        // `comm` lives in TASK_COMM_LEN bytes — sixteen, one of them the
+        // terminator — so the list read `PillarsOfEterni` and looked like a
+        // rendering bug. It was the wrong field.
+        let root = scratch("longname");
+        fake(&root, 300, 1, "PillarsOfEterni", -1, "0-23");
+        cmdline(
+            &root,
+            300,
+            &["Z:\\mnt\\games\\Pillars of Eternity II\\PillarsOfEternityII.exe", "-nolauncher"],
+        );
+
+        let found = tree(&root, 300);
+        assert_eq!(found[0].name, "PillarsOfEternityII.exe");
+    }
+
+    #[test]
+    fn a_linux_program_keeps_its_basename_too() {
+        // The same rule has to hold for the half of the tree that is not wine,
+        // where the separator is the other one.
+        let root = scratch("linuxname");
+        fake(&root, 310, 1, "srt-bwrap", 0, "0-23");
+        cmdline(&root, 310, &["/usr/lib/steam-runtime-tools/srt-bwrap", "--args"]);
+
+        assert_eq!(tree(&root, 310)[0].name, "srt-bwrap");
+    }
+
+    #[test]
+    fn a_process_with_no_argument_vector_still_has_a_name() {
+        // Kernel threads have an empty `cmdline`, and so does anything caught
+        // between `exec` and its new image. `comm` is what is left.
+        let root = scratch("nocmdline");
+        fake(&root, 320, 1, "kworker/3:1", 0, "0-23");
+        cmdline(&root, 320, &[]);
+
+        assert_eq!(tree(&root, 320)[0].name, "kworker/3:1");
     }
 
     #[test]

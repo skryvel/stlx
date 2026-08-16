@@ -167,9 +167,11 @@ impl Scrubber {
             .chain(out.audio.iter_mut())
             .chain(out.overlay.iter_mut())
             .chain(out.container.iter_mut())
+            .chain(out.dxvk.iter_mut())
         {
             f.detail = t(&f.detail);
             f.path = f.path.as_ref().map(t);
+            f.example = f.example.as_ref().map(t);
         }
         out.graphics.mesa_workarounds =
             out.graphics.mesa_workarounds.iter().map(t).collect();

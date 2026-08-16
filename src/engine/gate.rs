@@ -170,6 +170,7 @@ mod tests {
             steam_root: root.to_path_buf(),
             state_root: root.to_path_buf(),
             fs_root: root.to_path_buf(),
+            cwd: None,
         }
     }
 

@@ -57,6 +57,19 @@ pub(crate) enum Value {
     Note,
     /// Somewhere on this filesystem, truthfully — never the anonymised form.
     Path(std::path::PathBuf),
+    /// Somewhere a file COULD go, and has not been put.
+    ///
+    /// Its own variant rather than a `Path` that happens not to exist, for the
+    /// same reason `Note` is not a `Text`: the commands have to differ. "Open
+    /// this file" must not be offered for a file that is not there, and
+    /// "create it" must not be offered for one that is.
+    ///
+    /// `example` is a file on this machine worth starting from — MangoHud
+    /// ships four hundred annotated lines of one. Truthful, like `path`.
+    Place {
+        path: std::path::PathBuf,
+        example: Option<std::path::PathBuf>,
+    },
     /// An environment variable, and what may be done about it.
     Var { key: String, value: String, settable: Settable },
 }
@@ -71,11 +84,28 @@ impl Row {
     pub(crate) fn as_path(&self) -> Option<&std::path::Path> {
         match &self.value {
             Value::Path(p) => Some(p),
+            // A place has a path too, and the folder it names usually exists —
+            // which is what "open the folder it is in" needs. The commands
+            // that want a FILE test for one, so they exclude it by themselves.
+            Value::Place { path, .. } => Some(path),
             Value::Var { value, .. } => {
                 let p = std::path::Path::new(value);
                 (p.is_absolute() && p.exists()).then_some(p)
             }
             Value::Text | Value::Note => None,
+        }
+    }
+
+    /// The file this row says is missing, and what to start it from.
+    ///
+    /// `None` once the file is there: at that point creating it would mean
+    /// overwriting somebody's configuration, which nothing here may do.
+    pub(crate) fn as_place(&self) -> Option<(&std::path::Path, Option<&std::path::Path>)> {
+        match &self.value {
+            Value::Place { path, example } if !path.exists() => {
+                Some((path, example.as_deref()))
+            }
+            _ => None,
         }
     }
 
@@ -95,6 +125,16 @@ impl Row {
         path: impl Into<std::path::PathBuf>,
     ) -> Self {
         Row::new(label, display, Value::Path(path.into()))
+    }
+
+    /// A row whose value is a path with nothing at it yet.
+    pub(crate) fn place(
+        label: impl Into<String>,
+        display: impl Into<String>,
+        path: impl Into<std::path::PathBuf>,
+        example: Option<std::path::PathBuf>,
+    ) -> Self {
+        Row::new(label, display, Value::Place { path: path.into(), example })
     }
 
     pub(crate) fn var(key: &str, display: impl Into<String>, value: &str, settable: Settable) -> Self {
@@ -220,6 +260,22 @@ pub(crate) const COMMANDS: &[Command] = &[
         key: egui::Key::W,
         label: |r| docs_of(r).map(|_| "open documentation".to_string()),
         act: |r| docs_of(r).map(|url| Act::Open(url.to_string())),
+    },
+    // The one command that writes outside stlx's own config, and it writes to
+    // a path the report is already showing you as empty. It never overwrites:
+    // `as_place` stops answering the moment the file is there.
+    Command {
+        key: egui::Key::N,
+        label: |r| {
+            r.as_place().map(|(_, example)| match example {
+                Some(_) => "create it from the example, and open it".to_string(),
+                None => "create it and open it".to_string(),
+            })
+        },
+        act: |r| {
+            r.as_place()
+                .map(|(path, example)| Act::Create(path.to_path_buf(), example.map(Into::into)))
+        },
     },
     // Promotion and removal are the same gesture in both directions, on the
     // row you are looking at rather than in a list somewhere else.
@@ -509,6 +565,7 @@ pub(crate) fn generic_label(cmd: &Command) -> String {
         egui::Key::F => "open the folder it is in".to_string(),
         egui::Key::D => "copy the folder path".to_string(),
         egui::Key::W => "open its documentation".to_string(),
+        egui::Key::N => "create this file".to_string(),
         egui::Key::B => "keep this row as a button".to_string(),
         egui::Key::S => "swap it with the value set aside".to_string(),
         egui::Key::K => "keep this variable in settings".to_string(),

@@ -56,6 +56,7 @@ pub fn inspect(input: &LaunchInput, chain: &[ChainLink]) -> Vec<Fact> {
                 .is_some()
                 .then(|| ("MANGOHUD".to_string(), "1".to_string())),
             path: None,
+            example: None,
         },
     }];
 
@@ -86,10 +87,29 @@ pub fn inspect(input: &LaunchInput, chain: &[ChainLink]) -> Vec<Fact> {
     // appended — and getting it wrong looks exactly like MangoHud ignoring the
     // file. The row cannot be opened, but the folder it names can.
     if let Some(path) = absent_per_game(input, exe) {
-        out.push(Fact::at("per-game (none yet)", path));
+        out.push(Fact { example: example_config(input), ..Fact::at("per-game (none yet)", path) });
     }
 
     out
+}
+
+/// The annotated example MangoHud ships, if this machine has the docs.
+///
+/// **Found, not written here.** It is four hundred lines listing every option
+/// with what it does, for the version that is actually installed — anything
+/// hand-written in this repository would be a worse copy of it that goes stale
+/// on the next MangoHud release. `None` on a machine whose packaging leaves
+/// the docs out, which costs nothing: the file still gets created, with a
+/// comment saying where the options are documented.
+fn example_config(input: &LaunchInput) -> Option<String> {
+    let home = input.env.get("HOME").cloned().unwrap_or_default();
+    [
+        "/usr/share/doc/mangohud/MangoHud.conf.example".to_string(),
+        "/usr/local/share/doc/mangohud/MangoHud.conf.example".to_string(),
+        format!("{}/.local/share/doc/mangohud/MangoHud.conf.example", home.trim_end_matches('/')),
+    ]
+    .into_iter()
+    .find(|p| input.resolve(p).is_file())
 }
 
 /// Where a per-game configuration would go, when there is not one.

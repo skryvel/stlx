@@ -50,6 +50,7 @@ pub fn inspect(input: &LaunchInput, chain: &[ChainLink]) -> Vec<Fact> {
                 "proton".to_string(),
             )),
             path: None,
+            example: None,
         },
         (None, None) => return Vec::new(),
     });
