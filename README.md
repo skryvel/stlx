@@ -88,10 +88,19 @@ stlx --watch %command%
 
 Starts the game as a child instead of being replaced by it, and keeps a small
 window open beside it: what is running, for how long, and a button to stop it.
-Off by default, deliberately — `exec` has no failure modes of its own, since the
-game *is* the process and its exit status is already the one Steam reads. When
-watching, that status is passed on unchanged, and a spawn that fails falls
-through to starting the game the ordinary way.
+There is a **Continue and watch** button in the window too, so it needs no flag.
+When the game ends the window says so and offers the report back, which makes
+play → adjust → play a loop rather than a trip through Steam.
+
+Watching is off unless asked for, deliberately: `exec` has no failure modes of
+its own, since the game *is* the process and its exit status is already the one
+Steam reads. When watching, that status is passed on unchanged, and a spawn that
+fails falls through to starting the game the ordinary way.
+
+If the launch runs a **launcher service** (`STEAM_COMPAT_LAUNCHER_SERVICE`, which
+the Container section offers to set), that window can also run a program *inside*
+the game's container — the same namespaces and the same wineserver, which is what
+a Windows tool needs to see the game at all.
 
 ### Or stay out of the way
 
@@ -147,6 +156,31 @@ works on the prefix first, and a downgrade means it builds a new one. On request
 it will also read the graphics DLLs and say which are DXVK, VKD3D-Proton or
 wine's own — the substitution is invisible from the path, since they all live
 where wine's would.
+
+### Handing off to another tool
+
+stlx does not reimplement winetricks, protontricks, ProtonUp-Qt, Oversteer or
+CoreCtrl. It knows they exist, knows what a launch would hand them, and gets out
+of the way. Only what is installed is offered — including Flatpak installs, which
+put their application id on `PATH` rather than their name.
+
+Each one says what it does to the launch:
+
+- **open it** — the launch carries on.
+- **with the game** — opens when the game starts, closes when the game exits.
+  Remembered per game, so a wheel panel is ticked once. Offered only where it
+  makes sense: installing components into a prefix a game is using is the
+  corruption this tool exists to prevent.
+- **stop and open** — this game will not start. An instruction rather than a
+  failure, so the cardinal rule permits it — and the button says so in words.
+
+Tools start through `systemd-run --user` where it exists, so they are not
+descendants of the launch. Valve's `reaper` makes itself a child subreaper, and
+anything left inside its tree keeps Steam showing the game as running.
+
+`winecfg` runs through **this launch's own wine**, never the system one: a Proton
+prefix is maintained by that Proton's wine, and pointing a different build at it
+rewrites the registry to that build's idea of correct.
 
 ### Look inside the prefix
 
