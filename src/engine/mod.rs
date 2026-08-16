@@ -20,6 +20,7 @@ pub mod overlay;
 pub mod prefix;
 pub mod prefix_details;
 pub mod redact;
+pub mod running;
 pub mod registry;
 pub mod runtime;
 pub mod vr;

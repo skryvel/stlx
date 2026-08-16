@@ -4545,13 +4545,18 @@ pub fn watch(
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([460.0, 210.0])
+            .with_inner_size([620.0, 260.0])
             .with_title("stlx — running"),
         ..Default::default()
     };
 
     let mut target = String::new();
     let mut said: Option<(bool, String)> = None;
+    // Read on a press, then kept: walking every process and its maps is
+    // cheap once and pointless sixty times a second. Refreshed by pressing
+    // again, which is also how you ask "has it loaded that yet".
+    let mut processes: Option<Vec<crate::engine::running::Process>> = None;
+    let mut loaded: Option<Vec<String>> = None;
 
     let _ = eframe::run_ui_native("stlx — running", options, move |ui, _frame| {
         // Half a second is a clock's worth of impatience, and it is also how
@@ -4607,6 +4612,70 @@ pub fn watch(
                         ui.weak("closing this window leaves the game running");
                     }
                 });
+
+                // What the game is actually doing, which is only answerable
+                // while it does it. The report cannot hold this: a launch
+                // that has not happened has no processes and no loaded
+                // libraries.
+                if !done {
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        if ui
+                            .button(if processes.is_some() { "read again" } else { "what is running" })
+                            .on_hover_text("its processes, their nice and CPUs, and the DLLs they have loaded")
+                            .clicked()
+                        {
+                            let root = crate::engine::running::real_root();
+                            let found = crate::engine::running::tree(&root, pid);
+                            // The DLLs of every process in the tree, merged:
+                            // wine spreads a game over several, and which one
+                            // mapped d3d11 is not the question anybody asks.
+                            let mut all: Vec<String> = found
+                                .iter()
+                                .flat_map(|p| crate::engine::running::dlls(&root, p.pid))
+                                .collect();
+                            all.sort();
+                            all.dedup();
+                            processes = Some(found);
+                            loaded = Some(all);
+                        }
+                        if let Some(found) = &processes {
+                            ui.weak(format!(
+                                "{} processes, {} DLLs",
+                                found.len(),
+                                loaded.as_ref().map(Vec::len).unwrap_or(0)
+                            ));
+                        }
+                    });
+
+                    if let Some(found) = &processes {
+                        egui::ScrollArea::vertical()
+                            .id_salt("running")
+                            .max_height(220.0)
+                            .show(ui, |ui| {
+                                grid(ui, "processes", 4, |ui| {
+                                    for p in found {
+                                        label_cell(ui, &p.pid.to_string());
+                                        ui.monospace(&p.name);
+                                        ui.weak(format!("nice {}", p.nice));
+                                        ui.weak(format!("cpus {}", p.cpus));
+                                        ui.end_row();
+                                    }
+                                });
+                                if let Some(all) = &loaded
+                                    && !all.is_empty()
+                                {
+                                    ui.add_space(6.0);
+                                    ui.weak("loaded DLLs");
+                                    for path in all {
+                                        ui.monospace(path);
+                                    }
+                                }
+                            });
+                    }
+                }
 
                 // The one thing that can only be done from HERE. A container
                 // exists while the game does, and a program run inside it

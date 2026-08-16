@@ -1046,7 +1046,8 @@ fn usage_to(out: &mut impl std::io::Write) {
          stlx tools                                      which compatibility tools are installed\n  \
          stlx games                                      what has been recorded, and its key\n  \
          stlx bundle <key>                               its logs and report, scrubbed, in one folder\n  \
-         stlx --watch %command%                          stay open while the game runs\n  \
+         stlx --watch %command%                          stay open while the game runs,\n  \
+         \u{20}                                               showing what it is doing\n  \
          stlx controller [SECONDS]                       what your controller actually sends\n\n  \
          --wait-vr [SECONDS]            hold until a VR runtime is ready (default 120)\n  \
          --wait-input [SECONDS|NAME]    hold until a controller is attached"
