@@ -132,6 +132,148 @@ fn read(root: &Path, pid: u32) -> Option<Process> {
     })
 }
 
+/// What a change did, in the terms the window has to report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Changed {
+    /// How many threads took it.
+    pub threads: usize,
+    /// Why the rest did not, if any did not.
+    pub refused: Option<String>,
+}
+
+/// Every thread of a process.
+///
+/// **Threads, not the process.** Linux `nice` and CPU affinity are per-THREAD
+/// — POSIX says process, Linux does not — so setting either on the pid alone
+/// moves one thread of a game that has forty, and the effect is invisible
+/// while looking exactly like it worked. New threads inherit from their
+/// creator, which is why this has to be applied to what exists now.
+fn tasks(root: &Path, pid: u32) -> Vec<u32> {
+    let dir = root.join(format!("proc/{pid}/task"));
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        // No task directory means a fixture, or a process that has gone. The
+        // pid is its own main thread either way.
+        return vec![pid];
+    };
+    let mut out: Vec<u32> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().to_str().and_then(|n| n.parse().ok()))
+        .collect();
+    out.sort_unstable();
+    if out.is_empty() { vec![pid] } else { out }
+}
+
+/// Ask the scheduler to be less generous with this process.
+///
+/// Positive values always work. NEGATIVE ones need `CAP_SYS_NICE` and are
+/// refused for an ordinary user, which is reported rather than swallowed —
+/// "I set it to -5" when the kernel said no is the kind of quiet lie this
+/// codebase exists to avoid.
+pub fn set_nice(root: &Path, pid: u32, nice: i32) -> Changed {
+    let mut done = 0;
+    let mut refused = None;
+    for tid in tasks(root, pid) {
+        // SAFETY: a pid read out of /proc; setpriority reports failure rather
+        // than misbehaving on a process that has since exited.
+        let rc = unsafe { libc::setpriority(libc::PRIO_PROCESS, tid, nice) };
+        if rc == 0 {
+            done += 1;
+            continue;
+        }
+        let err = std::io::Error::last_os_error();
+        // A thread that ended between being listed and being changed is not
+        // a failure — it is a game doing what games do. Recording it as one
+        // hid the refusal that mattered behind "No such process", which is
+        // how this was found: a test asking why a negative nice was refused
+        // got told about a thread that had exited instead.
+        if err.raw_os_error() == Some(libc::ESRCH) {
+            continue;
+        }
+        if refused.is_none() {
+            refused = Some(match err.raw_os_error() {
+                Some(libc::EACCES) | Some(libc::EPERM) if nice < 0 => {
+                    "a lower nice needs CAP_SYS_NICE, which stlx does not have".to_string()
+                }
+                _ => err.to_string(),
+            });
+        }
+    }
+    Changed { threads: done, refused }
+}
+
+/// Pin a process to some CPUs.
+pub fn set_cpus(root: &Path, pid: u32, list: &str) -> Changed {
+    let cpus = parse_cpu_list(list);
+    if cpus.is_empty() {
+        return Changed {
+            threads: 0,
+            refused: Some(format!("`{list}` names no CPUs")),
+        };
+    }
+
+    let mut done = 0;
+    let mut refused = None;
+    for tid in tasks(root, pid) {
+        // SAFETY: a zeroed cpu_set_t filled through the kernel's own macros,
+        // and a size that matches the type being passed.
+        let ok = unsafe {
+            let mut set: libc::cpu_set_t = std::mem::zeroed();
+            libc::CPU_ZERO(&mut set);
+            for cpu in &cpus {
+                libc::CPU_SET(*cpu, &mut set);
+            }
+            libc::sched_setaffinity(tid as libc::pid_t, size_of::<libc::cpu_set_t>(), &set) == 0
+        };
+        if ok {
+            done += 1;
+            continue;
+        }
+        // Same rule as `set_nice`: a thread that has gone is not a refusal.
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ESRCH) {
+            continue;
+        }
+        if refused.is_none() {
+            refused = Some(err.to_string());
+        }
+    }
+    Changed { threads: done, refused }
+}
+
+/// `0-3,8` becomes the CPUs it names.
+///
+/// The same syntax `Cpus_allowed_list` is reported in, so what is read back
+/// can be typed straight in again — which is most of what makes a control
+/// like this usable.
+pub fn parse_cpu_list(list: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    for part in list.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        match part.split_once('-') {
+            Some((from, to)) => {
+                let (Ok(from), Ok(to)) = (from.trim().parse(), to.trim().parse::<usize>()) else {
+                    continue;
+                };
+                // A backwards range is a typo, not an empty set: reading it
+                // the other way round is what was meant.
+                let (from, to) = if from <= to { (from, to) } else { (to, from) };
+                out.extend(from..=to);
+            }
+            None => {
+                if let Ok(one) = part.parse() {
+                    out.push(one);
+                }
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// Where `/proc` is. A parameter so tests can point somewhere else.
 pub fn real_root() -> PathBuf {
     PathBuf::from("/")
@@ -281,5 +423,92 @@ mod real_proc_tests {
             assert_eq!(mine.cpus, expected);
         }
         assert!(!mine.name.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod change_tests {
+    use super::*;
+
+    #[test]
+    fn a_cpu_list_reads_the_way_the_kernel_writes_it() {
+        // The same syntax `Cpus_allowed_list` reports in, so what is read
+        // back can be typed straight in again.
+        assert_eq!(parse_cpu_list("0-3"), [0, 1, 2, 3]);
+        assert_eq!(parse_cpu_list("4"), [4]);
+        assert_eq!(parse_cpu_list("0-1,4, 6-7"), [0, 1, 4, 6, 7]);
+        // A typo rather than an empty set: backwards is still a range.
+        assert_eq!(parse_cpu_list("3-1"), [1, 2, 3]);
+        // Nonsense names no CPUs, which the caller refuses rather than
+        // applying as "pinned to nothing".
+        assert!(parse_cpu_list("").is_empty());
+        assert!(parse_cpu_list("bananas").is_empty());
+    }
+
+    /// Both directions in one test, deliberately.
+    ///
+    /// They change this process's own nice, so as separate tests they raced:
+    /// one reads the value while the other is setting it. The same trap the
+    /// signal tests fell into, and the same fix.
+    #[test]
+    fn nice_goes_up_freely_and_says_why_it_cannot_go_down() {
+        // Against this very process, because the interesting question is
+        // whether the syscall did what the /proc reader then reports — two
+        // halves that could each be wrong in agreement.
+        let root = real_root();
+        let me = std::process::id();
+        let before = tree(&root, me)
+            .into_iter()
+            .find(|p| p.pid == me)
+            .map(|p| p.nice)
+            .unwrap_or(0);
+
+        // Upwards only. Going down needs a capability this has no business
+        // holding, and a test that needs privileges is a test nobody runs.
+        let target = (before + 1).min(19) as i32;
+        let changed = set_nice(&root, me, target);
+        assert!(changed.threads >= 1, "at least this thread: {changed:?}");
+        assert!(changed.refused.is_none(), "raising nice needs nothing: {changed:?}");
+
+        let after = tree(&root, me).into_iter().find(|p| p.pid == me).unwrap().nice;
+        assert_eq!(after, target as i64, "what was set is what is read back");
+
+        // Refused rather than swallowed: "set to -5" when the kernel said no
+        // is exactly the quiet lie this codebase exists to avoid.
+        let down = set_nice(&root, me, -5);
+        match down.refused {
+            Some(why) => assert!(why.contains("CAP_SYS_NICE"), "say what is missing: {why}"),
+            // Running with CAP_SYS_NICE is legitimate; put it back.
+            None => {
+                set_nice(&root, me, before as i32);
+            }
+        }
+    }
+
+    #[test]
+    fn affinity_is_applied_to_every_thread() {
+        // Linux nice and affinity are per-THREAD, so a game with forty
+        // threads takes forty calls. Setting the pid alone moves one of them
+        // and looks exactly like it worked.
+        let root = real_root();
+        let me = std::process::id();
+        let before = tree(&root, me).into_iter().find(|p| p.pid == me).unwrap().cpus;
+
+        let changed = set_cpus(&root, me, "0");
+        assert!(changed.threads >= 1, "{changed:?}");
+        assert_eq!(
+            tree(&root, me).into_iter().find(|p| p.pid == me).unwrap().cpus,
+            "0"
+        );
+
+        // Put the machine back the way it was found.
+        set_cpus(&root, me, &before);
+    }
+
+    #[test]
+    fn a_list_naming_nothing_is_refused_rather_than_applied() {
+        let changed = set_cpus(&real_root(), std::process::id(), "nonsense");
+        assert_eq!(changed.threads, 0, "nothing was touched");
+        assert!(changed.refused.is_some_and(|r| r.contains("no CPUs")));
     }
 }

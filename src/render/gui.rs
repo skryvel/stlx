@@ -3910,6 +3910,35 @@ mod window {
     }
 
     #[test]
+    fn applying_to_a_tree_reports_both_halves() {
+        // A change that partly worked is not a success and not a failure, and
+        // saying only one half would be a lie in either direction.
+        let me = crate::engine::running::Process {
+            pid: std::process::id(),
+            name: "stlx".to_string(),
+            nice: 0,
+            threads: 1,
+            cpus: "0".to_string(),
+        };
+
+        // Nothing asked for is not an error to report, it is a question.
+        let (ok, message) = apply_to_tree(std::slice::from_ref(&me), "", "");
+        assert!(!ok && message.contains("nothing to apply"));
+
+        // A value that is not a number never reaches the kernel.
+        let (ok, message) = apply_to_tree(std::slice::from_ref(&me), "soon", "");
+        assert!(!ok, "{message}");
+        assert!(message.contains("not a nice value"), "{message}");
+
+        // And a refusal is carried through rather than swallowed: lowering
+        // nice needs a capability this has no business holding.
+        let (ok, message) = apply_to_tree(std::slice::from_ref(&me), "-5", "");
+        if !ok {
+            assert!(message.contains("CAP_SYS_NICE"), "{message}");
+        }
+    }
+
+    #[test]
     fn the_heading_follows_the_scroll() {
         // The report is long and its sections are tall, so by the time a
         // value is interesting the thing that says what KIND of value it is
@@ -4557,6 +4586,9 @@ pub fn watch(
     // again, which is also how you ask "has it loaded that yet".
     let mut processes: Option<Vec<crate::engine::running::Process>> = None;
     let mut loaded: Option<Vec<String>> = None;
+    let mut nice = String::new();
+    let mut cpus = String::new();
+    let mut applied: Option<(bool, String)> = None;
 
     let _ = eframe::run_ui_native("stlx — running", options, move |ui, _frame| {
         // Half a second is a clock's worth of impatience, and it is also how
@@ -4650,6 +4682,51 @@ pub fn watch(
                         }
                     });
 
+                    // Only once the list is on screen. These are the first
+                    // things here that change a RUNNING process, so they are
+                    // offered beside the thing they would change rather than
+                    // as a control acting on something unseen — the same rule
+                    // as showing what a prefix holds before offering to
+                    // delete it.
+                    if let Some(found) = &processes
+                        && !found.is_empty()
+                    {
+                        ui.horizontal(|ui| {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                            ui.weak("all of them:");
+                            ui.label("nice");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut nice)
+                                    .hint_text(found[0].nice.to_string())
+                                    .desired_width(44.0),
+                            );
+                            ui.label("cpus");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut cpus)
+                                    .hint_text(&found[0].cpus)
+                                    .desired_width(90.0),
+                            );
+                            if ui
+                                .button("apply")
+                                .on_hover_text(
+                                    "to every thread of every process listed, and nothing \
+                                     else on the machine",
+                                )
+                                .clicked()
+                            {
+                                applied = Some(apply_to_tree(found, nice.trim(), cpus.trim()));
+                            }
+                        });
+                        if let Some((ok, message)) = &applied {
+                            let colour = if *ok {
+                                ui.visuals().weak_text_color()
+                            } else {
+                                ui.visuals().error_fg_color
+                            };
+                            ui.colored_label(colour, message);
+                        }
+                    }
+
                     if let Some(found) = &processes {
                         egui::ScrollArea::vertical()
                             .id_salt("running")
@@ -4712,6 +4789,71 @@ pub fn watch(
     });
 
     outcome.get()
+}
+
+/// Apply nice and CPUs to every process in the tree, and say what happened.
+///
+/// **Only the tree.** Nothing here can name a pid that was not read out of
+/// the game's own descendants a moment ago, which is what keeps a control
+/// that changes running processes from being a control that changes any
+/// running process.
+fn apply_to_tree(
+    processes: &[crate::engine::running::Process],
+    nice: &str,
+    cpus: &str,
+) -> (bool, String) {
+    use crate::engine::running as run;
+
+    let root = run::real_root();
+    let mut done: Vec<String> = Vec::new();
+    let mut refused: Vec<String> = Vec::new();
+
+    if !nice.is_empty() {
+        match nice.parse::<i32>() {
+            Ok(value) => {
+                let mut threads = 0;
+                for p in processes {
+                    let changed = run::set_nice(&root, p.pid, value);
+                    threads += changed.threads;
+                    if let Some(why) = changed.refused
+                        && !refused.contains(&why)
+                    {
+                        refused.push(why);
+                    }
+                }
+                done.push(format!("nice {value} on {threads} threads"));
+            }
+            Err(_) => refused.push(format!("`{nice}` is not a nice value")),
+        }
+    }
+
+    if !cpus.is_empty() {
+        let mut threads = 0;
+        for p in processes {
+            let changed = run::set_cpus(&root, p.pid, cpus);
+            threads += changed.threads;
+            if let Some(why) = changed.refused
+                && !refused.contains(&why)
+            {
+                refused.push(why);
+            }
+        }
+        done.push(format!("cpus {cpus} on {threads} threads"));
+    }
+
+    if done.is_empty() && refused.is_empty() {
+        return (false, "nothing to apply — fill in a nice or some CPUs".to_string());
+    }
+    // Both halves reported: a change that partly worked is not a success and
+    // not a failure, and saying only one of them would be a lie either way.
+    let mut message = done.join(", ");
+    if !refused.is_empty() {
+        if !message.is_empty() {
+            message.push_str("; ");
+        }
+        message.push_str(&refused.join("; "));
+    }
+    (refused.is_empty(), message)
 }
 
 /// Has this process gone?
