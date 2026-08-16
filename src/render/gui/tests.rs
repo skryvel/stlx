@@ -1231,13 +1231,17 @@ mod pieces {
         // Deliberately two levels down, so the directory has to be made.
         let target = dir.join("config/MangoHud/Game.conf");
 
-        let (ok, message) = create_and_open(&target, Some(&example));
+        let (ok, message) = create(&target, Some(&example));
         assert!(ok, "{message}");
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "# every option\n# fps_limit=0\n");
 
+        // Only the filesystem half is exercised here: `create_and_open` also
+        // hands the path to xdg-open, and a test suite that opens a text
+        // editor on somebody's desktop every run is a test suite nobody runs.
+
         // Now somebody edits it, and presses again.
         std::fs::write(&target, "fps_limit=144\n").unwrap();
-        let (ok, message) = create_and_open(&target, Some(&example));
+        let (ok, message) = create(&target, Some(&example));
         assert!(ok, "an existing file is not a failure: {message}");
         assert!(message.contains("already exists"), "{message}");
         assert_eq!(
@@ -1254,7 +1258,7 @@ mod pieces {
         std::fs::create_dir_all(&dir).unwrap();
         let target = dir.join("dxvk.conf");
 
-        let (ok, message) = create_and_open(&target, None);
+        let (ok, message) = create(&target, None);
         assert!(ok, "{message}");
         let text = std::fs::read_to_string(&target).unwrap();
         assert!(text.contains("dxvk.conf"), "it names itself:\n{text}");

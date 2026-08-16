@@ -38,10 +38,27 @@ pub(crate) fn create_and_open(
     path: &std::path::Path,
     example: Option<&std::path::Path>,
 ) -> (bool, String) {
+    let (ok, made) = create(path, example);
+    if !ok {
+        return (ok, made);
+    }
+    let (_, opened) = open_externally(&path.display().to_string());
+    (true, format!("{made} — {opened}"))
+}
+
+/// The half that touches the filesystem, and nothing else.
+///
+/// Separate from opening because opening starts a program on somebody's
+/// desktop, and this is the half worth testing — the first version of these
+/// tests popped up a text editor every time the suite ran.
+pub(crate) fn create(
+    path: &std::path::Path,
+    example: Option<&std::path::Path>,
+) -> (bool, String) {
     if path.exists() {
-        // Not an error: the thing you wanted is there, so do the other half.
-        let (ok, message) = open_externally(&path.display().to_string());
-        return (ok, format!("{} already exists — {message}", path.display()));
+        // Not an error: the thing you wanted is there, so the caller goes
+        // ahead and opens it.
+        return (true, format!("{} already exists", path.display()));
     }
 
     if let Some(parent) = path.parent()
@@ -64,10 +81,7 @@ pub(crate) fn create_and_open(
     match std::fs::File::create_new(path)
         .and_then(|mut f| std::io::Write::write_all(&mut f, &contents))
     {
-        Ok(()) => {
-            let (_, opened) = open_externally(&path.display().to_string());
-            (true, format!("created {} — {opened}", path.display()))
-        }
+        Ok(()) => (true, format!("created {}", path.display())),
         Err(e) => (false, format!("could not create {}: {e}", path.display())),
     }
 }
