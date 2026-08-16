@@ -943,6 +943,9 @@ impl Inspector {
     }
 
     /// Everything the filter applies to, and the only part that scrolls.
+    ///
+    /// One loop over [`SECTIONS`], so whatever a section owes the board is
+    /// owed at one call site instead of twenty. See the table for why.
     fn body(&mut self, ui: &mut egui::Ui) -> Option<Act> {
         // Set once, inherited by every label below that does not override it.
         // The alternative is threading a flag through every helper, and the
@@ -957,89 +960,41 @@ impl Inspector {
             egui::TextWrapMode::Truncate
         });
 
-        // Each section draws in exactly one of the two passes, so the guard is
-        // here at the call sites rather than inside the sections: several of
-        // them draw something OUTSIDE their collapsing header — the warning
-        // under a fact, the reset button under the change list — which a gate
-        // inside the header would have let through into both.
-        //
-        // The three headings carrying a live count ("Settings (0)") never
-        // reach `section_open`, so nothing can pin them and `drawing` answers
-        // "body pass only" for them without a special case.
         let mut act = None;
-        if self.board.drawing("Changed by stlx") {
-            self.applied(ui);
-        }
-        if self.board.drawing("Windows layer") {
-            self.windows_layer(ui);
-        }
-        if self.board.drawing("Settings") {
-            self.settings(ui);
-        }
-        // With the other things that DO something, rather than after every
-        // fact in the report: it was at the bottom, which is where you put
-        // what nobody needs.
-        if self.board.drawing("Tools") {
-            act = self.helpers(ui).or(act);
-        }
-        if self.board.drawing("Runtime") {
-            self.runtime(ui);
-        }
-        if self.board.drawing("Chain") {
-            act = self.chain(ui).or(act);
-        }
-        if self.board.drawing("Prefix") {
-            act = self.prefix(ui).or(act);
-        }
-        if self.board.drawing("Storage") {
-            act = self.storage(ui).or(act);
-        }
-        if self.board.drawing("GPU") {
-            act = self.gpu(ui).or(act);
-        }
-        if self.board.drawing("Vulkan") {
-            act = self.vulkan(ui).or(act);
-        }
-        if self.board.drawing("Kernel") {
-            act = self.kernel(ui).or(act);
-        }
-        if self.board.drawing("VR") {
-            act = self.facts(ui, "VR", &self.view().vr, crate::engine::vr::OVERRIDES).or(act);
-        }
-        if self.board.drawing("Audio") {
-            act = self
-                .facts(ui, "Audio", &self.view().audio, crate::engine::audio::OVERRIDES)
-                .or(act);
-        }
-        if self.board.drawing("Container") {
-            act = self
-                .facts(
-                    ui,
-                    "Container",
-                    &self.view().container,
-                    crate::engine::container::OVERRIDES,
-                )
-                .or(act);
-        }
-        if self.board.drawing("Overlay") {
-            act = self
-                .facts(ui, "Overlay", &self.view().overlay, crate::engine::overlay::OVERRIDES)
-                .or(act);
-        }
-        if self.board.drawing("Input devices") {
-            self.input_devices(ui);
-        }
-        if self.board.drawing("Logs") {
-            act = self.logs(ui).or(act);
-        }
-        if self.board.drawing("Commands") {
-            act = self.commands(ui).or(act);
-        }
-        if self.board.drawing("Environment") {
-            act = self.environment(ui).or(act);
-        }
-        if self.board.drawing("Unresolved") {
-            self.unresolved(ui);
+        for (title, draw) in SECTIONS {
+            // Each section draws in exactly one of the two passes, and the
+            // guard is HERE rather than inside the sections: several of them
+            // draw something outside their collapsing header — the warning
+            // under a fact, the reset button under the change list — which a
+            // gate inside the header would have let through into both.
+            if !self.board.drawing(title) {
+                continue;
+            }
+            let before = ui.next_widget_position().y;
+            if let Some(a) = draw(self, ui) {
+                act = Some(a);
+            }
+            let after = ui.next_widget_position().y;
+
+            // Where the section was, for the heading that follows the scroll
+            // and the menu that jumps between them.
+            //
+            // **Measured around the call, not inside the header.** Three
+            // sections carry a live count ("Settings (0)") and so build their
+            // own `CollapsingHeader`, which is how they came to be missing
+            // from the record — the heading went blank inside Environment, the
+            // longest section in the report and so the one you are most often
+            // in. Measuring here cannot miss one, and it also catches what a
+            // section draws after its header, which the old measurement cut
+            // off.
+            //
+            // Only in the body pass, and only if it drew: the pinned pass
+            // draws a section a second time in another panel, which would put
+            // its title in the jump menu twice pointing at the wrong place,
+            // and a section the filter emptied is not somewhere you can be.
+            if !self.board.pinning.get() && after - before > 1.0 {
+                self.board.spanned(title, before, after);
+            }
         }
         act
     }
@@ -1193,7 +1148,6 @@ impl Inspector {
         }
 
         let mut reset = false;
-        let before = ui.next_widget_position().y;
         egui::CollapsingHeader::new(format!("Changed by stlx ({})", changes.len()))
             .default_open(true)
             .show(ui, |ui| {
@@ -1223,8 +1177,6 @@ impl Inspector {
                     });
                 }
             });
-
-        self.board.spanned("Changed by stlx", before, ui.next_widget_position().y);
 
         if reset {
             self.reset_game(&key);
@@ -2227,7 +2179,6 @@ impl Inspector {
         let editable = self.editing.is_some();
         let mut act: Option<Act> = None;
 
-        let before = ui.next_widget_position().y;
         egui::CollapsingHeader::new(format!("Environment ({total})"))
             .default_open(true)
             .show(ui, |ui| {
@@ -2323,7 +2274,6 @@ impl Inspector {
                 }
             });
 
-        self.board.spanned("Environment", before, ui.next_widget_position().y);
         act
     }
 
@@ -2347,13 +2297,75 @@ impl Inspector {
     }
 }
 
-/// A value you can click for the things you would otherwise reach for a
-/// terminal to do.
+/// The report, in the order it is read.
 ///
-/// **Left click, not right.** A context menu on a read-only report is
-/// undiscoverable — nobody right-clicks a label to find out whether anything
-/// happens. `Popup::menu` also distinguishes a click from a drag for free,
-/// which matters because these lines are long and selecting one is a drag.
+/// **The order is data, because four other things already treat it that way.**
+/// The breadcrumb, the jump menu, the pin and the remembered-open map all ask
+/// "which sections are there, and where" — and before this they got their
+/// answer from a `Vec` filled in as a side effect of twenty hand-written call
+/// sites. That is the list existing twice, and the second copy is the one that
+/// went wrong: three sections never recorded where they were, so the heading
+/// went blank over them.
+///
+/// A section that returns `None` is one with nothing to act on; the wrapper
+/// says so rather than the signature, because a `-> Option<Act>` that is
+/// always `None` is a promise the function does not make.
+///
+/// Adding a section is adding a line here. Nothing else needs to know.
+#[allow(clippy::type_complexity)]
+const SECTIONS: &[(&str, fn(&mut Inspector, &mut egui::Ui) -> Option<Act>)] = &[
+    ("Changed by stlx", |s, ui| {
+        s.applied(ui);
+        None
+    }),
+    ("Windows layer", |s, ui| {
+        s.windows_layer(ui);
+        None
+    }),
+    ("Settings", |s, ui| {
+        s.settings(ui);
+        None
+    }),
+    // With the other things that DO something, rather than after every fact in
+    // the report: it was at the bottom, which is where you put what nobody
+    // needs.
+    ("Tools", |s, ui| s.helpers(ui)),
+    ("Runtime", |s, ui| {
+        s.runtime(ui);
+        None
+    }),
+    ("Chain", |s, ui| s.chain(ui)),
+    ("Prefix", |s, ui| s.prefix(ui)),
+    ("Storage", |s, ui| s.storage(ui)),
+    ("GPU", |s, ui| s.gpu(ui)),
+    ("Vulkan", |s, ui| s.vulkan(ui)),
+    ("Kernel", |s, ui| s.kernel(ui)),
+    // Four sections that are the same section: a list of `Fact`, rendered by
+    // one function. What differs is which list and which variables override
+    // it, which is data — see `facts`.
+    ("VR", |s, ui| s.facts(ui, "VR", &s.view().vr, crate::engine::vr::OVERRIDES)),
+    ("Audio", |s, ui| {
+        s.facts(ui, "Audio", &s.view().audio, crate::engine::audio::OVERRIDES)
+    }),
+    ("Container", |s, ui| {
+        s.facts(ui, "Container", &s.view().container, crate::engine::container::OVERRIDES)
+    }),
+    ("Overlay", |s, ui| {
+        s.facts(ui, "Overlay", &s.view().overlay, crate::engine::overlay::OVERRIDES)
+    }),
+    ("Input devices", |s, ui| {
+        s.input_devices(ui);
+        None
+    }),
+    ("Logs", |s, ui| s.logs(ui)),
+    ("Commands", |s, ui| s.commands(ui)),
+    ("Environment", |s, ui| s.environment(ui)),
+    ("Unresolved", |s, ui| {
+        s.unresolved(ui);
+        None
+    }),
+];
+
 /// A row: what it says, and what it *is*.
 ///
 /// **The display string and the value are not the same thing**, and keeping
@@ -2669,6 +2681,13 @@ enum Settable {
     Ours(crate::render::edit::Scope, Option<String>),
 }
 
+/// A value you can click for the things you would otherwise reach for a
+/// terminal to do.
+///
+/// **Left click, not right.** A context menu on a read-only report is
+/// undiscoverable — nobody right-clicks a label to find out whether anything
+/// happens. `Popup::menu` also distinguishes a click from a drag for free,
+/// which matters because these lines are long and selecting one is a drag.
 fn value_menu(
     ui: &mut egui::Ui,
     salt: &str,
@@ -3081,11 +3100,11 @@ impl Board {
     /// Remember where a section was drawn, for the heading that follows the
     /// scroll and the menu that jumps between them.
     ///
-    /// Called by `section_open` for most, and by hand for the three that draw
-    /// their own header because it carries a live count. Those three were
-    /// missing, which is why the heading went blank inside Environment — the
-    /// longest section in the report, and so the one you are most often in.
-    pub(crate) fn spanned(&self, title: &str, from: f32, to: f32) {
+    /// One caller: the loop in `Inspector::body`. It used to be `section_open`
+    /// plus two by hand, and the sections that were neither — the three that
+    /// build their own header to carry a live count — simply had no record,
+    /// which is why the heading went blank inside Environment.
+    fn spanned(&self, title: &str, from: f32, to: f32) {
         self.spans.borrow_mut().push((
             title.to_string(),
             egui::Rect::from_min_max(egui::pos2(0.0, from), egui::pos2(f32::INFINITY, to)),
@@ -3238,16 +3257,10 @@ pub(crate) fn section_open(
     // applies the first time egui sees a header, so a section shut before the
     // filter was typed stays shut and swallows its own matches.
     let forced = board.filtering.get().then_some(true);
-    let before = ui.next_widget_position().y;
     let response = egui::CollapsingHeader::new(title)
         .default_open(default)
         .open(forced)
         .show(ui, body);
-
-    // Recorded whether open or shut: a shut section is still somewhere you
-    // can be scrolled past, and a heading that vanished over one would be a
-    // heading that lies about where you are.
-    board.spanned(title, before, ui.next_widget_position().y);
 
     // Right click to pin, on the heading. A left click already toggles the
     // section, and stealing that for pinning would make the common gesture
@@ -4064,6 +4077,45 @@ mod window {
     }
 
     #[test]
+    fn every_section_that_drew_is_in_the_record_once_and_in_order() {
+        // The sticky-heading bug, generalised. It was three sections that
+        // build their own `CollapsingHeader` to carry a live count and so
+        // never reached the one place that recorded spans — including
+        // Environment, the longest section in the report and therefore the one
+        // you are most often inside when the heading goes blank.
+        //
+        // Now there is one place: the loop in `body`, which cannot miss a
+        // section because it IS the list of sections. This checks the shape
+        // that follows from that, so a future section drawn some other way
+        // fails here rather than in somebody's window.
+        let h = harness(crate::uistate::UiState::default());
+        let spans = h.state().board.spans.borrow().clone();
+        let drew: Vec<&str> = spans.iter().map(|(t, _)| t.as_str()).collect();
+
+        let order: Vec<&str> = SECTIONS.iter().map(|(t, _)| *t).collect();
+        let mut at = 0;
+        for title in &drew {
+            let Some(found) = order[at..].iter().position(|t| t == title) else {
+                panic!("{title} is drawn out of order, or is not in SECTIONS:\n{drew:?}");
+            };
+            at += found + 1;
+        }
+
+        // Twice would mean the pinned pass got into the record, which puts a
+        // section in the jump menu pointing at a panel it is not in.
+        for title in &drew {
+            assert_eq!(
+                drew.iter().filter(|t| *t == title).count(),
+                1,
+                "{title} recorded twice:\n{drew:?}"
+            );
+        }
+
+        // The one that regressed, by name.
+        assert!(drew.contains(&"Environment"), "Environment should record a span:\n{drew:?}");
+    }
+
+    #[test]
     fn a_tool_offers_what_it_does_to_the_launch() {
         // The wording is the safety feature. A button that quietly cancelled
         // a launch to open something else is the surprise that gets a
@@ -4436,7 +4488,9 @@ mod tests {
         // section vanish the moment something else was pinned.
         let state = Board::new(Default::default(), Some("Chain".to_string()), Vec::new());
 
-        for title in ["Chain", "Prefix", "Environment", "Settings"] {
+        // Over the table rather than four names picked by hand, so a section
+        // added later is covered by having been added.
+        for (title, _) in SECTIONS {
             let mut drawn = 0;
             for pass in [false, true] {
                 state.pinning.set(pass);
@@ -4464,7 +4518,9 @@ mod tests {
         // The ordinary case, and the one a first run gets.
         let state = Board::new(Default::default(), None, Vec::new());
         state.pinning.set(false);
-        assert!(state.drawing("Chain") && state.drawing("Environment"));
+        for (title, _) in SECTIONS {
+            assert!(state.drawing(title), "{title} should draw in the body");
+        }
         state.pinning.set(true);
         assert!(!state.drawing("Chain"), "nothing is pinned, so the panel is empty");
     }
