@@ -4753,6 +4753,43 @@ pub fn watch(
                     }
                 });
 
+                // The one thing that can only be done from HERE. A container
+                // exists while the game does, and a program run inside it
+                // shares the game's namespaces and its wineserver — which is
+                // the difference between an injector that sees the game and
+                // one that sees nothing at all.
+                //
+                // **Above the lists, not below them.** Everything below grows
+                // to fill the window, so anything placed after it is pushed
+                // past the bottom edge with no scrollbar to reach it — which
+                // is where this box went the moment the process list opened.
+                if let Some(inside) = &inside
+                    && !done
+                {
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.weak("run inside the game's container");
+                    ui.horizontal(|ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut target)
+                                .hint_text("a Windows .exe, or a Linux command")
+                                .desired_width(240.0),
+                        );
+                        if ui.button("run").clicked() && !target.trim().is_empty() {
+                            said = Some(launch_inside(inside, target.trim()));
+                        }
+                    });
+                    if let Some((ok, message)) = &said {
+                        let colour = if *ok {
+                            ui.visuals().weak_text_color()
+                        } else {
+                            ui.visuals().error_fg_color
+                        };
+                        ui.colored_label(colour, message);
+                    }
+                }
+
                 // What the game is actually doing, which is only answerable
                 // while it does it. The report cannot hold this: a launch
                 // that has not happened has no processes and no loaded
@@ -4836,70 +4873,203 @@ pub fn watch(
                     }
 
                     if let Some(found) = &processes {
-                        // Fills what is left rather than a fixed height: a
-                        // list cut off at a round number looks finished, and
-                        // 114 DLLs looked like eight.
-                        egui::ScrollArea::vertical()
-                            .id_salt("running")
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                grid(ui, "processes", 4, |ui| {
-                                    for p in found {
-                                        label_cell(ui, &p.pid.to_string());
-                                        ui.monospace(&p.name);
-                                        ui.weak(format!("nice {}", p.nice));
-                                        ui.weak(format!("cpus {}", p.cpus));
-                                        ui.end_row();
-                                    }
-                                });
-                                if let Some(all) = &loaded
-                                    && !all.is_empty()
-                                {
-                                    ui.add_space(6.0);
-                                    ui.weak("loaded DLLs");
-                                    for path in all {
-                                        ui.monospace(path);
-                                    }
-                                }
-                            });
+                        ui.add_space(6.0);
+                        process_table(ui, found);
                     }
-                }
-
-                // The one thing that can only be done from HERE. A container
-                // exists while the game does, and a program run inside it
-                // shares the game's namespaces and its wineserver — which is
-                // the difference between an injector that sees the game and
-                // one that sees nothing at all.
-                if let Some(inside) = &inside
-                    && !done
-                {
-                    ui.add_space(10.0);
-                    ui.separator();
-                    ui.weak("run inside the game's container");
-                    ui.horizontal(|ui| {
-                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                        ui.add(
-                            egui::TextEdit::singleline(&mut target)
-                                .hint_text("a Windows .exe, or a Linux command")
-                                .desired_width(240.0),
-                        );
-                        if ui.button("run").clicked() && !target.trim().is_empty() {
-                            said = Some(launch_inside(inside, target.trim()));
-                        }
-                    });
-                    if let Some((ok, message)) = &said {
-                        let colour = if *ok {
-                            ui.visuals().weak_text_color()
-                        } else {
-                            ui.visuals().error_fg_color
-                        };
-                        ui.colored_label(colour, message);
+                    if let Some(all) = &loaded
+                        && !all.is_empty()
+                    {
+                        ui.add_space(10.0);
+                        ui.weak(format!("{} DLLs loaded between them", all.len()));
+                        dll_table(ui, all);
                     }
                 }
             });
     });
 
     outcome.get()
+}
+
+/// The game's processes: one row each, in columns with names at the top.
+///
+/// **A table, not the report's `grid`.** Every row here holds the same four
+/// short facts, which is the one shape a `Grid` reads worst: it has no header,
+/// so `nice` and `cpus` had to be spelled out in every single cell, and a
+/// column of `nice 0 / nice 0 / nice 0` is a column that says nothing four
+/// times. A header says it once and the rows become numbers you can compare
+/// down the column, which is the entire reason to look at this list.
+///
+/// **It does not scroll.** The tree is a handful of processes and it is the
+/// context for the DLL list underneath — which pid loaded what. Context that
+/// scrolls away with the thing it explains is not context.
+#[cfg(feature = "gui")]
+fn process_table(ui: &mut egui::Ui, found: &[crate::engine::running::Process]) {
+    use egui_extras::{Column, TableBuilder};
+
+    // Measured, never a constant: the font size is the user's setting, and a
+    // row height guessed at 18px clips its own text the moment they enlarge it.
+    let row = ui.text_style_height(&egui::TextStyle::Monospace);
+    TableBuilder::new(ui)
+        .id_salt("processes")
+        .striped(true)
+        // Inline rather than scrolled — see above.
+        .vscroll(false)
+        .column(Column::auto().at_least(56.0))
+        .column(Column::remainder().at_least(120.0).clip(true))
+        .column(Column::auto().at_least(44.0))
+        .column(Column::auto().at_least(90.0))
+        .header(row + 4.0, |mut header| {
+            for title in ["pid", "process", "nice", "cpus"] {
+                header.col(|ui| {
+                    ui.label(egui::RichText::new(title).weak());
+                });
+            }
+        })
+        .body(|body| {
+            body.rows(row, found.len(), |mut r| {
+                let p = &found[r.index()];
+                r.col(|ui| {
+                    ui.monospace(p.pid.to_string());
+                });
+                r.col(|ui| {
+                    ui.monospace(&p.name).on_hover_text(&p.name);
+                });
+                r.col(|ui| {
+                    ui.monospace(p.nice.to_string());
+                });
+                r.col(|ui| {
+                    ui.monospace(&p.cpus);
+                });
+            });
+        });
+}
+
+/// Every library the tree has mapped, one per line.
+///
+/// **Virtualised, which is the point of a table here rather than striping.**
+/// `body.rows` builds only the rows on screen, so this stays the same cost at
+/// a hundred DLLs and at a thousand — and a game past its loading screen has
+/// hundreds. The stripes are what make a wall of near-identical paths
+/// readable across, which a plain column of monospace lines was not.
+///
+/// It takes whatever height is left, because a list cut off at a round number
+/// looks like a list that ended.
+#[cfg(feature = "gui")]
+fn dll_table(ui: &mut egui::Ui, all: &[String]) {
+    use egui_extras::{Column, TableBuilder};
+
+    let row = ui.text_style_height(&egui::TextStyle::Monospace);
+    TableBuilder::new(ui)
+        .id_salt("dlls")
+        .striped(true)
+        .auto_shrink([false, false])
+        .column(Column::remainder())
+        .body(|body| {
+            body.rows(row, all.len(), |mut r| {
+                let path = &all[r.index()];
+                r.col(|ui| {
+                    ui.monospace(path);
+                });
+            });
+        });
+}
+
+/// The two lists in the running window, which the report harness cannot reach.
+///
+/// `watch` owns an eframe run of its own around a live child process, so
+/// nothing above the two table functions is testable from here. They take a
+/// bare `&mut Ui` precisely so this much is.
+#[cfg(all(test, feature = "gui"))]
+mod running_window {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::NodeT;
+
+    /// Every piece of text on screen.
+    ///
+    /// `label()` alone is not enough here, and the difference is worth writing
+    /// down: egui gives an interactive widget an accesskit *label* but plain
+    /// text a *value*, and these two tables are made entirely of plain text —
+    /// so the first version of this collected nothing and read exactly like
+    /// "the table drew nothing at all".
+    ///
+    /// The `TextRun` skip matters too. Every piece of text is in the tree
+    /// twice, once as the widget and once as the run of glyphs inside it, so
+    /// counting without this says everything appears two times.
+    fn labels(h: &Harness<'_>) -> Vec<String> {
+        h.root()
+            .children_recursive()
+            .filter(|n| n.accesskit_node().role() != egui::accesskit::Role::TextRun)
+            .filter_map(|n| {
+                let node = n.accesskit_node();
+                node.label().or_else(|| node.value()).map(|l| l.to_string())
+            })
+            .collect()
+    }
+
+    fn process(pid: u32, name: &str, nice: i64) -> crate::engine::running::Process {
+        crate::engine::running::Process {
+            pid,
+            name: name.to_string(),
+            nice,
+            threads: 1,
+            cpus: "0-15".to_string(),
+        }
+    }
+
+    #[test]
+    fn the_column_names_are_said_once_and_the_values_stand_alone() {
+        // The grid it replaced had no header, so every cell carried its own
+        // caption: `nice 0` beside `nice 0` beside `nice 0`. The regression to
+        // guard is a value re-acquiring its label.
+        let found = vec![process(4242, "Hades.exe", 0), process(4243, "wineserver", 5)];
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(600.0, 300.0))
+            .build_ui(move |ui| process_table(ui, &found));
+        h.run_steps(2);
+
+        let seen = labels(&h);
+        for column in ["pid", "process", "nice", "cpus"] {
+            assert_eq!(
+                seen.iter().filter(|l| l.as_str() == column).count(),
+                1,
+                "`{column}` should be named once, in the header:\n{}",
+                seen.join("\n")
+            );
+        }
+        assert!(seen.iter().any(|l| l == "4242"), "the pids are there:\n{}", seen.join("\n"));
+        assert!(
+            !seen.iter().any(|l| l.starts_with("nice ")),
+            "no cell should repeat its own column name:\n{}",
+            seen.join("\n")
+        );
+    }
+
+    #[test]
+    fn a_long_dll_list_only_builds_the_rows_that_are_on_screen() {
+        // Why this is a table and not a striped column: a game past its
+        // loading screen maps hundreds of libraries, and the old code laid out
+        // every one of them every frame. `body.rows` builds the visible ones.
+        let all: Vec<String> =
+            (0..4000).map(|i| format!("C:\\windows\\system32\\lib{i:04}.dll")).collect();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(600.0, 300.0))
+            .build_ui(move |ui| dll_table(ui, &all));
+        h.run_steps(2);
+
+        let seen = labels(&h);
+        let rows = seen.iter().filter(|l| l.ends_with(".dll")).count();
+        assert!(rows > 0, "the top of the list should be drawn");
+        assert!(
+            rows < 200,
+            "a 300px window built {rows} of 4000 rows — the list is not virtualised"
+        );
+        assert!(
+            seen.iter().any(|l| l.ends_with("lib0000.dll")),
+            "and it starts at the start:\n{}",
+            seen.iter().take(5).cloned().collect::<Vec<_>>().join("\n")
+        );
+    }
 }
 
 /// The small amount of styling that makes egui's defaults look deliberate.

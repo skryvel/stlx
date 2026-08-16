@@ -5,6 +5,12 @@ edition = "2024"
 
 [dependencies]
 eframe = { version = "0.36.1", optional = true }
+# Tables, and nothing else from it: `default-features = false` drops the image,
+# svg, syntax-highlighting and date-picker loaders, which are the whole reason
+# this crate has a reputation for weight. What is left is `Table`, which egui
+# proper does not have — a `Grid` cannot align columns it has not measured, and
+# measuring every row means painting every row.
+egui_extras = { version = "0.36.1", default-features = false, optional = true }
 keyvalues-parser = "0.2.4"
 # Only for signal handling: Steam's Stop button has nothing to reach while the
 # inspector window is open (see src/signals.rs), and std exposes no way to
@@ -21,7 +27,7 @@ toml = "1.1.4"
 # static musl binary cannot dlopen, so a static build WITH the gui feature
 # compiles and then fails at runtime. Better to exclude it deliberately.
 default = ["gui"]
-gui = ["dep:eframe"]
+gui = ["dep:eframe", "dep:egui_extras"]
 
 [profile.release]
 strip = true
