@@ -178,6 +178,26 @@ pub fn set_env_keeping_previous(
     }
 }
 
+/// Add or remove a program from "opens with the game", at this scope.
+///
+/// A toggle, like the row commands: the caller does not have to know which
+/// direction it is going, and the two directions cannot disagree about what
+/// counts as "already there".
+pub fn toggle_with_game(config: &mut Config, game: &str, scope: Scope, program: &str) -> bool {
+    let settings = scoped(config, game, scope);
+    match settings.with_game.iter().position(|p| p == program) {
+        Some(at) => {
+            settings.with_game.remove(at);
+            prune(config, game);
+            false
+        }
+        None => {
+            settings.with_game.push(program.to_string());
+            true
+        }
+    }
+}
+
 /// Drop a game's section once it holds nothing.
 ///
 /// An empty `[games.440]` is harmless but it is also a lie: it says somebody
@@ -834,6 +854,26 @@ mod tests {
         swap_env(&mut c, "440", Scope::Game, "RUST_LOG");
 
         assert!(!c.resolve("440").env.contains_key("RUST_LOG"), "off means off");
+    }
+
+    #[test]
+    fn what_opens_with_the_game_is_remembered_per_scope() {
+        // The point of it being a setting rather than a decision: a wheel
+        // panel belongs with a racing game every time, and being asked again
+        // on the next launch is what buttons exist to stop.
+        let mut c = Config::new();
+        assert!(toggle_with_game(&mut c, "440", Scope::Game, "/usr/bin/oversteer"));
+        assert_eq!(c.games["440"].with_game, ["/usr/bin/oversteer"]);
+        assert!(c.defaults.with_game.is_empty(), "this game, not every game");
+
+        let resolved = c.resolve("440");
+        assert_eq!(
+            resolved.with_game.as_ref().map(|r| r.value.clone()),
+            Some(vec!["/usr/bin/oversteer".to_string()])
+        );
+
+        assert!(!toggle_with_game(&mut c, "440", Scope::Game, "/usr/bin/oversteer"));
+        assert!(c.games.is_empty(), "the last setting leaves no trace");
     }
 
     #[test]

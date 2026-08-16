@@ -85,13 +85,7 @@ enum Act {
 /// What came back out of the window.
 pub struct Decision {
     pub outcome: Outcome,
-    /// Programs to start WITH the game and end when it does.
-    ///
-    /// Paths rather than pids, because they have not been started yet: "open
-    /// with the game" means when the game opens, not when the button is
-    /// pressed. Pressing it while still reading the report used to launch a
-    /// wheel tool over the top of the report.
-    pub with_game: Vec<String>,
+
     /// Whether to leave a snapshot behind.
     ///
     /// The window can only ever turn this OFF: it starts from the caller's
@@ -136,7 +130,7 @@ pub fn show(
     };
 
     let app = Inspector::new(snap, mode, editing, save, probe, &ui_state);
-    let with_game = std::rc::Rc::clone(&app.with_game);
+
     // The window runs on this thread; results come back through shared cells
     // rather than return values, so hold a handle to each before the app is
     // moved into the closure.
@@ -167,7 +161,7 @@ pub fn show(
         outcome: decision.get(),
         save: save.get(),
         edited: edited.borrow_mut().take(),
-        with_game: with_game.borrow().clone(),
+
     })
 }
 
@@ -226,8 +220,7 @@ struct Inspector {
     pad: crate::engine::gamepad::Reader,
     /// Sections the reader has explicitly opened or shut.
     board: Board,
-    /// Programs to start when the game does, and end when it ends.
-    with_game: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+
     /// Programs installed on this machine that stlx can hand off to.
     ///
     /// Read once, at construction: `PATH` does not change while a window is
@@ -327,7 +320,7 @@ impl Inspector {
             pad: crate::engine::gamepad::Reader::open(&probe),
             pad_seen: None,
             dlls: None,
-            with_game: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
+
             helpers,
             board: Board::new(
                 ui_state.collapsed.clone(),
@@ -398,7 +391,7 @@ impl Inspector {
                         // the button that ends the window: something waiting
                         // to be closed with the game means the game is
                         // watched, whichever of these was pressed.
-                        let owed = !self.with_game.borrow().is_empty();
+                        let owed = self.owes_a_closing();
                         if ui.button("  Continue  ").clicked() {
                             self.decision
                                 .set(if owed { Outcome::Watch } else { Outcome::Continue });
@@ -544,19 +537,21 @@ impl Inspector {
                             // know about a flag to reach the button that
                             // explains what the flag is for. Pressing it now
                             // asks for the watching, and says so.
-                            let queued =
-                                self.with_game.borrow().contains(&program);
+                            // A toggle, drawn as one. It was a button whose
+                            // LABEL flipped, which shows the next action and
+                            // hides the current state — you could not tell
+                            // whether it was on without pressing it. Same
+                            // highlight the scope selector uses, for the same
+                            // reason.
+                            let queued = self.opens_with_game(&program);
                             if ui
-                                .button(if queued {
-                                    "not with the game"
-                                } else {
-                                    "open with the game"
-                                })
+                                .selectable_label(queued, "with the game")
                                 .on_hover_text(if queued {
-                                    "no longer opens when the game does"
+                                    "opens when the game starts and closes when it exits — \
+                                     press to stop that"
                                 } else {
-                                    "opens WHEN the game starts, and closes when it exits — \
-                                     the launch will be watched so that it can be"
+                                    "open it WHEN the game starts, and close it when the game \
+                                     exits; the launch will be watched so that it can be"
                                 })
                                 .clicked()
                             {
@@ -578,6 +573,24 @@ impl Inspector {
             });
         });
         act
+    }
+
+    /// Is this program set to open with the game, at any scope?
+    fn opens_with_game(&self, program: &str) -> bool {
+        self.editing.as_ref().is_some_and(|e| {
+            e.config
+                .resolve(&self.key)
+                .with_game
+                .is_some_and(|r| r.value.iter().any(|p| p == program))
+        })
+    }
+
+    /// Does this launch owe something a closing? Then it has to be watched,
+    /// whichever button ends the window.
+    fn owes_a_closing(&self) -> bool {
+        self.editing
+            .as_ref()
+            .is_some_and(|e| e.config.resolve(&self.key).with_game.is_some())
     }
 
     /// What is on screen: the truth, or the version safe to paste.
@@ -1510,20 +1523,36 @@ impl Inspector {
                     // starts — pressing it while still reading the report
                     // opened a wheel tool over the top of the report, which
                     // is the opposite of what it says.
+                    // A setting, not a decision for this launch: a wheel panel
+                    // belongs with a racing game every time, and being asked
+                    // again on the next launch is the thing buttons exist to
+                    // stop. Undo covers it for free, because config is one
+                    // value we own.
                     When::WithGame => {
-                        let already = self.with_game.borrow().contains(&program);
-                        if already {
-                            self.with_game.borrow_mut().retain(|p| *p != program);
-                            (true, format!("{program} will no longer open with the game"))
-                        } else {
-                            self.with_game.borrow_mut().push(program.clone());
-                            (
+                        self.checkpoint();
+                        let scope = self.editor.scope;
+                        let added = self.editing.as_mut().map(|editing| {
+                            crate::render::edit::toggle_with_game(
+                                &mut editing.config,
+                                &self.key,
+                                scope,
+                                &program,
+                            )
+                        });
+                        self.save();
+                        match added {
+                            Some(true) => (
                                 true,
                                 format!(
-                                    "{program} will open when the game does, and close with \
-                                     it — so this launch will be watched"
+                                    "{program} will open with the game, for {} — so this \
+                                     launch will be watched",
+                                    scope.label()
                                 ),
-                            )
+                            ),
+                            Some(false) => {
+                                (true, format!("{program} will no longer open with the game"))
+                            }
+                            None => (false, "no settings file to remember that in".to_string()),
                         }
                     }
                     When::Alongside | When::Instead => {
@@ -3961,7 +3990,8 @@ mod window {
         for expected in [
             "open winetricks",
             "open oversteer",
-            "open with the game",
+            // A toggle now, showing its state rather than its next action.
+            "with the game",
             "stop and open",
             "  Continue and watch  ",
         ] {
@@ -3976,7 +4006,7 @@ mod window {
         // while a game is running, and a button that makes no sense is worse
         // than one that is missing.
         assert_eq!(
-            labels.iter().filter(|l| *l == "open with the game").count(),
+            labels.iter().filter(|l| *l == "with the game").count(),
             1,
             "only the tool it makes sense for:\n{}",
             labels.join("\n")

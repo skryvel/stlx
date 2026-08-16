@@ -185,7 +185,8 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
 
     let mut cancelled = false;
     let mut watch = parsed.options.watch;
-    // Programs to start with the game and end when it ends.
+    // Programs to start with the game and end when it ends. From config, so
+    // it is remembered rather than asked for on every launch.
     let mut with_game: Vec<String> = Vec::new();
     // The prefix, for the ones that read it, and what this game is filed
     // under — both live inside the guarded block where the snapshot exists.
@@ -347,7 +348,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
                     // `--help`.
                     watch = watch || decision.outcome == stlx::render::gui::Outcome::Watch;
                     save = decision.save;
-                    with_game = decision.with_game;
+
                     // The whole reason the window hands config back: an edit
                     // made in front of a waiting game applies to THAT game,
                     // not to the next one (spec §3).
@@ -385,6 +386,17 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
         // Only when the service was actually asked for: without it nothing is
         // listening, and a button that fails every time it is pressed is
         // worse than one that is not there.
+        // Read after any edit the window made, so ticking a tool applies to
+        // the launch that is about to happen rather than the next one.
+        with_game = settings
+            .with_game
+            .as_ref()
+            .map(|r| r.value.clone())
+            .unwrap_or_default();
+        // Something that must be closed with the game means the game is
+        // watched, whichever button ended the window.
+        watch = watch || !with_game.is_empty();
+
         #[cfg(feature = "gui")]
         {
             watch_key = snap.key.clone();
