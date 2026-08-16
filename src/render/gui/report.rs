@@ -1379,6 +1379,31 @@ impl Inspector {
                 }
                 self.save();
             }
+            Act::Wrap(program) => {
+                self.checkpoint();
+                let scope = self.editor.scope;
+                let mut now_on = false;
+                if let Some(editing) = self.editing.as_mut() {
+                    now_on = crate::render::edit::toggle_wrapper(
+                        &mut editing.config,
+                        &self.key,
+                        scope,
+                        &program,
+                    );
+                }
+                self.save();
+                // The direction, not the button: pressing something called
+                // "run this through gamemoderun" and reading "saved" leaves
+                // you checking whether it went on or off.
+                self.notice = Some((
+                    true,
+                    if now_on {
+                        format!("this launch now runs through {program} — from the NEXT launch")
+                    } else {
+                        format!("{program} removed from this launch")
+                    },
+                ));
+            }
             Act::Open(target) => {
                 // Scrubbed on the way to the notice, never on the way to
                 // xdg-open: `<home>/…` is not a path anything can open, and a
@@ -1833,6 +1858,18 @@ impl Inspector {
         let mut rows: Vec<Row> = self
             .pairs(&which)
             .map(|(truth, shown)| {
+                // A wrapper first: it is the only kind of offer that changes
+                // the command rather than the environment, and a fact carrying
+                // one carries nothing else.
+                if let Some(program) = &shown.wrapper {
+                    return Row::wrap(
+                        &shown.what,
+                        &shown.detail,
+                        program,
+                        self.wrapped_by(program),
+                    )
+                    .worrying(shown.concern.as_deref());
+                }
                 let row = match (&shown.offer, &truth.path) {
                     // The engine attached a variable that would change this
                     // fact, so the row IS that variable — and every command
@@ -1872,6 +1909,23 @@ impl Inspector {
         rows.extend(self.override_rows(overrides));
 
         rows_section(ui, title, &self.filter, &rows, true, true, &self.board)
+    }
+
+    /// Is this launch already running through that program?
+    ///
+    /// From the config as it stands right now, not from the snapshot: the
+    /// snapshot describes the launch as resolved before this window opened, so
+    /// a wrapper added thirty seconds ago is not in it — and a row still
+    /// offering to add what you just added is the same broken-tool feeling as
+    /// "Changed by stlx (0)" above a change you just made.
+    fn wrapped_by(&self, program: &str) -> bool {
+        self.editing.as_ref().is_some_and(|e| {
+            e.config
+                .resolve(&self.key)
+                .wrappers
+                .as_ref()
+                .is_some_and(|w| w.value.iter().any(|p| p == program))
+        })
     }
 
     /// Variables in this launch that override what a section just reported.

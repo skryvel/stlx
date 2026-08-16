@@ -120,6 +120,8 @@ pub(crate) enum Act {
     /// narrow on purpose: a path the report is already showing as empty, on an
     /// explicit press, and never over an existing file.
     Create(PathBuf, Option<PathBuf>),
+    /// Put a program in front of this launch, or take it back out.
+    Wrap(String),
     /// Run a reconstructed command. `Review` only — see `perform`.
     Run(String),
 }

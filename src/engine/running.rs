@@ -497,70 +497,82 @@ mod change_tests {
     /// sequence, like the signal tests.
     #[test]
     fn reading_and_changing_agree_with_the_kernel() {
+        // Against a real `/proc`, because a fixture is only as right as my
+        // idea of the format — the first version of that fixture put `nice`
+        // one field early and agreed with itself.
+        //
+        // **On a child, not on ourselves.** These calls are per-THREAD and
+        // reach every thread of the process, so renicing and pinning the test
+        // binary reached whatever else libtest was running at that moment.
+        // That was a real flake, and the fix is also more honest: the window
+        // only ever changes somebody ELSE's processes.
         let root = real_root();
-        let me = std::process::id();
-        let Some(mine) = tree(&root, me).into_iter().find(|p| p.pid == me) else {
-            // A restricted namespace with no readable /proc. Nothing to
-            // check, and nothing to fail.
+        let mut child = match std::process::Command::new("sleep").arg("30").spawn() {
+            Ok(c) => c,
+            // No `sleep`, no test. Nothing here is worth a fixture.
+            Err(_) => return,
+        };
+        let pid = child.id();
+
+        let found = tree(&root, pid).into_iter().find(|p| p.pid == pid);
+        let Some(mine) = found else {
+            // A restricted namespace with no readable /proc.
+            let _ = child.kill();
+            let _ = child.wait();
             return;
         };
-        assert!(!mine.name.is_empty());
+        assert_eq!(mine.name, "sleep", "the name comes from its own argument vector");
 
-        // What the reader says, against the file it read it from — the
-        // fixture is only as right as my idea of the format, and the first
-        // version of it put `nice` one field early and agreed with itself.
-        let expected_nice = std::fs::read_to_string("/proc/self/stat")
-            .ok()
-            .and_then(|s| s.rsplit_once(')').map(|(_, rest)| rest.to_string()))
-            .and_then(|rest| rest.split_whitespace().nth(16).and_then(|n| n.parse::<i64>().ok()));
-        if let Some(expected) = expected_nice {
-            assert_eq!(mine.nice, expected, "nice should be the field the kernel calls nice");
-        }
-        let expected_cpus = std::fs::read_to_string("/proc/self/status")
-            .ok()
-            .and_then(|s| {
-                s.lines()
-                    .find(|l| l.starts_with("Cpus_allowed_list:"))
-                    .and_then(|l| l.split_once(':'))
-                    .map(|(_, v)| v.trim().to_string())
-            });
-        if let Some(expected) = &expected_cpus {
-            assert_eq!(&mine.cpus, expected);
-        }
+        // What the reader says, against the files it read it from.
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        let expected_nice: i64 = stat
+            .rsplit_once(')')
+            .unwrap()
+            .1
+            .split_whitespace()
+            .nth(16)
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(mine.nice, expected_nice, "nice is the field the kernel calls nice");
 
-        // Pinning, then put the machine back the way it was found.
-        let changed = set_cpus(&root, me, "0");
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+        let expected_cpus = status
+            .lines()
+            .find(|l| l.starts_with("Cpus_allowed_list:"))
+            .and_then(|l| l.split_once(':'))
+            .map(|(_, v)| v.trim().to_string())
+            .unwrap();
+        assert_eq!(mine.cpus, expected_cpus);
+
+        let changed = set_cpus(&root, pid, "0");
         assert!(changed.threads >= 1, "{changed:?}");
-        assert_eq!(tree(&root, me).into_iter().find(|p| p.pid == me).unwrap().cpus, "0");
-        set_cpus(&root, me, &mine.cpus);
+        assert_eq!(tree(&root, pid).into_iter().find(|p| p.pid == pid).unwrap().cpus, "0");
 
-        nice_goes_up_freely_and_says_why_it_cannot_go_down(&root, me, mine.nice);
-    }
-
-    fn nice_goes_up_freely_and_says_why_it_cannot_go_down(root: &Path, me: u32, before: i64) {
         // Upwards only. Going down needs a capability this has no business
         // holding, and a test that needs privileges is a test nobody runs.
-        let target = (before + 1).min(19) as i32;
-        let changed = set_nice(root, me, target);
+        let target = (mine.nice + 1).min(19) as i32;
+        let changed = set_nice(&root, pid, target);
         assert!(changed.threads >= 1, "at least this thread: {changed:?}");
         assert!(changed.refused.is_none(), "raising nice needs nothing: {changed:?}");
-
-        let after = tree(root, me).into_iter().find(|p| p.pid == me).unwrap().nice;
-        assert_eq!(after, target as i64, "what was set is what is read back");
+        assert_eq!(
+            tree(&root, pid).into_iter().find(|p| p.pid == pid).unwrap().nice,
+            target as i64,
+            "what was set is what is read back"
+        );
 
         // Refused rather than swallowed: "set to -5" when the kernel said no
         // is exactly the quiet lie this codebase exists to avoid.
-        let down = set_nice(root, me, -5);
-        match down.refused {
-            Some(why) => assert!(why.contains("CAP_SYS_NICE"), "say what is missing: {why}"),
-            // Running with CAP_SYS_NICE is legitimate; put it back.
-            None => {
-                set_nice(root, me, before as i32);
-            }
+        let down = set_nice(&root, pid, -5);
+        if let Some(why) = down.refused {
+            assert!(why.contains("CAP_SYS_NICE"), "say what is missing: {why}");
         }
+
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
-    #[test]
+        #[test]
     fn a_list_naming_nothing_is_refused_rather_than_applied() {
         let changed = set_cpus(&real_root(), std::process::id(), "nonsense");
         assert_eq!(changed.threads, 0, "nothing was touched");

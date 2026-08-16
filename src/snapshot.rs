@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever the document shape changes. Old snapshots are DISCARDED,
 /// never migrated — they are derived and disposable (spec §5.1).
-pub const SCHEMA_VERSION: u32 = 15;
+pub const SCHEMA_VERSION: u32 = 16;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -220,6 +220,19 @@ pub struct Fact {
     /// one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub example: Option<String>,
+
+    /// A program that would change this fact by wrapping the launch.
+    ///
+    /// The wrapper equivalent of `offer`, and separate from it because the two
+    /// edit different things: `offer` sets a variable, this puts a program in
+    /// front of the command. gamemode is the case that needed it — its entire
+    /// job is the settings the power section reports, so the offer belongs on
+    /// the rows saying what those settings currently are.
+    ///
+    /// Set only where the program is really on this machine. An offer to run
+    /// through something that is not installed is a button that fails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrapper: Option<String>,
 }
 
 impl Fact {
@@ -232,6 +245,7 @@ impl Fact {
             offer: None,
             path: None,
             example: None,
+            wrapper: None,
         }
     }
 

@@ -93,6 +93,10 @@ pub fn watch(
     // again, which is also how you ask "has it loaded that yet".
     let mut processes: Option<Vec<crate::engine::running::Process>> = None;
     let mut loaded: Option<Vec<String>> = None;
+    // The same files the report read before the launch, read again now. That
+    // pair IS the answer to "did gamemode do anything" — one reading alone
+    // never is, because whatever it changed it also changes back.
+    let mut power: Vec<(String, String)> = Vec::new();
     let mut nice = String::new();
     let mut cpus = String::new();
     let mut applied: Option<(bool, String)> = None;
@@ -230,6 +234,7 @@ pub fn watch(
                             all.dedup();
                             processes = Some(found);
                             loaded = Some(all);
+                            power = crate::engine::power::live(&root);
                         }
                         if let Some(found) = &processes {
                             ui.weak(format!(
@@ -285,6 +290,17 @@ pub fn watch(
                         }
                     }
 
+                    if !power.is_empty() {
+                        ui.add_space(6.0);
+                        ui.weak("while it runs");
+                        grid(ui, "live-power", 2, |ui| {
+                            for (what, value) in &power {
+                                label_cell(ui, what);
+                                ui.monospace(value);
+                                ui.end_row();
+                            }
+                        });
+                    }
                     if let Some(found) = &processes {
                         ui.add_space(6.0);
                         process_table(ui, found);

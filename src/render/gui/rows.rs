@@ -72,6 +72,11 @@ pub(crate) enum Value {
     },
     /// An environment variable, and what may be done about it.
     Var { key: String, value: String, settable: Settable },
+    /// A program that would go in FRONT of the launch, and whether it does.
+    ///
+    /// Not a `Var`: a wrapper is not set to a value, it is in the list or it
+    /// is not, so there is one command and it goes both ways.
+    Wrap { program: String, applied: bool },
 }
 
 impl Row {
@@ -92,7 +97,7 @@ impl Row {
                 let p = std::path::Path::new(value);
                 (p.is_absolute() && p.exists()).then_some(p)
             }
-            Value::Text | Value::Note => None,
+            Value::Text | Value::Note | Value::Wrap { .. } => None,
         }
     }
 
@@ -135,6 +140,16 @@ impl Row {
         example: Option<std::path::PathBuf>,
     ) -> Self {
         Row::new(label, display, Value::Place { path: path.into(), example })
+    }
+
+    /// A row offering to put a program in front of the launch.
+    pub(crate) fn wrap(
+        label: impl Into<String>,
+        display: impl Into<String>,
+        program: &str,
+        applied: bool,
+    ) -> Self {
+        Row::new(label, display, Value::Wrap { program: program.to_string(), applied })
     }
 
     pub(crate) fn var(key: &str, display: impl Into<String>, value: &str, settable: Settable) -> Self {
@@ -289,12 +304,20 @@ pub(crate) const COMMANDS: &[Command] = &[
             Value::Var { key, value, settable: Settable::Offer } => {
                 Some(format!("set {key}={value} in settings"))
             }
+            // The same key, because it is the same gesture: put this in
+            // settings, or take it back out.
+            Value::Wrap { program, applied } => Some(if *applied {
+                format!("stop running this launch through {program}")
+            } else {
+                format!("run this launch through {program}")
+            }),
             _ => None,
         },
         act: |r| match &r.value {
             Value::Var { key, value, settable: Settable::Theirs | Settable::Offer } => {
                 Some(Act::Promote(key.clone(), value.clone()))
             }
+            Value::Wrap { program, .. } => Some(Act::Wrap(program.clone())),
             _ => None,
         },
     },

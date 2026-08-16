@@ -56,6 +56,7 @@ pub fn inspect(input: &LaunchInput) -> Vec<Fact> {
             offer: None,
             path: None,
             example: None,
+            wrapper: None,
         },
     });
 

@@ -50,6 +50,7 @@ pub fn inspect(input: &LaunchInput) -> (Vec<Fact>, Vec<EngineError>) {
             offer: None,
             path: None,
             example: None,
+            wrapper: None,
         });
     }
 
@@ -89,6 +90,7 @@ fn ntsync(input: &LaunchInput) -> Fact {
             offer: None,
             path: None,
             example: None,
+            wrapper: None,
         },
     }
 }
@@ -118,6 +120,7 @@ fn open_files(input: &LaunchInput) -> Option<Fact> {
         offer: None,
         path: None,
         example: None,
+        wrapper: None,
     })
 }
 
@@ -217,6 +220,7 @@ fn cmdline(input: &LaunchInput) -> Vec<Fact> {
             offer: None,
             path: None,
             example: None,
+            wrapper: None,
         });
     }
     out

@@ -23,7 +23,55 @@ pub fn inspect(input: &LaunchInput, graphics: &Graphics, filesystems: &[Filesyst
     cpu(input, &mut out);
     gpu(input, graphics, &mut out);
     disks(input, filesystems, &mut out);
+    gamemode(input, &mut out);
     out
+}
+
+/// The program whose entire job is the settings above.
+///
+/// **Offered here rather than in Tools, because it is not a tool.** A tool runs
+/// beside the game; gamemode goes in FRONT of it, and what it changes is the
+/// governor and the GPU level this section has just finished reporting. Put it
+/// anywhere else and it is a thing you have to already know about; put it here
+/// and it is the answer to the row above it.
+///
+/// Attached only when `gamemoderun` is really on `PATH`, the same rule as the
+/// `MANGOHUD=1` offer: an offer to run through something that is not installed
+/// is a button that fails.
+///
+/// It says nothing about whether gamemode will *help*. That depends on what
+/// its config asks for, which is the user's, and this tool does not guess at
+/// outcomes it cannot read.
+fn gamemode(input: &LaunchInput, out: &mut Vec<Fact>) {
+    // Skipped entirely when the section found nothing: an offer with no
+    // context is an advertisement.
+    if out.is_empty() {
+        return;
+    }
+    let Some(found) = on_path(input, "gamemoderun") else { return };
+
+    out.push(Fact {
+        wrapper: Some("gamemoderun".to_string()),
+        ..Fact::plain(
+            "gamemode",
+            format!("installed at {found} — it would raise these while the game runs"),
+        )
+    });
+}
+
+/// The first match on the launch's own `PATH`.
+///
+/// The launch's, not this process's: a game started under Flatpak or through a
+/// wrapper has a different one, and what matters is whether the program will
+/// be found when the command runs.
+fn on_path(input: &LaunchInput, program: &str) -> Option<String> {
+    input
+        .env
+        .get("PATH")?
+        .split(':')
+        .filter(|d| !d.is_empty() && d.starts_with('/'))
+        .map(|d| format!("{d}/{program}"))
+        .find(|p| input.resolve(p).is_file())
 }
 
 /// The scaling governor, the driver behind it, and how hard it is being asked
@@ -192,10 +240,58 @@ fn queue(input: &LaunchInput, name: &str, attr: &str) -> Option<String> {
 }
 
 fn read(input: &LaunchInput, path: &str) -> Option<String> {
-    std::fs::read_to_string(input.resolve(path))
+    read_at(&input.fs_root, path)
+}
+
+fn read_at(root: &std::path::Path, path: &str) -> Option<String> {
+    std::fs::read_to_string(root.join(path.trim_start_matches('/')))
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+}
+
+/// The settings that something else may have changed since the launch began.
+///
+/// **The reason the report records a baseline at all.** gamemode raises the
+/// governor when the game starts and puts it back when it ends, and by the
+/// time anybody looks there is nothing left to see — so this reads the same
+/// files WHILE the game runs, and the two together are the only way to know
+/// whether anything actually did what it said it would.
+///
+/// Only the ones that move. Disk schedulers and SMT do not change under a
+/// game, and a list of unchanging rows would bury the three that do.
+pub fn live(root: &std::path::Path) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut add = |what: &str, path: &str| {
+        if let Some(v) = read_at(root, path) {
+            out.push((what.to_string(), v));
+        }
+    };
+    add("governor", "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor");
+    add(
+        "energy preference",
+        "/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference",
+    );
+    add("boost", "/sys/devices/system/cpu/cpufreq/boost");
+    add("platform profile", "/sys/firmware/acpi/platform_profile");
+
+    // Whichever cards exist, found the same way the GPU section finds them —
+    // by asking sysfs rather than by assuming card0.
+    if let Ok(entries) = std::fs::read_dir(root.join("sys/class/drm")) {
+        let mut cards: Vec<String> = entries
+            .filter_map(|e| e.ok())
+            .filter_map(|e| e.file_name().to_str().map(str::to_string))
+            .filter(|n| n.starts_with("card") && !n.contains('-'))
+            .collect();
+        cards.sort();
+        for card in cards {
+            let path = format!("/sys/class/drm/{card}/device/power_dpm_force_performance_level");
+            if let Some(v) = read_at(root, &path) {
+                out.push((card, format!("dpm {v}")));
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -347,6 +443,81 @@ mod tests {
         let facts = inspect(&input(&root), &Graphics::default(), std::slice::from_ref(&fs));
         let disk = find(&facts, "nvme0n1p2 (game)");
         assert_eq!(disk.detail, "none  (solid state)", "the chosen one is the bracketed one");
+    }
+
+    #[test]
+    fn gamemode_is_offered_beside_the_settings_it_would_change() {
+        // Not in Tools: gamemode goes in FRONT of the game rather than beside
+        // it, and what it changes is the governor this section just reported.
+        let root = scratch("gamemode");
+        cpufreq(&root, "amd-pstate-epp", "powersave");
+        put(root.as_path(), "/usr/bin/gamemoderun", "#!/bin/sh");
+
+        let mut i = input(&root);
+        i.env.insert("PATH".to_string(), "/usr/bin".to_string());
+
+        let offer = find(&inspect(&i, &Graphics::default(), &[]), "gamemode").clone();
+        assert_eq!(offer.wrapper.as_deref(), Some("gamemoderun"));
+    }
+
+    #[test]
+    fn gamemode_that_is_not_installed_is_not_offered() {
+        // The same rule as the MANGOHUD=1 offer: a button that runs something
+        // absent is worse than no button.
+        let root = scratch("nogamemode");
+        cpufreq(&root, "amd-pstate-epp", "powersave");
+
+        let mut i = input(&root);
+        i.env.insert("PATH".to_string(), "/usr/bin".to_string());
+
+        let facts = inspect(&i, &Graphics::default(), &[]);
+        assert!(facts.iter().all(|f| f.what != "gamemode"), "{facts:?}");
+    }
+
+    #[test]
+    fn an_offer_with_no_section_to_sit_in_is_not_made() {
+        // On a machine with no cpufreq the section is empty, and a lone row
+        // saying "gamemode is installed" is an advertisement rather than an
+        // answer to anything.
+        let root = scratch("advert");
+        put(root.as_path(), "/usr/bin/gamemoderun", "#!/bin/sh");
+
+        let mut i = input(&root);
+        i.env.insert("PATH".to_string(), "/usr/bin".to_string());
+
+        assert!(inspect(&i, &Graphics::default(), &[]).is_empty());
+    }
+
+    #[test]
+    fn the_live_reading_is_the_same_files_the_baseline_came_from() {
+        // One reading never answers "did gamemode do anything", because
+        // whatever it changed it also changes back. The pair does.
+        let root = scratch("live");
+        cpufreq(&root, "amd-pstate-epp", "powersave");
+        put(root.as_path(), "/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference", "power");
+        put(root.as_path(), "/sys/class/drm/card1/device/power_dpm_force_performance_level", "auto");
+        // Not a card: a connector, which shares the directory.
+        put(root.as_path(), "/sys/class/drm/card1-DP-1/status", "connected");
+
+        let before = live(&root);
+        assert_eq!(
+            before,
+            vec![
+                ("governor".to_string(), "powersave".to_string()),
+                ("energy preference".to_string(), "power".to_string()),
+                ("card1".to_string(), "dpm auto".to_string()),
+            ],
+            "connectors are not cards"
+        );
+
+        // Something raises them while the game runs.
+        put(root.as_path(), "/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference", "performance");
+        put(root.as_path(), "/sys/class/drm/card1/device/power_dpm_force_performance_level", "high");
+
+        let during = live(&root);
+        assert_ne!(before, during, "the whole point is that this can differ");
+        assert_eq!(during[1].1, "performance");
+        assert_eq!(during[2].1, "dpm high");
     }
 
     #[test]

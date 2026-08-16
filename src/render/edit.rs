@@ -71,6 +71,34 @@ pub fn set_env(config: &mut Config, game: &str, scope: Scope, key: &str, value: 
     scoped(config, game, scope).env.insert(key.to_string(), value.to_string());
 }
 
+/// Put a program in front of the launch, or take it back out.
+///
+/// **One gesture in both directions, like every other edit here.** A wrapper
+/// is a thing you try — gamemode on, look, gamemode off — and two separate
+/// commands for that would be two things to find rather than one to press
+/// twice.
+///
+/// Appended rather than prepended: wrappers run outermost-first, and something
+/// already in the list was put there deliberately and by hand, so a new one
+/// goes inside it rather than in front of it.
+///
+/// Returns whether the program is now in the list, so the caller can say which
+/// direction it just went.
+pub fn toggle_wrapper(config: &mut Config, game: &str, scope: Scope, program: &str) -> bool {
+    let settings = scoped(config, game, scope);
+    match settings.wrappers.iter().position(|w| w == program) {
+        Some(at) => {
+            settings.wrappers.remove(at);
+            prune(config, game);
+            false
+        }
+        None => {
+            settings.wrappers.push(program.to_string());
+            true
+        }
+    }
+}
+
 pub fn unset_env(config: &mut Config, game: &str, scope: Scope, key: &str) {
     let settings = scoped(config, game, scope);
     settings.env.remove(key);
@@ -801,6 +829,34 @@ fn value_widget(ui: &mut egui::Ui, id: &str, kind: Option<&Kind>, value: &mut St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wrapper_goes_on_and_comes_back_off_with_the_same_press() {
+        // A wrapper is a thing you try — gamemode on, look, gamemode off —
+        // so it is one gesture rather than two commands to find.
+        let mut c = Config::new();
+
+        assert!(toggle_wrapper(&mut c, "440", Scope::Game, "gamemoderun"));
+        assert_eq!(c.games["440"].wrappers, ["gamemoderun"]);
+
+        assert!(!toggle_wrapper(&mut c, "440", Scope::Game, "gamemoderun"));
+        assert!(
+            !c.games.contains_key("440"),
+            "and the game's entry goes with it, rather than staying as an empty table"
+        );
+    }
+
+    #[test]
+    fn a_new_wrapper_goes_inside_the_ones_already_there() {
+        // Wrappers run outermost-first, and anything already in the list was
+        // put there by hand and deliberately. A new one must not silently
+        // take precedence over it.
+        let mut c = Config::new();
+        c.defaults.wrappers = vec!["strace".into()];
+
+        toggle_wrapper(&mut c, "440", Scope::Default, "gamemoderun");
+        assert_eq!(c.defaults.wrappers, ["strace", "gamemoderun"]);
+    }
 
     #[test]
     fn off_is_a_and_b_with_nothing_on_the_other_side() {

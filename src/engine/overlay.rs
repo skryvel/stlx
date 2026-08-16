@@ -57,6 +57,7 @@ pub fn inspect(input: &LaunchInput, chain: &[ChainLink]) -> Vec<Fact> {
                 .then(|| ("MANGOHUD".to_string(), "1".to_string())),
             path: None,
             example: None,
+            wrapper: None,
         },
     }];
 

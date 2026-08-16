@@ -51,6 +51,7 @@ pub fn inspect(input: &LaunchInput, chain: &[ChainLink]) -> Vec<Fact> {
             )),
             path: None,
             example: None,
+            wrapper: None,
         },
         (None, None) => return Vec::new(),
     });
