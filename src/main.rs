@@ -260,7 +260,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
             Vec::new()
         };
 
-        let (mut input, mut snap, mut env_for_exec, settings) = resolve_launch(
+        let (mut input, mut snap, mut env_for_exec, mut settings) = resolve_launch(
             &command,
             parsed.options.redact,
             &cfg,
@@ -275,43 +275,6 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
         // cannot usefully start yet, holding it is the whole point, and the
         // gate exists for exactly the moments nobody is at the keyboard.
         //
-        // Fail-open is structural here. The gate needs a window to be visible
-        // and skippable as §11.3 demands, so a window that cannot open means
-        // no gate — the launch proceeds rather than being held invisibly.
-        // Gates come from flags OR config; flags do not disable a configured
-        // gate, they add to it.
-        let mut conditions = Vec::new();
-        let mut deadline = settings.gate_timeout_secs.as_ref().map(|r| r.value).unwrap_or(0);
-        #[allow(unused_assignments)]
-        if parsed.options.wait_vr.is_some()
-            || settings.wait_for_vr.as_ref().is_some_and(|r| r.value)
-        {
-            conditions.push(stlx::engine::gate::Condition::Vr);
-        }
-        if let Some(secs) = parsed.options.wait_vr {
-            deadline = deadline.max(secs);
-        }
-        if let Some(want) = settings.wait_for_input.as_ref() {
-            let name = (!want.value.is_empty()).then(|| want.value.clone());
-            conditions.push(stlx::engine::gate::Condition::Input(name));
-        }
-        if let Some((secs, ref name)) = parsed.options.wait_input {
-            conditions.push(stlx::engine::gate::Condition::Input(name.clone()));
-            deadline = deadline.max(secs);
-        }
-        if !conditions.is_empty() && deadline == 0 {
-            deadline = stlx::cli::DEFAULT_WAIT_VR_SECS;
-        }
-        if !conditions.is_empty() {
-            // A gate holds the launch for minutes, which is the longest stlx
-            // is ever unstoppable through Steam. It needs the handlers too.
-            stlx::signals::install();
-            run_gate(&input, conditions, deadline, &mut cancelled);
-            if cancelled {
-                return;
-            }
-        }
-
         if show_window {
             // A failure to open a window — no display, no GL, running over
             // SSH — must not hold the game hostage. Report and fall through
@@ -353,7 +316,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
                     // not to the next one (spec §3).
                     if let Some(edited) = decision.edited {
                         cfg = edited;
-                        (input, snap, env_for_exec, _) = resolve_launch(
+                        (input, snap, env_for_exec, settings) = resolve_launch(
                             &command,
                             parsed.options.redact,
                             &cfg,
@@ -373,6 +336,53 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
 
         if cancelled {
             return;
+        }
+
+        // AFTER the window, which is where the decision is made.
+        //
+        // It ran before, and that was wrong three ways. The report is what
+        // says whether a VR runtime is active and why it is not, so being made
+        // to wait for one before being allowed to look at the answer is
+        // backwards. Cancelling meant having already waited out the deadline
+        // for a launch that was never going to happen. And worst: `wait for
+        // VR` is a SETTING, so the switch that turns the waiting off sat
+        // behind the waiting — the same trap as needing to know about a flag
+        // to reach the button that explains the flag.
+        //
+        // Fail-open is structural here. The gate needs a window to be visible
+        // and skippable as §11.3 demands, so a window that cannot open means
+        // no gate — the launch proceeds rather than being held invisibly.
+        // Gates come from flags OR config; flags do not disable a configured
+        // gate, they add to it.
+        let mut conditions = Vec::new();
+        let mut deadline = settings.gate_timeout_secs.as_ref().map(|r| r.value).unwrap_or(0);
+        if parsed.options.wait_vr.is_some()
+            || settings.wait_for_vr.as_ref().is_some_and(|r| r.value)
+        {
+            conditions.push(stlx::engine::gate::Condition::Vr);
+        }
+        if let Some(secs) = parsed.options.wait_vr {
+            deadline = deadline.max(secs);
+        }
+        if let Some(want) = settings.wait_for_input.as_ref() {
+            let name = (!want.value.is_empty()).then(|| want.value.clone());
+            conditions.push(stlx::engine::gate::Condition::Input(name));
+        }
+        if let Some((secs, ref name)) = parsed.options.wait_input {
+            conditions.push(stlx::engine::gate::Condition::Input(name.clone()));
+            deadline = deadline.max(secs);
+        }
+        if !conditions.is_empty() && deadline == 0 {
+            deadline = stlx::cli::DEFAULT_WAIT_VR_SECS;
+        }
+        if !conditions.is_empty() {
+            // A gate holds the launch for minutes, which is the longest stlx
+            // is ever unstoppable through Steam. It needs the handlers too.
+            stlx::signals::install();
+            run_gate(&input, conditions, deadline, &mut cancelled);
+            if cancelled {
+                return;
+            }
         }
 
         // LAST, so it describes the launch after every edit (spec §3) — and
@@ -1024,18 +1034,23 @@ fn supervise(
     // Two hundred lines is what a person scrolls; the count beside them says
     // how much went past.
     let tail = stlx::engine::output::Tail::new(200);
+    let (drained, wait_for_drain) = std::sync::mpsc::channel();
+    let mut readers = 0;
     for (stream, is_err) in [
         (child.stdout.take().map(Box::new).map(|s| s as Box<dyn std::io::Read + Send>), false),
         (child.stderr.take().map(Box::new).map(|s| s as Box<dyn std::io::Read + Send>), true),
     ] {
         let Some(stream) = stream else { continue };
         let tail = std::sync::Arc::clone(&tail);
+        let drained = drained.clone();
+        readers += 1;
         std::thread::spawn(move || {
             if is_err {
                 stlx::engine::output::tee(stream, true, &mut std::io::stderr(), &tail);
             } else {
                 stlx::engine::output::tee(stream, false, &mut std::io::stdout(), &tail);
             }
+            let _ = drained.send(());
         });
     }
 
@@ -1082,6 +1097,22 @@ fn supervise(
         // ignore — the program having closed itself is fine.
         unsafe { libc::kill(helper.id() as i32, libc::SIGTERM) };
         let _ = helper.wait();
+    }
+
+    // Let the readers finish before this process goes.
+    //
+    // `exit` does not wait for threads, so the last thing a game printed —
+    // which is the whole reason anybody reads a crash log — was being lost
+    // between the child exiting and stlx following it. Caught by the test
+    // that says nothing is swallowed, intermittently, which is the only way
+    // this kind of thing ever announces itself.
+    //
+    // BOUNDED, because EOF is not guaranteed: a grandchild that inherited the
+    // pipe and outlived the game — wine leaves a wineserver behind — holds the
+    // write end open forever, and stlx hanging after the game has ended would
+    // be a worse failure than a truncated tail.
+    for _ in 0..readers {
+        let _ = wait_for_drain.recv_timeout(std::time::Duration::from_secs(2));
     }
 
     let code = status.ok().and_then(|s| s.code()).unwrap_or(0);

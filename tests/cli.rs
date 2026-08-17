@@ -459,6 +459,24 @@ fn a_watched_game_still_reports_its_own_exit_status() {
     assert_eq!(ok.status.code(), Some(0));
 }
 
+/// A gate holds the launch, and a gate that cannot be seen does not hold it.
+///
+/// Fail-open is structural: §11.3 wants the wait visible and skippable, so a
+/// machine with no display gets no gate rather than an invisible one. Pinned
+/// here because it is the difference between "waiting for VR" and "Steam
+/// appears to have hung", and the failure is silent by nature.
+#[test]
+fn a_gate_with_no_window_to_show_it_in_does_not_hold_the_launch() {
+    let started = std::time::Instant::now();
+    let out = run_stlx(&["snap", "--no-save", "--wait-vr", "600", "sh", "-c", "exit 5"], &[]);
+
+    assert_eq!(out.status.code(), Some(5), "the game ran");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(30),
+        "it waited out a ten-minute deadline it could not show anybody"
+    );
+}
+
 /// Watching reads the game's output, and must not be where it goes to die.
 ///
 /// A Steam launch's stdout IS Steam's console log, and that log is where every

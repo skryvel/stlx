@@ -55,12 +55,34 @@ fn gamemode(input: &LaunchInput, out: &mut Vec<Fact>) {
     if out.is_empty() {
         return;
     }
-    let Some(found) = on_path(input, "gamemoderun") else { return };
+    // **Whether it is already in this launch is knowable, and from one place.**
+    // `gamemoderun` is nine lines of shell whose entire content is
+    // `LD_PRELOAD=libgamemodeauto.so.0` and then `exec` — read on this machine
+    // rather than taken from documentation. So by the time stlx runs inside
+    // `%command%` the wrapper has already replaced itself and there is nothing
+    // in the chain to find; what is left, and what actually decides it, is the
+    // variable. That makes this true however gamemode got there — a wrapper in
+    // Steam's launch options, a desktop file, or somebody's shell.
+    let preloaded = input
+        .env
+        .get("LD_PRELOAD")
+        .is_some_and(|v| v.contains("libgamemodeauto"));
 
-    out.push(Fact {
-        wrapper: Some("gamemoderun".to_string()),
-        ..Fact::plain("gamemode", format!("installed at {found}"))
-    });
+    if preloaded {
+        // No offer: it is already on, and a button saying "run this through
+        // gamemoderun" beside a row saying it already does is the sort of
+        // thing that makes somebody press it twice.
+        out.push(Fact::plain(
+            "gamemode",
+            "in this launch — libgamemodeauto is preloaded, so it will be asked for",
+        ));
+    } else {
+        let Some(found) = on_path(input, "gamemoderun") else { return };
+        out.push(Fact {
+            wrapper: Some("gamemoderun".to_string()),
+            ..Fact::plain("gamemode", format!("not in this launch; installed at {found}"))
+        });
+    }
 
     match gamemode_config(input) {
         Some((file, settings)) => out.push(Fact {
@@ -538,7 +560,10 @@ mod tests {
         i.env.insert("HOME".to_string(), "/home/me".to_string());
 
         let facts = inspect(&i, &Graphics::default(), &[]);
-        assert_eq!(find(&facts, "gamemode").detail, "installed at /usr/bin/gamemoderun");
+        assert_eq!(
+            find(&facts, "gamemode").detail,
+            "not in this launch; installed at /usr/bin/gamemoderun"
+        );
 
         let asks = find(&facts, "gamemode asks for");
         assert!(
@@ -582,6 +607,42 @@ mod tests {
 
         let place = find(&inspect(&i, &Graphics::default(), &[]), "gamemode config (none yet)").clone();
         assert_eq!(place.path.as_deref(), Some("/home/me/.config/gamemode.ini"));
+    }
+
+    #[test]
+    fn gamemode_already_in_the_launch_is_reported_rather_than_offered() {
+        // `gamemoderun` is nine lines of shell that set LD_PRELOAD and `exec`,
+        // so by the time stlx runs there is nothing left in the chain to find
+        // — the variable is what is there and what actually decides it. Which
+        // also makes this right when gamemode arrived some other way.
+        let root = scratch("gm-on");
+        cpufreq(&root, "amd-pstate-epp", "powersave");
+        put(root.as_path(), "/usr/bin/gamemoderun", "#!/bin/sh");
+
+        let mut i = input(&root);
+        i.env.insert("PATH".to_string(), "/usr/bin".to_string());
+        i.env.insert("LD_PRELOAD".to_string(), "libgamemodeauto.so.0:libsomething.so".to_string());
+
+        let gm = find(&inspect(&i, &Graphics::default(), &[]), "gamemode").clone();
+        assert!(gm.detail.starts_with("in this launch"), "{}", gm.detail);
+        assert!(
+            gm.wrapper.is_none(),
+            "offering to add what is already there is how somebody adds it twice"
+        );
+    }
+
+    #[test]
+    fn some_other_preload_is_not_gamemode() {
+        let root = scratch("gm-otherpreload");
+        cpufreq(&root, "amd-pstate-epp", "powersave");
+        put(root.as_path(), "/usr/bin/gamemoderun", "#!/bin/sh");
+
+        let mut i = input(&root);
+        i.env.insert("PATH".to_string(), "/usr/bin".to_string());
+        i.env.insert("LD_PRELOAD".to_string(), "/usr/lib/libmangohud.so".to_string());
+
+        let gm = find(&inspect(&i, &Graphics::default(), &[]), "gamemode").clone();
+        assert_eq!(gm.wrapper.as_deref(), Some("gamemoderun"), "still an offer");
     }
 
     #[test]
