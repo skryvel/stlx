@@ -28,8 +28,16 @@ pub fn wait_for(
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             // Room for the buttons that fix what it is waiting for.
-            .with_inner_size([460.0, 260.0])
-            .with_resizable(false)
+            //
+            // **Resizable, and a minimum rather than a fixed size.** This
+            // window used to hold one heading and two buttons and could be
+            // pinned to the pixel; it now holds however many remedies are
+            // installed, a result line, and a command to copy. Content that
+            // outgrows a window nobody can resize is content nobody can reach
+            // — and the one thing you cannot do here is scroll to it, because
+            // the launch is waiting.
+            .with_inner_size([520.0, 340.0])
+            .with_min_inner_size([420.0, 220.0])
             .with_title("Waiting — stlx"),
         ..Default::default()
     };
@@ -95,92 +103,102 @@ impl eframe::App for Gate {
         }
         let remaining = self.deadline.saturating_sub(elapsed).as_secs();
 
+        // The same spacing as the other two windows. Three windows from one
+        // program with three different ideas of how far apart things go reads
+        // as three programs.
+        presentable(ui);
+
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.add_space(8.0);
-            let (title, detail) = match &self.pending {
-                Some(c) => (c.describe(), c.detail()),
-                None => ("Ready".to_string(), ""),
-            };
-            ui.heading(title);
-            ui.add_space(4.0);
-            ui.label(detail);
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(format!("continuing anyway in {remaining}s"));
-            });
-            // What would satisfy this, if anything here can.
-            //
-            // The gate exists because something is not ready; a gate that can
-            // only say so is a gate that makes you alt-tab to fix it. The
-            // commonest reason a VR launch waits is that nobody started the
-            // runtime, and it is right here.
-            let remedies = match &self.pending {
-                Some(c) => c.remedies(&self.env_snapshot),
-                None => Vec::new(),
-            };
-            if !remedies.is_empty() {
-                ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                    for remedy in &remedies {
-                        let asked = self.started_here.contains(&remedy.name);
-                        let button = ui.add_enabled(
-                            !asked,
-                            egui::Button::new(format!("  Start {}  ", remedy.name)),
-                        );
-                        if button
-                            .on_hover_text(format!(
-                                "{}\n\nthe wait ends by itself once it is up",
-                                remedy.command()
-                            ))
-                            .clicked()
-                        {
-                            self.started_here.push(remedy.name.clone());
-                            self.said = Some(crate::engine::gate::start(remedy));
-                        }
-                    }
+            // And it scrolls, so a machine with several runtimes installed
+            // cannot push `Continue anyway` off the bottom. That button is
+            // the launch's escape hatch and must always be reachable.
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ui.add_space(8.0);
+                let (title, detail) = match &self.pending {
+                    Some(c) => (c.describe(), c.detail()),
+                    None => ("Ready".to_string(), ""),
+                };
+                ui.heading(title);
+                ui.add_space(4.0);
+                ui.label(detail);
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(format!("continuing anyway in {remaining}s"));
                 });
-                if let Some((ok, message)) = &self.said {
-                    let colour = if *ok {
-                        ui.visuals().weak_text_color()
-                    } else {
-                        ui.visuals().error_fg_color
-                    };
-                    ui.colored_label(colour, message);
-                }
-                // Said here rather than hidden behind a checkbox: this window
-                // is where somebody learns there IS a permanent answer, and
-                // the next launch is where they want it already applied.
+                // What would satisfy this, if anything here can.
                 //
-                // A one-off rather than a stlx setting, for the module case:
-                // no amount of design makes loading one not need a password,
-                // and being asked for one at the start of every game is worse
-                // than typing a line once. `modules-load.d` is the real answer
-                // to "I should just automate that".
-                if let Some(once) = remedies[0].permanently() {
-                    ui.add_space(4.0);
-                    ui.weak("so it does not happen again:");
+                // The gate exists because something is not ready; a gate that can
+                // only say so is a gate that makes you alt-tab to fix it. The
+                // commonest reason a VR launch waits is that nobody started the
+                // runtime, and it is right here.
+                let remedies = match &self.pending {
+                    Some(c) => c.remedies(&self.env_snapshot),
+                    None => Vec::new(),
+                };
+                if !remedies.is_empty() {
+                    ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                        ui.monospace(&once);
-                        if ui.small_button("copy").clicked() {
-                            ui.ctx().copy_text(once.clone());
+                        for remedy in &remedies {
+                            let asked = self.started_here.contains(&remedy.name);
+                            let button = ui.add_enabled(
+                                !asked,
+                                egui::Button::new(format!("  Start {}  ", remedy.name)),
+                            );
+                            if button
+                                .on_hover_text(format!(
+                                    "{}\n\nthe wait ends by itself once it is up",
+                                    remedy.command()
+                                ))
+                                .clicked()
+                            {
+                                self.started_here.push(remedy.name.clone());
+                                self.said = Some(crate::engine::gate::start(remedy));
+                            }
                         }
                     });
+                    if let Some((ok, message)) = &self.said {
+                        let colour = if *ok {
+                            ui.visuals().weak_text_color()
+                        } else {
+                            ui.visuals().error_fg_color
+                        };
+                        ui.colored_label(colour, message);
+                    }
+                    // Said here rather than hidden behind a checkbox: this window
+                    // is where somebody learns there IS a permanent answer, and
+                    // the next launch is where they want it already applied.
+                    //
+                    // A one-off rather than a stlx setting, for the module case:
+                    // no amount of design makes loading one not need a password,
+                    // and being asked for one at the start of every game is worse
+                    // than typing a line once. `modules-load.d` is the real answer
+                    // to "I should just automate that".
+                    if let Some(once) = remedies[0].permanently() {
+                        ui.add_space(4.0);
+                        ui.weak("so it does not happen again:");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                            ui.monospace(&once);
+                            if ui.small_button("copy").clicked() {
+                                ui.ctx().copy_text(once.clone());
+                            }
+                        });
+                    }
                 }
-            }
 
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui.button("  Continue anyway  ").clicked() {
-                    self.outcome.set(WaitOutcome::ContinueAnyway);
-                    ui.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-                if ui.button("  Cancel  ").clicked() {
-                    self.outcome.set(WaitOutcome::Cancel);
-                    ui.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("  Continue anyway  ").clicked() {
+                        self.outcome.set(WaitOutcome::ContinueAnyway);
+                        ui.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    if ui.button("  Cancel  ").clicked() {
+                        self.outcome.set(WaitOutcome::Cancel);
+                        ui.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                });
             });
         });
 

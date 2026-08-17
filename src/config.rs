@@ -384,6 +384,74 @@ start_for_gate = ["wivrn.service"]
     }
 
     #[test]
+    fn a_config_using_every_setting_loads_and_is_not_moved_aside() {
+        // **`deny_unknown_fields` makes a serde mistake destructive.** A key
+        // this file cannot parse does not warn: the whole config is renamed
+        // out of the way and the launch runs with none of it. That is right —
+        // silently ignoring half of somebody's settings would be worse — but
+        // it means one wrong `#[serde(...)]` costs a reader everything they
+        // configured, and they would find out at a game launch.
+        //
+        // So every setting appears here, written the way somebody would type
+        // it, through the REAL loader rather than `from_str`. Adding a field
+        // without adding it here leaves that field untested; adding it wrongly
+        // fails on the line below rather than on somebody's machine.
+        let text = r#"
+version = 1
+
+[defaults]
+wrappers = ["gamemoderun"]
+with_game = ["/usr/bin/oversteer"]
+wait_for_vr = true
+wait_for_input = "Logitech"
+wait_for_module = "hid_logitech_new"
+start_for_gate = ["wivrn.service"]
+gate_timeout_secs = 180
+
+[defaults.env]
+MANGOHUD = "1"
+
+[defaults.alt]
+PROTON_LOG = "1"
+
+[[defaults.tools]]
+name = "protontricks"
+run = "protontricks"
+
+[games."813780"]
+compat_tool = "proton-cachyos-11.0-20260703-slr-x86_64"
+
+[games."813780".env]
+RUST_LOG = "trace"
+
+[[games."813780".tools]]
+name = "UEVR"
+run = "/home/me/uevr/UEVRInjector.exe"
+args = ["--attach"]
+what = "VR injector"
+during = true
+"#;
+        let path = scratch("everything");
+        std::fs::write(&path, text).unwrap();
+
+        let (cfg, outcome) = load(&path, 0);
+        assert_eq!(outcome, LoadOutcome::Loaded, "a config using every setting must load");
+        assert!(path.exists(), "and must still be where the reader left it");
+
+        // And it round-trips: what is written back is what can be read again,
+        // which is what every edit made in the window depends on.
+        let again: Config = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(again, cfg);
+
+        let mine = again.resolve("813780");
+        assert_eq!(mine.tools.len(), 2, "defaults' tools plus the game's");
+        assert_eq!(mine.wait_for_module.as_ref().unwrap().value, "hid_logitech_new");
+        assert_eq!(mine.start_for_gate.as_ref().unwrap().value, ["wivrn.service"]);
+        assert_eq!(mine.env["RUST_LOG"].value, "trace");
+        assert_eq!(mine.env["MANGOHUD"].value, "1", "and the default survives beside it");
+    }
+
+    #[test]
     fn absent_config_is_not_an_error() {
         let (cfg, outcome) = load(Path::new("/nonexistent/stlx/config.toml"), 0);
         assert_eq!(outcome, LoadOutcome::Absent);
