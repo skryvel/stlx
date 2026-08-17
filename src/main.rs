@@ -372,6 +372,13 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
             conditions.push(stlx::engine::gate::Condition::Input(name.clone()));
             deadline = deadline.max(secs);
         }
+        if let Some(want) = settings.wait_for_module.as_ref().filter(|r| !r.value.is_empty()) {
+            conditions.push(stlx::engine::gate::Condition::Module(want.value.clone()));
+        }
+        if let Some((secs, ref name)) = parsed.options.wait_module {
+            conditions.push(stlx::engine::gate::Condition::Module(name.clone()));
+            deadline = deadline.max(secs);
+        }
         if !conditions.is_empty() && deadline == 0 {
             deadline = stlx::cli::DEFAULT_WAIT_VR_SECS;
         }
@@ -389,7 +396,15 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
                 && let Some(units) = settings.start_for_gate.as_ref()
             {
                 for unit in &units.value {
-                    let (ok, message) = stlx::engine::gate::start(unit);
+                    // Units only. A module needs a password, and asking for
+                    // one before a window has even opened — with nothing on
+                    // screen saying why — is the wrong shape entirely; that
+                    // one is a button, and a line for `modules-load.d`.
+                    let remedy = stlx::engine::gate::Remedy {
+                        name: unit.clone(),
+                        how: stlx::engine::gate::How::Unit(unit.clone()),
+                    };
+                    let (ok, message) = stlx::engine::gate::start(&remedy);
                     if !ok {
                         eprintln!("stlx: {message}");
                     }
@@ -1165,6 +1180,7 @@ fn usage_to(out: &mut impl std::io::Write) {
          \u{20}                                               showing what it is doing\n  \
          stlx controller [SECONDS]                       what your controller actually sends\n\n  \
          --wait-vr [SECONDS]            hold until a VR runtime is ready (default 120)\n  \
-         --wait-input [SECONDS|NAME]    hold until a controller is attached"
+         --wait-input [SECONDS|NAME]    hold until a controller is attached\n  \
+         --wait-module NAME             hold until a kernel module is loaded"
     );
 }

@@ -139,6 +139,13 @@ pub struct Settings {
     /// Hold until a controller is attached. Empty string means any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_for_input: Option<String>,
+    /// Hold until a kernel module is loaded — `"hid_logitech_new"`.
+    ///
+    /// The case waiting for the DEVICE cannot cover: a wheel with its proper
+    /// driver missing still shows up, bound to `hid-generic`, so a gate
+    /// watching for the device is satisfied while force feedback is not there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_for_module: Option<String>,
     /// Seconds a gate may hold a launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_timeout_secs: Option<u64>,
@@ -218,6 +225,10 @@ impl Config {
                 self.defaults.wait_for_input.clone(),
                 game.and_then(|g| g.wait_for_input.clone()),
             ),
+            wait_for_module: pick(
+                self.defaults.wait_for_module.clone(),
+                game.and_then(|g| g.wait_for_module.clone()),
+            ),
             gate_timeout_secs: pick(
                 self.defaults.gate_timeout_secs,
                 game.and_then(|g| g.gate_timeout_secs),
@@ -246,6 +257,7 @@ pub struct ResolvedSettings {
     pub wait_for_vr: Option<Resolved<bool>>,
     pub start_for_gate: Option<Resolved<Vec<String>>>,
     pub wait_for_input: Option<Resolved<String>>,
+    pub wait_for_module: Option<Resolved<String>>,
     pub gate_timeout_secs: Option<Resolved<u64>>,
 }
 

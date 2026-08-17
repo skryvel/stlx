@@ -43,6 +43,8 @@ pub struct Options {
     /// matches part of a device name, so one wheel can be waited on
     /// specifically rather than any controller.
     pub wait_input: Option<(u64, Option<String>)>,
+    /// `--wait-module hid_logitech_new`, with the usual deadline.
+    pub wait_module: Option<(u64, String)>,
 }
 
 impl Default for Options {
@@ -54,6 +56,7 @@ impl Default for Options {
             watch: false,
             wait_vr: None,
             wait_input: None,
+            wait_module: None,
         }
     }
 }
@@ -168,6 +171,21 @@ pub fn parse(argv: &[OsString]) -> Result<Parsed, String> {
                     }
                     _ => {
                         options.wait_input = Some((DEFAULT_WAIT_VR_SECS, None));
+                        i += 1;
+                    }
+                }
+            }
+            "--wait-module" => {
+                // A name is required: there is no sensible default module,
+                // and guessing one would hold a launch on something nobody
+                // asked for.
+                match argv.get(i + 1).map(|v| v.to_string_lossy().into_owned()) {
+                    Some(name) if !name.starts_with("--") && !name.starts_with('/') => {
+                        options.wait_module = Some((DEFAULT_WAIT_VR_SECS, name));
+                        i += 2;
+                    }
+                    _ => {
+                        warnings.push("--wait-module needs a module name; ignoring".to_string());
                         i += 1;
                     }
                 }
@@ -314,6 +332,24 @@ mod tests {
         let o = parse(&osv(&["stlx", "/bin/game"])).unwrap().options;
         assert_eq!(o.wait_vr, None);
         assert_eq!(o.wait_input, None);
+    }
+
+    #[test]
+    fn wait_module_needs_a_name_and_says_so_rather_than_guessing() {
+        // There is no sensible default module, and guessing one would hold a
+        // launch on something nobody asked for.
+        let named =
+            parse(&osv(&["stlx", "--wait-module", "hid_logitech_new", "/bin/game"])).unwrap();
+        assert_eq!(
+            named.options.wait_module,
+            Some((DEFAULT_WAIT_VR_SECS, "hid_logitech_new".to_string()))
+        );
+        assert_eq!(named.command, osv(&["/bin/game"]), "the game survives the flag");
+
+        let bare = parse(&osv(&["stlx", "--wait-module", "/bin/game"])).unwrap();
+        assert_eq!(bare.options.wait_module, None);
+        assert!(bare.warnings.iter().any(|w| w.contains("module name")), "{:?}", bare.warnings);
+        assert_eq!(bare.command, osv(&["/bin/game"]), "and so does the launch");
     }
 
     #[test]

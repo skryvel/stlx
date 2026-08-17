@@ -124,20 +124,20 @@ impl eframe::App for Gate {
                 ui.horizontal_wrapped(|ui| {
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                     for remedy in &remedies {
-                        let asked = self.started_here.iter().any(|u| u == remedy.unit);
+                        let asked = self.started_here.contains(&remedy.name);
                         let button = ui.add_enabled(
                             !asked,
                             egui::Button::new(format!("  Start {}  ", remedy.name)),
                         );
                         if button
                             .on_hover_text(format!(
-                                "systemctl --user start {}\n\nthe wait ends by itself once it                                  is up",
-                                remedy.unit
+                                "{}\n\nthe wait ends by itself once it is up",
+                                remedy.command()
                             ))
                             .clicked()
                         {
-                            self.started_here.push(remedy.unit.to_string());
-                            self.said = Some(crate::engine::gate::start(remedy.unit));
+                            self.started_here.push(remedy.name.clone());
+                            self.said = Some(crate::engine::gate::start(remedy));
                         }
                     }
                 });
@@ -149,14 +149,26 @@ impl eframe::App for Gate {
                     };
                     ui.colored_label(colour, message);
                 }
-                // Said once, here, rather than as a checkbox nobody reads:
-                // this window is where somebody learns the setting exists,
-                // and the next launch is where they want it to have applied.
-                ui.add_space(2.0);
-                ui.weak(format!(
-                    "to have this happen by itself: start_for_gate = [\"{}\"] in config",
-                    remedies[0].unit
-                ));
+                // Said here rather than hidden behind a checkbox: this window
+                // is where somebody learns there IS a permanent answer, and
+                // the next launch is where they want it already applied.
+                //
+                // A one-off rather than a stlx setting, for the module case:
+                // no amount of design makes loading one not need a password,
+                // and being asked for one at the start of every game is worse
+                // than typing a line once. `modules-load.d` is the real answer
+                // to "I should just automate that".
+                if let Some(once) = remedies[0].permanently() {
+                    ui.add_space(4.0);
+                    ui.weak("so it does not happen again:");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        ui.monospace(&once);
+                        if ui.small_button("copy").clicked() {
+                            ui.ctx().copy_text(once.clone());
+                        }
+                    });
+                }
             }
 
             ui.add_space(10.0);

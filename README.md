@@ -289,6 +289,25 @@ wait_for_input = "Logitech"
 PROTON_LOG = "1"
 ```
 
+A gate can also wait for a **kernel module**:
+
+```toml
+[games.813780]
+wait_for_module = "hid_logitech_new"
+```
+
+which is the case waiting for the *device* cannot cover — a Logitech wheel with
+its proper driver missing still appears, bound to `hid-generic`, so a gate
+watching for the device is satisfied while force feedback is not there. Read
+from `/proc/modules`, with `-` folded to `_` the way the kernel does.
+
+Loading a module needs `CAP_SYS_MODULE`, so the button asks for a password —
+and the window prints the line that stops it happening again:
+
+```sh
+echo hid_logitech_new | sudo tee /etc/modules-load.d/hid_logitech_new.conf
+```
+
 A gate can also **start what it is waiting for**. Forgetting to start the VR
 runtime is the commonest VR failure there is, so the waiting window offers a
 button for each runtime whose systemd user unit is installed — and

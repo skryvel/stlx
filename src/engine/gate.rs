@@ -26,12 +26,21 @@ pub enum Condition {
     /// Motivation: several games enumerate controllers once at startup and
     /// never notice one plugged in afterwards.
     Input(Option<String>),
+    /// A kernel module is loaded.
+    ///
+    /// The case waiting for a DEVICE cannot cover: a Logitech wheel with
+    /// `hid-logitech-hidpp` missing still appears, bound to `hid-generic`, so
+    /// a gate watching for the device is satisfied while force feedback does
+    /// not work. Out-of-tree modules are worse again — `new-lg4ff` does not
+    /// own the modalias, so udev never loads it and somebody has to remember.
+    Module(String),
 }
 
 impl Condition {
     pub fn met(&self, input: &LaunchInput) -> bool {
         match self {
             Condition::Vr => openxr_status(input).is_ready(),
+            Condition::Module(name) => loaded(input, name),
             Condition::Input(want) => {
                 let devices = crate::engine::input_devices::detect(input);
                 match want {
@@ -51,6 +60,7 @@ impl Condition {
             Condition::Vr => "No VR runtime yet".to_string(),
             Condition::Input(None) => "No controller attached".to_string(),
             Condition::Input(Some(name)) => format!("Waiting for a controller matching \"{name}\""),
+            Condition::Module(name) => format!("{name} is not loaded"),
         }
     }
 
@@ -63,6 +73,11 @@ impl Condition {
             Condition::Input(_) => {
                 "Some games enumerate controllers only at startup and never notice \
                  one connected later. Plug it in and this will continue by itself."
+            }
+            Condition::Module(_) => {
+                "The device may well be there without it, bound to a generic driver — \
+                 which is how a wheel ends up with no force feedback and nothing \
+                 saying why."
             }
         }
     }
@@ -80,10 +95,49 @@ pub fn first_unmet(conditions: &[Condition], input: &LaunchInput) -> Option<Cond
 /// runtime. This is the other half of the sentence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Remedy {
-    /// What to call it: `WiVRn`, `Monado`.
-    pub name: &'static str,
-    /// The systemd user unit that starts it.
-    pub unit: &'static str,
+    /// What to call it: `WiVRn`, `Monado`, `hid_logitech_new`.
+    pub name: String,
+    pub how: How,
+}
+
+/// The two shapes a fix takes, which differ in one way that matters: whether
+/// it asks for a password.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum How {
+    /// A systemd user unit. Ours to start, no privilege involved.
+    Unit(String),
+    /// `modprobe`, through `pkexec`, which will ask.
+    ///
+    /// Loading a module needs `CAP_SYS_MODULE` and no amount of design makes
+    /// that not true. A prompt is the honest form of it — and it is what
+    /// somebody is doing by hand today, with a terminal, at the point they
+    /// have already alt-tabbed away.
+    Module(String),
+}
+
+impl Remedy {
+    /// What pressing it will run, so the hover can say so.
+    pub fn command(&self) -> String {
+        match &self.how {
+            How::Unit(unit) => format!("systemctl --user start {unit}"),
+            How::Module(name) => format!("pkexec modprobe {name}"),
+        }
+    }
+
+    /// The one-off that makes this stop happening.
+    ///
+    /// `None` where there is nothing better to say than the button. For a
+    /// module there is: `modules-load.d` is the actual answer to "I should
+    /// just automate that", and it needs doing once rather than being asked
+    /// for a password at the start of every game.
+    pub fn permanently(&self) -> Option<String> {
+        match &self.how {
+            How::Unit(unit) => Some(format!("systemctl --user enable --now {unit}")),
+            How::Module(name) => Some(format!(
+                "echo {name} | sudo tee /etc/modules-load.d/{name}.conf"
+            )),
+        }
+    }
 }
 
 /// Known VR runtimes, by the unit that starts them.
@@ -97,10 +151,7 @@ pub struct Remedy {
 /// the binary directly gets a WiVRn that cannot set its own scheduling and has
 /// none of the isolation its packagers wrote down. Deferring to the unit is
 /// also what keeps this honest across distributions, since the unit is theirs.
-const RUNTIMES: &[Remedy] = &[
-    Remedy { name: "WiVRn", unit: "wivrn.service" },
-    Remedy { name: "Monado", unit: "monado.service" },
-];
+const RUNTIMES: &[(&str, &str)] = &[("WiVRn", "wivrn.service"), ("Monado", "monado.service")];
 
 impl Condition {
     /// What could be started to satisfy this, of the things installed here.
@@ -111,9 +162,19 @@ impl Condition {
             Condition::Input(_) => Vec::new(),
             Condition::Vr => RUNTIMES
                 .iter()
-                .filter(|r| unit_exists(input, r.unit))
-                .cloned()
+                .filter(|(_, unit)| unit_exists(input, unit))
+                .map(|(name, unit)| Remedy {
+                    name: name.to_string(),
+                    how: How::Unit(unit.to_string()),
+                })
                 .collect(),
+            // No installed-check: a module that is not on this machine fails
+            // at `modprobe` and says so in the words modprobe uses, which is
+            // better than a table here deciding what exists. Nothing to look
+            // it up in, either — modules live under a kernel version.
+            Condition::Module(name) => {
+                vec![Remedy { name: name.clone(), how: How::Module(name.clone()) }]
+            }
         }
     }
 }
@@ -140,16 +201,48 @@ fn unit_exists(input: &LaunchInput, unit: &str) -> bool {
 /// **Never fatal.** This is on the launch path, and a runtime that refuses to
 /// start is a reason to say so and go on waiting — the deadline still expires
 /// into a launch, as spec §11.3 requires.
-pub fn start(unit: &str) -> (bool, String) {
-    match std::process::Command::new("systemctl")
-        .args(["--user", "start", unit])
-        .status()
-    {
-        Ok(status) if status.success() => (true, format!("asked systemd to start {unit}")),
-        // The unit's own failure, which systemd has already logged properly.
-        Ok(status) => (false, format!("{unit} did not start ({status})")),
-        Err(e) => (false, format!("could not run systemctl: {e}")),
+pub fn start(remedy: &Remedy) -> (bool, String) {
+    let mut command = match &remedy.how {
+        How::Unit(unit) => {
+            let mut c = std::process::Command::new("systemctl");
+            c.args(["--user", "start", unit]);
+            c
+        }
+        How::Module(name) => {
+            let mut c = std::process::Command::new("pkexec");
+            c.args(["modprobe", name]);
+            c
+        }
+    };
+    match command.status() {
+        Ok(status) if status.success() => (true, format!("{} — done", remedy.command())),
+        // Its own failure, which systemd or modprobe has already reported in
+        // its own words. Repeating a guess at the cause here would be worse.
+        Ok(status) => (false, format!("{} failed ({status})", remedy.command())),
+        Err(e) => (false, format!("could not run {}: {e}", remedy.command())),
     }
+}
+
+/// Is this module loaded right now?
+///
+/// **`/proc/modules`, not `/sys/module`.** The sysfs tree is there for every
+/// module but its subdirectories are not readable by an ordinary user — `lsmod`
+/// itself prints a screen of "Permission denied" on this machine — while
+/// `/proc/modules` reads fine and its first field is the name.
+///
+/// Compared with `-` folded to `_`, because the kernel does: `hid-logitech-new`
+/// on a `modprobe` line is `hid_logitech_new` in this file, and a gate that
+/// missed on punctuation would wait forever for something already loaded.
+fn loaded(input: &LaunchInput, name: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(input.resolve("/proc/modules")) else {
+        // No readable /proc — a sandbox, a fixture that did not record one.
+        // Fail OPEN: an unanswerable condition must not hold a launch.
+        return true;
+    };
+    let wanted = name.replace('-', "_");
+    text.lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .any(|m| m.replace('-', "_") == wanted)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -270,7 +363,11 @@ mod tests {
         let found = Condition::Vr.remedies(&input_with(&[("HOME", "/home/u")], &root));
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].name, "WiVRn");
-        assert_eq!(found[0].unit, "wivrn.service", "the unit, never the binary");
+        assert_eq!(
+            found[0].how,
+            How::Unit("wivrn.service".into()),
+            "the unit, never the binary"
+        );
     }
 
     #[test]
@@ -279,7 +376,7 @@ mod tests {
         unit(&root, "/home/u/.config/systemd/user", "monado.service");
 
         let found = Condition::Vr.remedies(&input_with(&[("HOME", "/home/u")], &root));
-        assert_eq!(found.iter().map(|r| r.name).collect::<Vec<_>>(), ["Monado"]);
+        assert_eq!(found.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Monado"]);
     }
 
     #[test]
@@ -300,6 +397,68 @@ mod tests {
 
         let i = input_with(&[("HOME", "/home/u")], &root);
         assert!(Condition::Input(None).remedies(&i).is_empty());
+    }
+
+    #[test]
+    fn a_module_gate_matches_however_the_name_is_punctuated() {
+        // The kernel folds `-` to `_`, so `modprobe hid-logitech-new` shows up
+        // in /proc/modules as `hid_logitech_new`. A gate that missed on
+        // punctuation would wait forever for something already loaded.
+        let root = scratch("module");
+        let proc = root.join("proc");
+        std::fs::create_dir_all(&proc).unwrap();
+        std::fs::write(
+            proc.join("modules"),
+            "hid_logitech_new 86016 0 - Live 0x0000000000000000 (OE)\nsnd 172032 12 - Live 0x0\n",
+        )
+        .unwrap();
+        let i = input_with(&[], &root);
+
+        assert!(Condition::Module("hid_logitech_new".into()).met(&i));
+        assert!(Condition::Module("hid-logitech-new".into()).met(&i), "the other spelling");
+        assert!(!Condition::Module("hid_logitech_hidpp".into()).met(&i));
+        // Not a prefix match: `snd` must not be answered by `snd_hda_intel`.
+        assert!(!Condition::Module("snd_hda".into()).met(&i));
+    }
+
+    #[test]
+    fn a_module_gate_that_cannot_read_proc_does_not_hold_the_launch() {
+        // Fail open, like everything else on this path: a condition nobody can
+        // answer must not be one that waits forever.
+        let root = scratch("module-noproc");
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(Condition::Module("anything".into()).met(&input_with(&[], &root)));
+    }
+
+    #[test]
+    fn the_reader_agrees_with_this_machines_own_proc() {
+        // The fixture is only as right as my idea of the format. `/proc/self`
+        // is a module nothing has, and whatever `/proc/modules` lists first is
+        // one everything has.
+        let real = input_with(&[], std::path::Path::new("/"));
+        let Ok(text) = std::fs::read_to_string("/proc/modules") else { return };
+        let Some(first) = text.lines().next().and_then(|l| l.split_whitespace().next()) else {
+            return;
+        };
+        assert!(Condition::Module(first.to_string()).met(&real), "{first} is loaded");
+        assert!(!Condition::Module("stlx_not_a_module".into()).met(&real));
+    }
+
+    #[test]
+    fn a_module_is_fixed_by_a_press_now_and_a_line_once() {
+        // Loading one needs CAP_SYS_MODULE and no design makes that untrue, so
+        // the button asks — which is what somebody is doing by hand anyway.
+        // The permanent answer is the one that stops it happening again.
+        let root = scratch("module-remedy");
+        std::fs::create_dir_all(&root).unwrap();
+        let found = Condition::Module("hid_logitech_new".into())
+            .remedies(&input_with(&[], &root));
+
+        assert_eq!(found[0].command(), "pkexec modprobe hid_logitech_new");
+        assert_eq!(
+            found[0].permanently().as_deref(),
+            Some("echo hid_logitech_new | sudo tee /etc/modules-load.d/hid_logitech_new.conf")
+        );
     }
 
     fn scratch(name: &str) -> PathBuf {
