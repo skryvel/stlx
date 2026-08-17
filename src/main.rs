@@ -998,9 +998,19 @@ fn supervise(
     watching: Watching,
 ) {
     let started = std::time::Instant::now();
+    // Piped, so the window can show what the game says — and TEED straight
+    // back out below, because that output is Steam's console log and every
+    // existing bug report tells people to look there.
+    //
+    // A pipe holds 64KB and a process nobody drains blocks on `write`, so the
+    // reader threads below are not optional and are not conditional on
+    // anybody looking. That is also the only reason this is safe to do here
+    // and nowhere else: `exec` hands Steam's own descriptors to the game.
     let child = std::process::Command::new(&command[0])
         .args(&command[1..])
         .envs(env.iter().map(|(k, v)| (k, v)))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .spawn();
 
     let mut child = match child {
@@ -1010,6 +1020,24 @@ fn supervise(
             return;
         }
     };
+
+    // Two hundred lines is what a person scrolls; the count beside them says
+    // how much went past.
+    let tail = stlx::engine::output::Tail::new(200);
+    for (stream, is_err) in [
+        (child.stdout.take().map(Box::new).map(|s| s as Box<dyn std::io::Read + Send>), false),
+        (child.stderr.take().map(Box::new).map(|s| s as Box<dyn std::io::Read + Send>), true),
+    ] {
+        let Some(stream) = stream else { continue };
+        let tail = std::sync::Arc::clone(&tail);
+        std::thread::spawn(move || {
+            if is_err {
+                stlx::engine::output::tee(stream, true, &mut std::io::stderr(), &tail);
+            } else {
+                stlx::engine::output::tee(stream, false, &mut std::io::stdout(), &tail);
+            }
+        });
+    }
 
     // Started WITH the game, which is what the button says: these stay our
     // children on purpose, because we have to be able to end them.
@@ -1033,6 +1061,7 @@ fn supervise(
         watching.inside,
         watching.key,
         &watching.name,
+        &tail,
         watching.light,
     );
     if outcome == stlx::render::gui::Watched::Stop {

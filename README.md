@@ -174,6 +174,12 @@ Each one says what it does to the launch:
 - **instead of the game** — this game will not start. An instruction rather than
   a failure, so the cardinal rule permits it — and the button says so in words.
 
+While a game runs, **Continue and watch** keeps a second window open showing
+what it is saying — both streams, stderr in orange, stuck to the bottom. That
+output is *teed*, never captured: every line goes straight back out to Steam's
+console log as well, because that log is where every existing bug report tells
+people to look.
+
 Tools start through `systemd-run --user` where it exists, so they are not
 descendants of the launch. Valve's `reaper` makes itself a child subreaper, and
 anything left inside its tree keeps Steam showing the game as running.

@@ -5,6 +5,7 @@ pub mod commands;
 pub mod compat_tools;
 pub mod container;
 pub mod dxvk;
+pub mod output;
 pub mod power;
 pub mod env;
 pub mod filesystems;

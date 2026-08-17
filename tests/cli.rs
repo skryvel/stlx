@@ -459,6 +459,56 @@ fn a_watched_game_still_reports_its_own_exit_status() {
     assert_eq!(ok.status.code(), Some(0));
 }
 
+/// Watching reads the game's output, and must not be where it goes to die.
+///
+/// A Steam launch's stdout IS Steam's console log, and that log is where every
+/// existing bug report tells people to look. Putting a pipe on it to show it in
+/// a window would be this tool becoming the reason somebody's answer went
+/// missing — so it is a tee, and this is the assertion that keeps it one.
+#[test]
+fn a_watched_game_still_prints_everything_it_printed() {
+    let out = run_stlx(
+        &["snap", "--watch", "--no-save", "sh", "-c", "echo to-stdout; echo to-stderr >&2"],
+        &[],
+    );
+
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("to-stdout"),
+        "stdout was swallowed:\n{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("to-stderr"),
+        "stderr was swallowed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// And a game that says more than a pipe holds must not stop.
+///
+/// 64KB is the buffer; a process nobody drains blocks on `write` and hangs
+/// there forever. That failure would be stlx stopping a game dead, which is
+/// the one thing the cardinal rule exists to prevent — so this prints several
+/// times that and checks the launch still ends with the game's own status.
+#[test]
+fn a_watched_game_that_talks_more_than_a_pipe_holds_does_not_hang() {
+    let out = run_stlx(
+        &[
+            "snap",
+            "--watch",
+            "--no-save",
+            "sh",
+            "-c",
+            "i=0; while [ $i -lt 8000 ]; do echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; \
+             i=$((i+1)); done; exit 7",
+        ],
+        &[],
+    );
+
+    assert_eq!(out.status.code(), Some(7), "it ran to the end and gave us its status");
+    assert!(out.stdout.len() > 64 * 1024, "and all of it came out: {} bytes", out.stdout.len());
+}
+
 #[test]
 fn watching_something_that_cannot_start_still_starts_it_the_other_way() {
     // The cardinal rule: a spawn that fails falls through to exec, which

@@ -56,6 +56,7 @@ pub fn watch(
     inside: Option<Inside>,
     key: String,
     name: &str,
+    output: &std::sync::Arc<crate::engine::output::Tail>,
     light: bool,
 ) -> Watched {
     let pid = child.id();
@@ -65,6 +66,7 @@ pub fn watch(
         format!("{name} — stlx")
     };
     let name = name.to_string();
+    let output = std::sync::Arc::clone(output);
     let outcome = std::rc::Rc::new(std::cell::Cell::new(Watched::Ran));
     let out = std::rc::Rc::clone(&outcome);
     // Shared because the closure outlives this call and the child does not
@@ -310,8 +312,43 @@ pub fn watch(
                     {
                         ui.add_space(10.0);
                         ui.weak(format!("{} DLLs loaded between them", all.len()));
-                        dll_table(ui, all);
+                        // Capped once there is output below, for the reason
+                        // the pinned section is capped: a list that fills the
+                        // window leaves nothing to read beside it, and what
+                        // the game is SAYING is the thing that keeps changing.
+                        dll_table(ui, all, ui.ctx().viewport_rect().height() * 0.35);
                     }
+                }
+
+                // What the game is saying, which is the one thing here that
+                // arrives on its own rather than when somebody presses for it.
+                let lines = output.lines();
+                if !lines.is_empty() {
+                    let (out, err) = output.seen();
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        ui.weak(format!("output — {out} lines, {err} on stderr"));
+                        if lines.len() < out + err {
+                            // Said out loud: the last two hundred lines
+                            // looking like the whole story is how somebody
+                            // concludes a game printed nothing before it died.
+                            ui.weak(format!("(showing the last {})", lines.len()));
+                        }
+                        if ui
+                            .button("copy")
+                            .on_hover_text("what is on screen, both streams, in order")
+                            .clicked()
+                        {
+                            let text: String = lines
+                                .iter()
+                                .map(|l| format!("{}\n", l.text))
+                                .collect();
+                            ui.ctx().copy_text(text);
+                        }
+                    });
+                    log_table(ui, &lines);
                 }
             });
     });
@@ -384,7 +421,7 @@ pub(crate) fn process_table(ui: &mut egui::Ui, found: &[crate::engine::running::
 /// It takes whatever height is left, because a list cut off at a round number
 /// looks like a list that ended.
 #[cfg(feature = "gui")]
-pub(crate) fn dll_table(ui: &mut egui::Ui, all: &[String]) {
+pub(crate) fn dll_table(ui: &mut egui::Ui, all: &[String], max_height: f32) {
     use egui_extras::{Column, TableBuilder};
 
     let row = ui.text_style_height(&egui::TextStyle::Monospace);
@@ -392,12 +429,45 @@ pub(crate) fn dll_table(ui: &mut egui::Ui, all: &[String]) {
         .id_salt("dlls")
         .striped(true)
         .auto_shrink([false, false])
+        .max_scroll_height(max_height)
         .column(Column::remainder())
         .body(|body| {
             body.rows(row, all.len(), |mut r| {
                 let path = &all[r.index()];
                 r.col(|ui| {
                     ui.monospace(path);
+                });
+            });
+        });
+}
+
+/// What the game has said, newest at the bottom.
+///
+/// **Stuck to the bottom**, because a log you have to chase downwards is a log
+/// nobody reads — and scrolling up stops it following, which is what somebody
+/// reading an error a minute old actually wants.
+///
+/// stderr in the warning colour rather than a column of its own: which stream
+/// a line came from is a property of the line, and a second column would spend
+/// width on a distinction that a colour makes at a glance.
+#[cfg(feature = "gui")]
+fn log_table(ui: &mut egui::Ui, lines: &[crate::engine::output::Line]) {
+    use egui_extras::{Column, TableBuilder};
+
+    let row = ui.text_style_height(&egui::TextStyle::Monospace);
+    let warn = ui.visuals().warn_fg_color;
+    TableBuilder::new(ui)
+        .id_salt("output")
+        .striped(true)
+        .auto_shrink([false, false])
+        .stick_to_bottom(true)
+        .column(Column::remainder())
+        .body(|body| {
+            body.rows(row, lines.len(), |mut r| {
+                let line = &lines[r.index()];
+                r.col(|ui| {
+                    let text = egui::RichText::new(&line.text).monospace();
+                    ui.label(if line.err { text.color(warn) } else { text });
                 });
             });
         });
@@ -483,7 +553,7 @@ mod running_window {
             (0..4000).map(|i| format!("C:\\windows\\system32\\lib{i:04}.dll")).collect();
         let mut h = Harness::builder()
             .with_size(egui::vec2(600.0, 300.0))
-            .build_ui(move |ui| dll_table(ui, &all));
+            .build_ui(move |ui| dll_table(ui, &all, f32::INFINITY));
         h.run_steps(2);
 
         let seen = labels(&h);

@@ -39,9 +39,16 @@ pub fn inspect(input: &LaunchInput, graphics: &Graphics, filesystems: &[Filesyst
 /// `MANGOHUD=1` offer: an offer to run through something that is not installed
 /// is a button that fails.
 ///
-/// It says nothing about whether gamemode will *help*. That depends on what
-/// its config asks for, which is the user's, and this tool does not guess at
-/// outcomes it cannot read.
+/// **What it will actually do is in a file, so the file is what gets read.**
+/// The first version of this row said gamemode "would raise these while the
+/// game runs", which was three kinds of wrong: vague about which, wrong about
+/// the GPU — those optimisations are off unless somebody opts in — and a guess
+/// where there was something to measure. It is not even the same key between
+/// versions: the gamemode on this machine has `defaultgov` and
+/// `igpu_desiredgov` and no `desiredgov` at all.
+///
+/// So the row says it is installed, the row under it says what its
+/// configuration asks for, and neither claims an outcome.
 fn gamemode(input: &LaunchInput, out: &mut Vec<Fact>) {
     // Skipped entirely when the section found nothing: an offer with no
     // context is an advertisement.
@@ -52,11 +59,61 @@ fn gamemode(input: &LaunchInput, out: &mut Vec<Fact>) {
 
     out.push(Fact {
         wrapper: Some("gamemoderun".to_string()),
-        ..Fact::plain(
-            "gamemode",
-            format!("installed at {found} — it would raise these while the game runs"),
-        )
+        ..Fact::plain("gamemode", format!("installed at {found}"))
     });
+
+    match gamemode_config(input) {
+        Some((file, settings)) => out.push(Fact {
+            path: Some(file.clone()),
+            ..Fact::plain("gamemode asks for", format!("{}   ({file})", settings.join(", ")))
+        }),
+        // A place, which the window turns into "create it and open it". Named
+        // rather than left silent, because "gamemode is installed and does
+        // whatever it does" is the question this section is trying to answer.
+        None => {
+            if let Some(home) = input.env.get("HOME").filter(|h| !h.is_empty()) {
+                out.push(Fact::at(
+                    "gamemode config (none yet)",
+                    format!("{}/.config/gamemode.ini", home.trim_end_matches('/')),
+                ));
+            }
+        }
+    }
+}
+
+/// The gamemode configuration in force, and where it came from.
+///
+/// The files gamemode itself looks in, in its own order — read out of the
+/// daemon rather than from documentation: `/usr/share/gamemode`, then
+/// `$XDG_CONFIG_HOME` (or `~/.config`), then `/etc`. The last one found wins,
+/// which is why this walks the list rather than stopping at the first.
+///
+/// Section headings are dropped and the settings reported as written. Which
+/// section a key lives in is gamemode's business; what a reader wants is "what
+/// has somebody asked for", and `renice=8` says that whichever heading it sits
+/// under.
+fn gamemode_config(input: &LaunchInput) -> Option<(String, Vec<String>)> {
+    let home = input.env.get("HOME").cloned().unwrap_or_default();
+    let config_home = input
+        .env
+        .get("XDG_CONFIG_HOME")
+        .filter(|d| !d.is_empty())
+        .cloned()
+        .unwrap_or_else(|| format!("{}/.config", home.trim_end_matches('/')));
+
+    let mut found = None;
+    for dir in ["/usr/share/gamemode".to_string(), config_home, "/etc".to_string()] {
+        let path = format!("{dir}/gamemode.ini");
+        let Some(text) = read(input, &path) else { continue };
+        let settings: Vec<String> = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with([';', '#', '[']))
+            .map(str::to_string)
+            .collect();
+        found = Some((path, settings));
+    }
+    found
 }
 
 /// The first match on the launch's own `PATH`.
@@ -458,6 +515,73 @@ mod tests {
 
         let offer = find(&inspect(&i, &Graphics::default(), &[]), "gamemode").clone();
         assert_eq!(offer.wrapper.as_deref(), Some("gamemoderun"));
+    }
+
+    #[test]
+    fn what_gamemode_asks_for_is_read_rather_than_claimed() {
+        // The row used to say gamemode "would raise these while the game
+        // runs", which was vague about which, wrong about the GPU, and a guess
+        // where there was a file. It is not even the same key between
+        // versions — the gamemode measured here has `defaultgov` and no
+        // `desiredgov`.
+        let root = scratch("gm-config");
+        cpufreq(&root, "amd-pstate-epp", "powersave");
+        put(root.as_path(), "/usr/bin/gamemoderun", "#!/bin/sh");
+        put(
+            root.as_path(),
+            "/etc/gamemode.ini",
+            "; a comment\n[general]\nsoftrealtime=auto\nrenice=8\n\n[cpu]\npin_cores=true",
+        );
+
+        let mut i = input(&root);
+        i.env.insert("PATH".to_string(), "/usr/bin".to_string());
+        i.env.insert("HOME".to_string(), "/home/me".to_string());
+
+        let facts = inspect(&i, &Graphics::default(), &[]);
+        assert_eq!(find(&facts, "gamemode").detail, "installed at /usr/bin/gamemoderun");
+
+        let asks = find(&facts, "gamemode asks for");
+        assert!(
+            asks.detail.starts_with("softrealtime=auto, renice=8, pin_cores=true"),
+            "as written, comments and headings dropped: {}",
+            asks.detail
+        );
+        assert_eq!(asks.path.as_deref(), Some("/etc/gamemode.ini"), "and it can be opened");
+    }
+
+    #[test]
+    fn the_last_config_gamemode_reads_is_the_one_reported() {
+        // Its own order, read out of the daemon: /usr/share, then the config
+        // home, then /etc. Stopping at the first would report a distribution
+        // default over somebody's own file.
+        let root = scratch("gm-order");
+        cpufreq(&root, "amd-pstate-epp", "powersave");
+        put(root.as_path(), "/usr/bin/gamemoderun", "#!/bin/sh");
+        put(root.as_path(), "/usr/share/gamemode/gamemode.ini", "renice=0");
+        put(root.as_path(), "/etc/gamemode.ini", "renice=8");
+
+        let mut i = input(&root);
+        i.env.insert("PATH".to_string(), "/usr/bin".to_string());
+        i.env.insert("HOME".to_string(), "/home/me".to_string());
+
+        let asks = find(&inspect(&i, &Graphics::default(), &[]), "gamemode asks for").clone();
+        assert!(asks.detail.starts_with("renice=8"), "{}", asks.detail);
+    }
+
+    #[test]
+    fn with_no_config_anywhere_the_place_for_one_is_named() {
+        // "gamemode is installed and does whatever it does" is the question
+        // this section is trying to answer, so silence is the wrong answer.
+        let root = scratch("gm-none");
+        cpufreq(&root, "amd-pstate-epp", "powersave");
+        put(root.as_path(), "/usr/bin/gamemoderun", "#!/bin/sh");
+
+        let mut i = input(&root);
+        i.env.insert("PATH".to_string(), "/usr/bin".to_string());
+        i.env.insert("HOME".to_string(), "/home/me".to_string());
+
+        let place = find(&inspect(&i, &Graphics::default(), &[]), "gamemode config (none yet)").clone();
+        assert_eq!(place.path.as_deref(), Some("/home/me/.config/gamemode.ini"));
     }
 
     #[test]
