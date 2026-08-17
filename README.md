@@ -289,6 +289,21 @@ wait_for_input = "Logitech"
 PROTON_LOG = "1"
 ```
 
+A gate can also **start what it is waiting for**. Forgetting to start the VR
+runtime is the commonest VR failure there is, so the waiting window offers a
+button for each runtime whose systemd user unit is installed — and
+
+```toml
+[defaults]
+wait_for_vr = true
+start_for_gate = ["wivrn.service"]
+```
+
+does it without asking, before the wait, and only when the wait would otherwise
+happen. The **unit**, never the binary: WiVRn's own service runs `wivrn-server`
+with `AmbientCapabilities=CAP_SYS_NICE` and a page of sandboxing, and starting
+the binary directly gets none of it.
+
 Everything here is also editable in the window, and every edit says whether it
 applies to **this game** or **every game**.
 

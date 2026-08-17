@@ -27,7 +27,8 @@ pub fn wait_for(
 ) -> Result<WaitOutcome, eframe::Error> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([440.0, 170.0])
+            // Room for the buttons that fix what it is waiting for.
+            .with_inner_size([460.0, 260.0])
             .with_resizable(false)
             .with_title("Waiting — stlx"),
         ..Default::default()
@@ -38,6 +39,8 @@ pub fn wait_for(
         env_snapshot: input.clone_for_polling(),
         conditions,
         pending: None,
+        said: None,
+        started_here: Vec::new(),
         deadline,
         started: std::time::Instant::now(),
         last_poll: None,
@@ -56,6 +59,12 @@ pub(crate) struct Gate {
     started: std::time::Instant,
     last_poll: Option<std::time::Instant>,
     outcome: std::rc::Rc<std::cell::Cell<WaitOutcome>>,
+    /// What the last press did, said where the press was.
+    said: Option<(bool, String)>,
+    /// Units already asked for, so a second press does not ask again while
+    /// the first is still starting. A service manager would cope; a button
+    /// that can be mashed into a queue of identical requests looks broken.
+    started_here: Vec<String>,
 }
 
 impl eframe::App for Gate {
@@ -100,6 +109,56 @@ impl eframe::App for Gate {
                 ui.spinner();
                 ui.label(format!("continuing anyway in {remaining}s"));
             });
+            // What would satisfy this, if anything here can.
+            //
+            // The gate exists because something is not ready; a gate that can
+            // only say so is a gate that makes you alt-tab to fix it. The
+            // commonest reason a VR launch waits is that nobody started the
+            // runtime, and it is right here.
+            let remedies = match &self.pending {
+                Some(c) => c.remedies(&self.env_snapshot),
+                None => Vec::new(),
+            };
+            if !remedies.is_empty() {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                    for remedy in &remedies {
+                        let asked = self.started_here.iter().any(|u| u == remedy.unit);
+                        let button = ui.add_enabled(
+                            !asked,
+                            egui::Button::new(format!("  Start {}  ", remedy.name)),
+                        );
+                        if button
+                            .on_hover_text(format!(
+                                "systemctl --user start {}\n\nthe wait ends by itself once it                                  is up",
+                                remedy.unit
+                            ))
+                            .clicked()
+                        {
+                            self.started_here.push(remedy.unit.to_string());
+                            self.said = Some(crate::engine::gate::start(remedy.unit));
+                        }
+                    }
+                });
+                if let Some((ok, message)) = &self.said {
+                    let colour = if *ok {
+                        ui.visuals().weak_text_color()
+                    } else {
+                        ui.visuals().error_fg_color
+                    };
+                    ui.colored_label(colour, message);
+                }
+                // Said once, here, rather than as a checkbox nobody reads:
+                // this window is where somebody learns the setting exists,
+                // and the next launch is where they want it to have applied.
+                ui.add_space(2.0);
+                ui.weak(format!(
+                    "to have this happen by itself: start_for_gate = [\"{}\"] in config",
+                    remedies[0].unit
+                ));
+            }
+
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if ui.button("  Continue anyway  ").clicked() {

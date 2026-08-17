@@ -32,10 +32,6 @@ pub struct Config {
     pub games: BTreeMap<String, Settings>,
 }
 
-/// What can be set, at either scope.
-///
-/// Every field is optional so that "unset at this scope" and "set to a falsy
-/// value" stay distinguishable — which is the whole point of provenance.
 /// A program you told stlx about.
 ///
 /// Deliberately not a shell string. Splitting one means inventing quoting
@@ -66,6 +62,10 @@ pub struct Tool {
     pub during: bool,
 }
 
+/// What can be set, at either scope.
+///
+/// Every field is optional so that "unset at this scope" and "set to a falsy
+/// value" stay distinguishable — which is the whole point of provenance.
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -125,6 +125,17 @@ pub struct Settings {
     /// Hold the launch until an OpenXR runtime exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_for_vr: Option<bool>,
+    /// systemd user units to start before waiting, if they are not already up.
+    ///
+    /// The answer to the commonest VR failure there is: forgetting to start
+    /// the runtime. Waiting for something nobody is going to start is a gate
+    /// that only ever times out, so this starts it and the gate resolves
+    /// itself — usually before the window has had time to appear.
+    ///
+    /// Only tried when a gate would otherwise wait. A launch that is already
+    /// ready starts nothing, so this costs nothing on the days you remembered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub start_for_gate: Vec<String>,
     /// Hold until a controller is attached. Empty string means any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_for_input: Option<String>,
@@ -196,6 +207,13 @@ impl Config {
                 game.and_then(|g| g.compat_tool.clone()),
             ),
             wait_for_vr: pick(self.defaults.wait_for_vr, game.and_then(|g| g.wait_for_vr)),
+            start_for_gate: pick(
+                (!self.defaults.start_for_gate.is_empty())
+                    .then(|| self.defaults.start_for_gate.clone()),
+                game.and_then(|g| {
+                    (!g.start_for_gate.is_empty()).then(|| g.start_for_gate.clone())
+                }),
+            ),
             wait_for_input: pick(
                 self.defaults.wait_for_input.clone(),
                 game.and_then(|g| g.wait_for_input.clone()),
@@ -226,6 +244,7 @@ pub struct ResolvedSettings {
     pub with_game: Option<Resolved<Vec<String>>>,
     pub compat_tool: Option<Resolved<String>>,
     pub wait_for_vr: Option<Resolved<bool>>,
+    pub start_for_gate: Option<Resolved<Vec<String>>>,
     pub wait_for_input: Option<Resolved<String>>,
     pub gate_timeout_secs: Option<Resolved<u64>>,
 }
@@ -334,6 +353,22 @@ during = true
 
         // And another game gets only the defaults.
         assert_eq!(cfg.resolve("440").tools.len(), 1);
+    }
+
+    #[test]
+    fn what_to_start_before_waiting_resolves_like_every_other_setting() {
+        let text = r#"
+version = 1
+
+[defaults]
+wait_for_vr = true
+start_for_gate = ["wivrn.service"]
+"#;
+        let cfg: Config = toml::from_str(text).expect("the shape people have to type");
+        let mine = cfg.resolve("560130");
+
+        assert_eq!(mine.start_for_gate.as_ref().unwrap().value, ["wivrn.service"]);
+        assert_eq!(mine.start_for_gate.as_ref().unwrap().origin, Origin::Default);
     }
 
     #[test]

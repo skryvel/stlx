@@ -73,6 +73,85 @@ pub fn first_unmet(conditions: &[Condition], input: &LaunchInput) -> Option<Cond
     conditions.iter().find(|c| !c.met(input)).cloned()
 }
 
+/// Something that would satisfy a condition, if somebody started it.
+///
+/// A gate that can only say "no" is a gate that makes you alt-tab, and the
+/// commonest reason a VR launch waits is that nobody remembered to start the
+/// runtime. This is the other half of the sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Remedy {
+    /// What to call it: `WiVRn`, `Monado`.
+    pub name: &'static str,
+    /// The systemd user unit that starts it.
+    pub unit: &'static str,
+}
+
+/// Known VR runtimes, by the unit that starts them.
+///
+/// A name table, flagged as one — nothing on a machine says "this service is
+/// an OpenXR runtime", so this is a list of what we know about, and a runtime
+/// missing from it simply gets no button.
+///
+/// **The unit, never the binary.** WiVRn's own service runs `wivrn-server`
+/// with `AmbientCapabilities=CAP_SYS_NICE` and a page of sandboxing; starting
+/// the binary directly gets a WiVRn that cannot set its own scheduling and has
+/// none of the isolation its packagers wrote down. Deferring to the unit is
+/// also what keeps this honest across distributions, since the unit is theirs.
+const RUNTIMES: &[Remedy] = &[
+    Remedy { name: "WiVRn", unit: "wivrn.service" },
+    Remedy { name: "Monado", unit: "monado.service" },
+];
+
+impl Condition {
+    /// What could be started to satisfy this, of the things installed here.
+    ///
+    /// Nothing for `Input`: a wheel that is not plugged in is not a service.
+    pub fn remedies(&self, input: &LaunchInput) -> Vec<Remedy> {
+        match self {
+            Condition::Input(_) => Vec::new(),
+            Condition::Vr => RUNTIMES
+                .iter()
+                .filter(|r| unit_exists(input, r.unit))
+                .cloned()
+                .collect(),
+        }
+    }
+}
+
+/// Is this systemd user unit installed?
+///
+/// The files rather than `systemctl`, so detection needs no subprocess and can
+/// be exercised against a fixture. Starting one is a subprocess, but that
+/// happens once, on a press.
+fn unit_exists(input: &LaunchInput, unit: &str) -> bool {
+    let home = input.env.get("HOME").cloned().unwrap_or_default();
+    [
+        format!("{}/.config/systemd/user/{unit}", home.trim_end_matches('/')),
+        format!("/etc/systemd/user/{unit}"),
+        format!("/usr/lib/systemd/user/{unit}"),
+        format!("/usr/local/lib/systemd/user/{unit}"),
+    ]
+    .iter()
+    .any(|p| input.resolve(p).is_file())
+}
+
+/// Ask the user's service manager to start it, and say what happened.
+///
+/// **Never fatal.** This is on the launch path, and a runtime that refuses to
+/// start is a reason to say so and go on waiting — the deadline still expires
+/// into a launch, as spec §11.3 requires.
+pub fn start(unit: &str) -> (bool, String) {
+    match std::process::Command::new("systemctl")
+        .args(["--user", "start", unit])
+        .status()
+    {
+        Ok(status) if status.success() => (true, format!("asked systemd to start {unit}")),
+        // The unit's own failure, which systemd has already logged properly.
+        Ok(status) => (false, format!("{unit} did not start ({status})")),
+        Err(e) => (false, format!("could not run systemctl: {e}")),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VrStatus {
     Ready {
@@ -172,6 +251,55 @@ mod tests {
             fs_root: root.to_path_buf(),
             cwd: None,
         }
+    }
+
+    fn unit(root: &std::path::Path, dir: &str, name: &str) {
+        let d = root.join(dir.trim_start_matches('/'));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(name), "[Service]\n").unwrap();
+    }
+
+    #[test]
+    fn the_gate_offers_to_start_what_it_is_waiting_for() {
+        // A gate that can only say "not ready" is a gate that makes you
+        // alt-tab to fix it, and forgetting to start the runtime is the
+        // commonest VR failure there is.
+        let root = scratch("remedy");
+        unit(&root, "/usr/lib/systemd/user", "wivrn.service");
+
+        let found = Condition::Vr.remedies(&input_with(&[("HOME", "/home/u")], &root));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "WiVRn");
+        assert_eq!(found[0].unit, "wivrn.service", "the unit, never the binary");
+    }
+
+    #[test]
+    fn a_users_own_unit_counts_as_much_as_the_packaged_one() {
+        let root = scratch("remedy-home");
+        unit(&root, "/home/u/.config/systemd/user", "monado.service");
+
+        let found = Condition::Vr.remedies(&input_with(&[("HOME", "/home/u")], &root));
+        assert_eq!(found.iter().map(|r| r.name).collect::<Vec<_>>(), ["Monado"]);
+    }
+
+    #[test]
+    fn a_runtime_that_is_not_installed_gets_no_button() {
+        // The same rule the tools list lives by: an offer to start something
+        // absent is a button that fails.
+        let root = scratch("remedy-none");
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(Condition::Vr.remedies(&input_with(&[("HOME", "/home/u")], &root)).is_empty());
+    }
+
+    #[test]
+    fn a_controller_is_not_a_service() {
+        // Nothing to start: a wheel that is not plugged in is not a unit, and
+        // a button that could not help would be worse than none.
+        let root = scratch("remedy-input");
+        unit(&root, "/usr/lib/systemd/user", "wivrn.service");
+
+        let i = input_with(&[("HOME", "/home/u")], &root);
+        assert!(Condition::Input(None).remedies(&i).is_empty());
     }
 
     fn scratch(name: &str) -> PathBuf {

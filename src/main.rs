@@ -376,6 +376,25 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
             deadline = stlx::cli::DEFAULT_WAIT_VR_SECS;
         }
         if !conditions.is_empty() {
+            // Start what was asked for BEFORE waiting for it, and only if the
+            // wait would actually happen. Forgetting to start the runtime is
+            // the commonest VR failure there is, and a gate waiting for
+            // something nobody is going to start is a gate that only ever
+            // times out.
+            //
+            // Never fatal: a unit that refuses to start is a reason to go on
+            // waiting and let the deadline expire into a launch (§11.3), not a
+            // reason to stop one.
+            if stlx::engine::gate::first_unmet(&conditions, &input).is_some()
+                && let Some(units) = settings.start_for_gate.as_ref()
+            {
+                for unit in &units.value {
+                    let (ok, message) = stlx::engine::gate::start(unit);
+                    if !ok {
+                        eprintln!("stlx: {message}");
+                    }
+                }
+            }
             // A gate holds the launch for minutes, which is the longest stlx
             // is ever unstoppable through Steam. It needs the handlers too.
             stlx::signals::install();
