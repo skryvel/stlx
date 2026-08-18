@@ -54,10 +54,50 @@ impl Condition {
         }
     }
 
+    /// What to tell someone who is waiting, given what was actually found.
+    ///
+    /// Takes the launch because "no runtime configured" and "one configured
+    /// that nothing is running" are different problems with different answers,
+    /// and a gate that called both "No VR runtime yet" was the reason somebody
+    /// could not tell whether pressing Start had done anything.
+    pub fn progress(&self, input: &LaunchInput) -> String {
+        match self {
+            Condition::Vr => match openxr_status(input) {
+                VrStatus::Stale { process, .. } => {
+                    format!("configured, but no {process} is running")
+                }
+                _ => {
+                    // Named when it is up, because that IS the answer to "did
+                    // the button work": the server is running and what is left
+                    // is the headset.
+                    let started: Vec<&str> = RUNTIMES
+                        .iter()
+                        .filter_map(|(_, unit)| unit.strip_suffix(".service"))
+                        .map(|base| match base {
+                            "wivrn" => "wivrn-server",
+                            "monado" => "monado-service",
+                            other => other,
+                        })
+                        .filter(|p| running(input, p))
+                        .collect();
+                    match started.as_slice() {
+                        [] => "nothing is running a runtime yet".to_string(),
+                        names => format!(
+                            "{} running — waiting for it to say a headset is there",
+                            names.join(" and ")
+                        ),
+                    }
+                }
+            },
+            other => other.describe(),
+        }
+    }
+
     /// What to tell someone who is waiting.
     pub fn describe(&self) -> String {
         match self {
             Condition::Vr => "No VR runtime yet".to_string(),
+
             Condition::Input(None) => "No controller attached".to_string(),
             Condition::Input(Some(name)) => format!("Waiting for a controller matching \"{name}\""),
             Condition::Module(name) => format!("{name} is not loaded"),
@@ -289,6 +329,17 @@ pub enum VrStatus {
         /// Where we looked, so the message can be specific rather than "no VR".
         checked: Vec<PathBuf>,
     },
+    /// A runtime is CONFIGURED but nothing is running it.
+    ///
+    /// The state a crashed or killed WiVRn leaves behind: its active-runtime
+    /// file stays on disk, so every check that trusts the file says yes and
+    /// the game starts into a runtime that is not there.
+    Stale {
+        name: Option<String>,
+        found_at: PathBuf,
+        /// The process that ought to be up, by the name it runs under.
+        process: &'static str,
+    },
 }
 
 impl VrStatus {
@@ -303,11 +354,75 @@ pub fn openxr_status(input: &LaunchInput) -> VrStatus {
 
     for path in &candidates {
         if path.is_file() {
-            return VrStatus::Ready { name: runtime_name(path), found_at: path.clone() };
+            let name = runtime_name(path);
+            // **The file is necessary and not sufficient.** WiVRn leaves its
+            // active-runtime file behind, so a launch after a crashed or
+            // killed session found one and let the game straight through —
+            // reported from a real launch, where the gate "went immediately
+            // even with wivrn closed".
+            //
+            // This does NOT undo why the file is the signal in the first
+            // place: the 2026-08-09 failure was a runtime whose PROCESS was up
+            // before the file existed, and releasing on the process alone was
+            // wrong. Both are needed, and both are now required.
+            if let Some(process) = runtime_process(name.as_deref())
+                && !running(input, process)
+            {
+                return VrStatus::Stale { name, found_at: path.clone(), process };
+            }
+            return VrStatus::Ready { name, found_at: path.clone() };
         }
     }
 
     VrStatus::NotReady { checked: candidates }
+}
+
+/// The process that has to be up for a runtime we recognise.
+///
+/// **Only for runtimes we can name**, which is what makes this safe to add: a
+/// file naming something not in this table is trusted exactly as before, so
+/// the strictness can never turn into a launch held open for a runtime whose
+/// process nobody here has heard of. A name table, flagged as one.
+fn runtime_process(name: Option<&str>) -> Option<&'static str> {
+    let name = name?.to_ascii_lowercase();
+    if name.contains("wivrn") {
+        Some("wivrn-server")
+    } else if name.contains("monado") {
+        Some("monado-service")
+    } else {
+        None
+    }
+}
+
+/// Is a process with this name running?
+///
+/// `cmdline` first and `comm` behind it, for the reason the running window
+/// found: `comm` is cut at fifteen characters, and `monado-service` is
+/// fourteen — one more and this would have silently never matched.
+pub fn running(input: &LaunchInput, program: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(input.resolve("/proc")) else {
+        // No readable /proc. Fail OPEN — back to trusting the file, which is
+        // what this did before.
+        return true;
+    };
+    for entry in entries.filter_map(|e| e.ok()) {
+        if entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()).is_none() {
+            continue;
+        }
+        let dir = entry.path();
+        let argv0 = std::fs::read(dir.join("cmdline"))
+            .ok()
+            .and_then(|raw| {
+                let first = raw.split(|b| *b == 0).next()?.to_vec();
+                String::from_utf8(first).ok()
+            })
+            .map(|a| a.rsplit(['/', '\\']).next().unwrap_or_default().to_string());
+        let comm = std::fs::read_to_string(dir.join("comm")).ok().map(|c| c.trim().to_string());
+        if argv0.as_deref() == Some(program) || comm.as_deref() == Some(program) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The OpenXR loader's search order.
@@ -475,6 +590,93 @@ mod tests {
         };
         assert!(Condition::Module(first.to_string()).met(&real), "{first} is loaded");
         assert!(!Condition::Module("stlx_not_a_module".into()).met(&real));
+    }
+
+    fn runtime_file(root: &std::path::Path, name: &str) {
+        let d = root.join("home/u/.config/openxr/1");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("active_runtime.json"),
+            format!(r#"{{"runtime":{{"name":"{name}","library_path":"/usr/lib/lib{name}.so"}}}}"#),
+        )
+        .unwrap();
+    }
+
+    fn fake_process(root: &std::path::Path, pid: u32, program: &str) {
+        let d = root.join(format!("proc/{pid}"));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("cmdline"), format!("/usr/bin/{program}\0--x\0")).unwrap();
+        std::fs::write(d.join("comm"), format!("{program}\n")).unwrap();
+    }
+
+    #[test]
+    fn a_runtime_file_left_behind_is_not_a_runtime() {
+        // Reported from a real launch: the gate "went immediately even with
+        // wivrn closed". WiVRn leaves its active-runtime file on disk, so
+        // every check that trusts the file alone says yes and the game starts
+        // into a runtime that has gone.
+        let root = scratch("stale");
+        runtime_file(&root, "wivrn");
+        std::fs::create_dir_all(root.join("proc")).unwrap();
+        let i = input_with(&[("HOME", "/home/u")], &root);
+
+        match openxr_status(&i) {
+            VrStatus::Stale { process, .. } => assert_eq!(process, "wivrn-server"),
+            other => panic!("a file with nothing running it is stale: {other:?}"),
+        }
+        assert!(!Condition::Vr.met(&i), "and the gate must hold");
+    }
+
+    #[test]
+    fn the_same_file_with_the_runtime_up_is_ready() {
+        // The other direction, and the reason this is a PAIR: the 2026-08-09
+        // failure was a runtime whose process was up before the file existed,
+        // and releasing on the process alone was wrong. Both are needed.
+        let root = scratch("live");
+        runtime_file(&root, "wivrn");
+        fake_process(&root, 42, "wivrn-server");
+        let i = input_with(&[("HOME", "/home/u")], &root);
+
+        assert!(matches!(openxr_status(&i), VrStatus::Ready { .. }));
+        assert!(Condition::Vr.met(&i));
+    }
+
+    #[test]
+    fn a_runtime_we_cannot_name_is_trusted_exactly_as_before() {
+        // What makes the strictness safe to add: SteamVR, a Flatpak build,
+        // anything not in the table — the file is the answer, as it always
+        // was. A gate holding a launch open for a process nobody here has
+        // heard of would be far worse than the bug this fixes.
+        let root = scratch("unknown");
+        runtime_file(&root, "some_other_runtime");
+        std::fs::create_dir_all(root.join("proc")).unwrap();
+        let i = input_with(&[("HOME", "/home/u")], &root);
+
+        assert!(matches!(openxr_status(&i), VrStatus::Ready { .. }));
+    }
+
+    #[test]
+    fn the_window_can_tell_the_three_states_apart() {
+        // "No VR runtime yet" said the same thing whether nothing was running
+        // or the server was up and the headset was not, which is why somebody
+        // could not tell whether pressing Start had done anything.
+        let nothing = scratch("progress-none");
+        std::fs::create_dir_all(nothing.join("proc")).unwrap();
+        let i = input_with(&[("HOME", "/home/u")], &nothing);
+        assert!(Condition::Vr.progress(&i).contains("nothing is running"));
+
+        let starting = scratch("progress-starting");
+        fake_process(&starting, 42, "wivrn-server");
+        let i = input_with(&[("HOME", "/home/u")], &starting);
+        let said = Condition::Vr.progress(&i);
+        assert!(said.contains("wivrn-server running"), "{said}");
+        assert!(said.contains("headset"), "{said}");
+
+        let stale = scratch("progress-stale");
+        runtime_file(&stale, "wivrn");
+        std::fs::create_dir_all(stale.join("proc")).unwrap();
+        let i = input_with(&[("HOME", "/home/u")], &stale);
+        assert!(Condition::Vr.progress(&i).contains("no wivrn-server is running"));
     }
 
     #[test]

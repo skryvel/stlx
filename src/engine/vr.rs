@@ -60,6 +60,28 @@ fn active(input: &LaunchInput, installed: &[(String, String)]) -> Fact {
                 found_at.display()
             ),
         ),
+        // Configured, and nothing running it. The state a crashed WiVRn
+        // leaves behind, and the reason a launch can find a "ready" runtime
+        // and start into nothing.
+        VrStatus::Stale { name, found_at, process } => Fact {
+            concern: Some(format!(
+                "The active-runtime file is there but no `{process}` is running, so this \
+                 names a runtime that has gone. A game starting now gets a loader that \
+                 finds the configuration, opens the library and has nothing to talk to — \
+                 which looks like the game ignoring VR rather than like a runtime that \
+                 is not up."
+            )),
+            // The file, so it can be opened — a stale one is a file somebody
+            // is about to want to look at or delete.
+            path: Some(found_at.display().to_string()),
+            ..Fact::plain(
+                "openxr",
+                format!(
+                    "{}  — configured, not running",
+                    name.unwrap_or_else(|| "unnamed runtime".to_string())
+                ),
+            )
+        },
         VrStatus::NotReady { .. } => {
             // An explicit override pointing nowhere is a misconfiguration, not
             // an absence: the loader will not fall back, so it is worth

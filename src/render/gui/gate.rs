@@ -175,6 +175,14 @@ impl eframe::App for Gate {
                     ui.spinner();
                     ui.label(format!("continuing anyway in {remaining}s"));
                 });
+                // What is true RIGHT NOW, under the heading that says what is
+                // wanted. "No VR runtime yet" is the same sentence whether
+                // nothing is running or the server is up and the headset is
+                // not — and being unable to tell those apart is why somebody
+                // could not say whether pressing Start had done anything.
+                if let Some(c) = &self.pending {
+                    ui.weak(c.progress(&self.env_snapshot));
+                }
                 // What would satisfy this, if anything here can.
                 //
                 // The gate exists because something is not ready; a gate that can

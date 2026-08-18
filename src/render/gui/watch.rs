@@ -305,7 +305,10 @@ pub fn watch(
                     }
                     if let Some(found) = &processes {
                         ui.add_space(6.0);
-                        process_table(ui, found);
+                        // A share each, so three lists in a short window are
+                        // three short lists rather than one and two slivers.
+                        let share = ui.ctx().viewport_rect().height() * 0.3;
+                        process_table(ui, found, share);
                     }
                     if let Some(all) = &loaded
                         && !all.is_empty()
@@ -316,7 +319,7 @@ pub fn watch(
                         // the pinned section is capped: a list that fills the
                         // window leaves nothing to read beside it, and what
                         // the game is SAYING is the thing that keeps changing.
-                        dll_table(ui, all, ui.ctx().viewport_rect().height() * 0.35);
+                        dll_table(ui, all, ui.ctx().viewport_rect().height() * 0.3);
                     }
                 }
 
@@ -369,7 +372,7 @@ pub fn watch(
 /// context for the DLL list underneath — which pid loaded what. Context that
 /// scrolls away with the thing it explains is not context.
 #[cfg(feature = "gui")]
-pub(crate) fn process_table(ui: &mut egui::Ui, found: &[crate::engine::running::Process]) {
+pub(crate) fn process_table(ui: &mut egui::Ui, found: &[crate::engine::running::Process], max_height: f32) {
     use egui_extras::{Column, TableBuilder};
 
     // Measured, never a constant: the font size is the user's setting, and a
@@ -378,8 +381,12 @@ pub(crate) fn process_table(ui: &mut egui::Ui, found: &[crate::engine::running::
     TableBuilder::new(ui)
         .id_salt("processes")
         .striped(true)
-        // Inline rather than scrolled — see above.
-        .vscroll(false)
+        // It scrolls after all, and the reason is the window rather than the
+        // list: sixteen wine processes in a small window left nothing for the
+        // DLLs or the log below them. Capped rather than fixed, so a tall
+        // window still shows the whole tree without a scrollbar it does not
+        // need.
+        .max_scroll_height(max_height)
         .column(Column::auto().at_least(56.0))
         .column(Column::remainder().at_least(120.0).clip(true))
         .column(Column::auto().at_least(44.0))
@@ -524,7 +531,7 @@ mod running_window {
         let found = vec![process(4242, "Hades.exe", 0), process(4243, "wineserver", 5)];
         let mut h = Harness::builder()
             .with_size(egui::vec2(600.0, 300.0))
-            .build_ui(move |ui| process_table(ui, &found));
+            .build_ui(move |ui| process_table(ui, &found, f32::INFINITY));
         h.run_steps(2);
 
         let seen = labels(&h);
