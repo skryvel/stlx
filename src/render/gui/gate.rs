@@ -24,6 +24,7 @@ pub fn wait_for(
     input: &crate::engine::input::LaunchInput,
     conditions: Vec<crate::engine::gate::Condition>,
     deadline: std::time::Duration,
+    settle: std::time::Duration,
 ) -> Result<WaitOutcome, eframe::Error> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -42,7 +43,18 @@ pub fn wait_for(
         ..Default::default()
     };
 
-    let outcome = std::rc::Rc::new(std::cell::Cell::new(WaitOutcome::TimedOut));
+    // **Closing this window cancels the launch, and it says so.**
+    //
+    // The opposite of the report window, deliberately. There, closing
+    // continues — you have read it, and a stray click must not eat a launch.
+    // Here the window exists BECAUSE something is not ready, so closing it
+    // most naturally reads as "stop this", and letting it mean "launch into
+    // the broken session anyway" is the exact failure the gate was built to
+    // prevent. Reported from a real launch: closed it, the game started.
+    //
+    // Both other answers are on screen as buttons, which is what makes this
+    // safe: nothing is implied by a gesture that cannot also be said outright.
+    let outcome = std::rc::Rc::new(std::cell::Cell::new(WaitOutcome::Cancel));
     let app = Gate {
         env_snapshot: input.clone_for_polling(),
         conditions,
@@ -52,6 +64,8 @@ pub fn wait_for(
         deadline,
         started: std::time::Instant::now(),
         last_poll: None,
+        settle,
+        ready_at: None,
         outcome: std::rc::Rc::clone(&outcome),
     };
 
@@ -66,6 +80,10 @@ pub(crate) struct Gate {
     deadline: std::time::Duration,
     started: std::time::Instant,
     last_poll: Option<std::time::Instant>,
+    /// How long to let a runtime finish getting up after it says it is there.
+    settle: std::time::Duration,
+    /// When the condition first became true, or `None` while it is not.
+    ready_at: Option<std::time::Instant>,
     outcome: std::rc::Rc<std::cell::Cell<WaitOutcome>>,
     /// What the last press did, said where the press was.
     said: Option<(bool, String)>,
@@ -86,9 +104,27 @@ impl eframe::App for Gate {
             self.last_poll = Some(now);
         }
 
+        // Met — but not launched yet.
+        //
+        // **"The file is there" and "the runtime will accept a session" are
+        // not the same instant.** MSFS started without XR because this closed
+        // the moment WiVRn wrote its active-runtime file. A few seconds is
+        // short enough that nobody minds and long enough for a runtime that
+        // has just announced itself to finish getting up.
+        //
+        // Only after a real wait, which is the only case that reaches here: a
+        // launch whose condition was already met never opens this window.
         if self.last_poll.is_some() && self.pending.is_none() {
-            self.outcome.set(WaitOutcome::Ready);
-            ui.send_viewport_cmd(egui::ViewportCommand::Close);
+            let since = *self.ready_at.get_or_insert(now);
+            if now.duration_since(since) >= self.settle {
+                self.outcome.set(WaitOutcome::Ready);
+                ui.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        } else {
+            // It went away again — a headset that dropped, a module unloaded.
+            // The settle starts over rather than counting a wait that is no
+            // longer true.
+            self.ready_at = None;
         }
 
         if crate::signals::received().is_some() {
@@ -98,7 +134,15 @@ impl eframe::App for Gate {
 
         let elapsed = now.duration_since(self.started);
         if elapsed >= self.deadline {
+            // The deadline is not a cancellation: §11.3 says expiry launches.
+            // Set explicitly, because the default is now Cancel.
             self.outcome.set(WaitOutcome::TimedOut);
+            ui.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        // Esc, like the report window. The one gesture that means the same
+        // thing in both.
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.outcome.set(WaitOutcome::Cancel);
             ui.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         let remaining = self.deadline.saturating_sub(elapsed).as_secs();
@@ -116,7 +160,12 @@ impl eframe::App for Gate {
                 ui.add_space(8.0);
                 let (title, detail) = match &self.pending {
                     Some(c) => (c.describe(), c.detail()),
-                    None => ("Ready".to_string(), ""),
+                    None => (
+                        "Ready — giving it a moment".to_string(),
+                        "A runtime that has just said it is there is not always ready to be \
+                         used yet, and a game that starts into one too early starts \
+                         without it.",
+                    ),
                 };
                 ui.heading(title);
                 ui.add_space(4.0);
@@ -154,7 +203,18 @@ impl eframe::App for Gate {
                                 .clicked()
                             {
                                 self.started_here.push(remedy.name.clone());
-                                self.said = Some(crate::engine::gate::start(remedy));
+                                let (ok, message) = crate::engine::gate::start(remedy);
+                                // **What a SUCCESS still leaves to happen.**
+                                // Starting a VR runtime is not the same as
+                                // having one: WiVRn writes the active-runtime
+                                // file when the headset connects, which is
+                                // later. Reported as "the UI reacted but
+                                // WiVRn didn't come up" — and it may well have
+                                // started perfectly.
+                                self.said = Some(match (ok, remedy.then_what()) {
+                                    (true, Some(next)) => (true, next.to_string()),
+                                    _ => (ok, message),
+                                });
                             }
                         }
                     });
@@ -198,6 +258,7 @@ impl eframe::App for Gate {
                         self.outcome.set(WaitOutcome::Cancel);
                         ui.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
+                    ui.weak("closing this window cancels too");
                 });
             });
         });

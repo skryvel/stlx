@@ -301,6 +301,17 @@ its proper driver missing still appears, bound to `hid-generic`, so a gate
 watching for the device is satisfied while force feedback is not there. Read
 from `/proc/modules`, with `-` folded to `_` the way the kernel does.
 
+Once a gate's condition is met the launch waits a moment longer —
+`gate_settle_secs`, three by default. "The active-runtime file is there" and
+"the runtime will accept a session" are not the same instant, and a game that
+starts into one too early starts without it. Only after a real wait; a launch
+that was ready all along does not pause.
+
+Closing the waiting window **cancels the launch**, which is the opposite of the
+report window and deliberate: that window exists because something is not
+ready, so closing it reads as "stop this" rather than "start into the broken
+session anyway". Both other answers are buttons on the window.
+
 Loading a module needs `CAP_SYS_MODULE`, so the button asks for a password —
 and the window prints the line that stops it happening again:
 

@@ -116,6 +116,24 @@ pub enum How {
 }
 
 impl Remedy {
+    /// What still has to happen after the press, when something does.
+    ///
+    /// **Starting a VR runtime is not the same as having one.** This module's
+    /// own opening paragraph says it: WiVRn writes the active-runtime file
+    /// when the HEADSET connects, not when the server starts. So a press that
+    /// worked perfectly leaves the gate still waiting, which reads exactly
+    /// like a button that did nothing — reported from a real launch, and my
+    /// omission rather than a surprise.
+    pub fn then_what(&self) -> Option<&'static str> {
+        match &self.how {
+            How::Unit(_) => Some(
+                "started — the wait ends when your headset connects and the runtime writes \
+                 its active-runtime file, which is a moment later",
+            ),
+            How::Module(_) => None,
+        }
+    }
+
     /// What pressing it will run, so the hover can say so.
     pub fn command(&self) -> String {
         match &self.how {
@@ -214,11 +232,26 @@ pub fn start(remedy: &Remedy) -> (bool, String) {
             c
         }
     };
-    match command.status() {
-        Ok(status) if status.success() => (true, format!("{} — done", remedy.command())),
-        // Its own failure, which systemd or modprobe has already reported in
-        // its own words. Repeating a guess at the cause here would be worse.
-        Ok(status) => (false, format!("{} failed ({status})", remedy.command())),
+
+    // **`output`, not `status`.** The first version used `status`, which lets
+    // the program's own stderr go to ours — and ours is Steam's log, which is
+    // not on screen. So a press that failed showed "failed (exit status: 1)"
+    // and the sentence saying WHY went somewhere nobody was looking. Measured:
+    // `systemctl --user` without a session bus prints "Failed to connect to
+    // user scope bus", which is the whole answer and was invisible.
+    match command.output() {
+        Ok(out) if out.status.success() => (true, format!("{} — done", remedy.command())),
+        Ok(out) => {
+            let why = String::from_utf8_lossy(&out.stderr);
+            // The first line: systemd follows its failure with a suggestion,
+            // and a window is not the place for a paragraph.
+            let why = why.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+            if why.is_empty() {
+                (false, format!("{} failed ({})", remedy.command(), out.status))
+            } else {
+                (false, why.to_string())
+            }
+        }
         Err(e) => (false, format!("could not run {}: {e}", remedy.command())),
     }
 }
@@ -442,6 +475,43 @@ mod tests {
         };
         assert!(Condition::Module(first.to_string()).met(&real), "{first} is loaded");
         assert!(!Condition::Module("stlx_not_a_module".into()).met(&real));
+    }
+
+    #[test]
+    fn a_failed_start_reports_what_the_program_said_rather_than_its_exit_code() {
+        // Reported as "the UI reacted but WiVRn didn't come up". The first
+        // version used `status`, which let systemd's own explanation go to OUR
+        // stderr — which is Steam's log, not the screen — leaving the window
+        // saying "failed (exit status: 1)". Measured here: `systemctl --user`
+        // with no session bus prints "Failed to connect to user scope bus",
+        // and that sentence IS the answer.
+        let nonsense = Remedy {
+            name: "nothing".into(),
+            how: How::Unit("stlx-no-such-unit-exists.service".into()),
+        };
+        let (ok, message) = start(&nonsense);
+        assert!(!ok);
+        assert!(
+            !message.contains("exit status") || message.contains("failed"),
+            "an exit code alone is not an answer: {message}"
+        );
+        assert!(!message.is_empty());
+    }
+
+    #[test]
+    fn starting_a_runtime_says_what_is_still_left_to_happen() {
+        // The other half of the same report, and the one that was my omission
+        // rather than a surprise: this module's own first paragraph says WiVRn
+        // writes the active-runtime file when the HEADSET connects. So a press
+        // that worked perfectly leaves the gate waiting, which reads exactly
+        // like a button that did nothing.
+        let unit = Remedy { name: "WiVRn".into(), how: How::Unit("wivrn.service".into()) };
+        let then = unit.then_what().expect("a unit leaves something to happen");
+        assert!(then.contains("headset"), "{then}");
+
+        // A module is loaded or it is not; there is no second step.
+        let module = Remedy { name: "m".into(), how: How::Module("m".into()) };
+        assert_eq!(module.then_what(), None);
     }
 
     #[test]

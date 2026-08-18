@@ -17,6 +17,16 @@ pub const DEFAULT_KEEP: usize = 10;
 /// requires a bound).
 pub const DEFAULT_WAIT_VR_SECS: u64 = 120;
 
+/// Seconds between a gate's condition being met and the launch going ahead.
+///
+/// **Not zero, because "the file is there" is not "the runtime will accept a
+/// session".** Reported from a real launch: MSFS started without XR because
+/// the gate released the instant WiVRn wrote its active-runtime file. Three
+/// seconds is short enough that nobody minds and long enough for a runtime
+/// that has just announced itself to finish getting up — and it only applies
+/// after an actual wait, so a launch that was ready all along does not pause.
+pub const DEFAULT_GATE_SETTLE_SECS: u64 = 3;
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Options {
     /// Redact secrets at capture. Cleared by `--no-redact`.

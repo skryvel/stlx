@@ -413,7 +413,12 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
             // A gate holds the launch for minutes, which is the longest stlx
             // is ever unstoppable through Steam. It needs the handlers too.
             stlx::signals::install();
-            run_gate(&input, conditions, deadline, &mut cancelled);
+            let settle = settings
+                .gate_settle_secs
+                .as_ref()
+                .map(|r| r.value)
+                .unwrap_or(stlx::cli::DEFAULT_GATE_SETTLE_SECS);
+            run_gate(&input, conditions, deadline, settle, &mut cancelled);
             if cancelled {
                 return;
             }
@@ -537,6 +542,7 @@ fn run_gate(
     input: &stlx::engine::input::LaunchInput,
     conditions: Vec<stlx::engine::gate::Condition>,
     secs: u64,
+    settle: u64,
     cancelled: &mut bool,
 ) {
     let Some(unmet) = stlx::engine::gate::first_unmet(&conditions, input) else {
@@ -550,9 +556,15 @@ fn run_gate(
             input,
             conditions,
             std::time::Duration::from_secs(secs),
+            std::time::Duration::from_secs(settle),
         );
         match waited {
-            Ok(WaitOutcome::Cancel) => *cancelled = true,
+            // Both the Cancel button and closing the window, which now mean
+            // the same thing — see `wait_for`.
+            Ok(WaitOutcome::Cancel) => {
+                *cancelled = true;
+                eprintln!("stlx: cancelled at the gate; the game was not started");
+            }
             Ok(WaitOutcome::TimedOut) => {
                 eprintln!("stlx: {} after {secs}s; launching anyway", unmet.describe());
             }

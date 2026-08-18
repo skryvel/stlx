@@ -149,6 +149,18 @@ pub struct Settings {
     /// Seconds a gate may hold a launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_timeout_secs: Option<u64>,
+    /// Seconds to wait AFTER the condition is met, before launching.
+    ///
+    /// Because "the file is there" and "the runtime will accept a session"
+    /// are not the same instant. Reported from a real launch: MSFS started
+    /// without XR because the gate released the moment WiVRn wrote its
+    /// active-runtime file, and the runtime was not ready to be used yet.
+    ///
+    /// Only after a WAIT. A launch whose condition was already met does not
+    /// pause — the runtime has been up for however long, and there is nothing
+    /// to settle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_settle_secs: Option<u64>,
 }
 
 /// Where a resolved value came from. This is the answer to the very first
@@ -233,6 +245,10 @@ impl Config {
                 self.defaults.gate_timeout_secs,
                 game.and_then(|g| g.gate_timeout_secs),
             ),
+            gate_settle_secs: pick(
+                self.defaults.gate_settle_secs,
+                game.and_then(|g| g.gate_settle_secs),
+            ),
         }
     }
 }
@@ -259,6 +275,7 @@ pub struct ResolvedSettings {
     pub wait_for_input: Option<Resolved<String>>,
     pub wait_for_module: Option<Resolved<String>>,
     pub gate_timeout_secs: Option<Resolved<u64>>,
+    pub gate_settle_secs: Option<Resolved<u64>>,
 }
 
 /// `$XDG_CONFIG_HOME/stlx/config.toml`.
@@ -407,6 +424,7 @@ wait_for_input = "Logitech"
 wait_for_module = "hid_logitech_new"
 start_for_gate = ["wivrn.service"]
 gate_timeout_secs = 180
+gate_settle_secs = 5
 
 [defaults.env]
 MANGOHUD = "1"
@@ -447,6 +465,7 @@ during = true
         assert_eq!(mine.tools.len(), 2, "defaults' tools plus the game's");
         assert_eq!(mine.wait_for_module.as_ref().unwrap().value, "hid_logitech_new");
         assert_eq!(mine.start_for_gate.as_ref().unwrap().value, ["wivrn.service"]);
+        assert_eq!(mine.gate_settle_secs.as_ref().unwrap().value, 5);
         assert_eq!(mine.env["RUST_LOG"].value, "trace");
         assert_eq!(mine.env["MANGOHUD"].value, "1", "and the default survives beside it");
     }
