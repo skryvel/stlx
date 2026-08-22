@@ -52,18 +52,18 @@ fn active(input: &LaunchInput, installed: &[(String, String)]) -> Fact {
     use crate::engine::gate::VrStatus;
 
     match crate::engine::gate::openxr_status(input) {
-        VrStatus::Ready { name, found_at } => Fact::plain(
+        VrStatus::Ready { name, library, found_at } => Fact::plain(
             "openxr",
             format!(
                 "{}  (from {})",
-                name.unwrap_or_else(|| "unnamed runtime".to_string()),
+                crate::engine::gate::runtime_identity(name.as_deref(), library.as_deref()),
                 found_at.display()
             ),
         ),
         // Configured, and nothing running it. The state a crashed WiVRn
         // leaves behind, and the reason a launch can find a "ready" runtime
         // and start into nothing.
-        VrStatus::Stale { name, found_at, process } => Fact {
+        VrStatus::Stale { name, library, found_at, process } => Fact {
             concern: Some(format!(
                 "The active-runtime file is there but no `{process}` is running, so this \
                  names a runtime that has gone. A game starting now gets a loader that \
@@ -78,7 +78,7 @@ fn active(input: &LaunchInput, installed: &[(String, String)]) -> Fact {
                 "openxr",
                 format!(
                     "{}  — configured, not running",
-                    name.unwrap_or_else(|| "unnamed runtime".to_string())
+                    crate::engine::gate::runtime_identity(name.as_deref(), library.as_deref())
                 ),
             )
         },

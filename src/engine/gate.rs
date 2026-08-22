@@ -321,8 +321,11 @@ fn loaded(input: &LaunchInput, name: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VrStatus {
     Ready {
-        /// Display name of the runtime, when the JSON provides one.
+        /// Display name of the runtime, when the JSON provides one. NOT an
+        /// identity — see `runtime_identity`.
         name: Option<String>,
+        /// The library it points at, which IS one.
+        library: Option<String>,
         found_at: PathBuf,
     },
     NotReady {
@@ -336,6 +339,7 @@ pub enum VrStatus {
     /// the game starts into a runtime that is not there.
     Stale {
         name: Option<String>,
+        library: Option<String>,
         found_at: PathBuf,
         /// The process that ought to be up, by the name it runs under.
         process: &'static str,
@@ -365,32 +369,84 @@ pub fn openxr_status(input: &LaunchInput) -> VrStatus {
             // place: the 2026-08-09 failure was a runtime whose PROCESS was up
             // before the file existed, and releasing on the process alone was
             // wrong. Both are needed, and both are now required.
-            if let Some(process) = runtime_process(name.as_deref())
+            let library = runtime_library(path);
+            if let Some(process) = runtime_process(library.as_deref())
                 && !running(input, process)
             {
-                return VrStatus::Stale { name, found_at: path.clone(), process };
+                return VrStatus::Stale { name, library, found_at: path.clone(), process };
             }
-            return VrStatus::Ready { name, found_at: path.clone() };
+            return VrStatus::Ready { name, library, found_at: path.clone() };
         }
     }
 
     VrStatus::NotReady { checked: candidates }
 }
 
-/// The process that has to be up for a runtime we recognise.
+/// The process that has to be up, from the runtime's LIBRARY.
 ///
-/// **Only for runtimes we can name**, which is what makes this safe to add: a
-/// file naming something not in this table is trusted exactly as before, so
-/// the strictness can never turn into a launch held open for a runtime whose
-/// process nobody here has heard of. A name table, flagged as one.
-fn runtime_process(name: Option<&str>) -> Option<&'static str> {
-    let name = name?.to_ascii_lowercase();
-    if name.contains("wivrn") {
+/// **The declared name is not an identity.** WiVRn's manifest says
+/// `"name": "Monado"` — it is a Monado fork and says so — while the library
+/// beside it is `libopenxr_wivrn.so`. Both manifests on this machine declare
+/// the same name and differ only in that path, which is measured rather than
+/// assumed.
+///
+/// Believing the name is what broke this: a live WiVRn was mapped onto
+/// `monado-service`, nothing of that name was running, and every VR launch was
+/// held open waiting for a runtime that was already up. Reported as "wivrn is
+/// not being detected", and it is the whole of the bug.
+///
+/// Still only for what we recognise: a library naming neither is trusted as
+/// before, so the strictness cannot hold a launch open for a runtime nobody
+/// here has heard of. A name table, flagged as one.
+fn runtime_process(library: Option<&str>) -> Option<&'static str> {
+    let file = library?.rsplit('/').next()?.to_ascii_lowercase();
+    if file.contains("wivrn") {
         Some("wivrn-server")
-    } else if name.contains("monado") {
+    } else if file.contains("monado") {
         Some("monado-service")
     } else {
         None
+    }
+}
+
+/// The shared library a runtime manifest points at.
+///
+/// Relative in every manifest here — `../../../lib/wivrn/libopenxr_wivrn.so` —
+/// and deliberately not resolved: the only thing anything wants from it is
+/// which runtime this is, and that is in the filename.
+pub(crate) fn runtime_library(path: &PathBuf) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    Some(value.get("runtime")?.get("library_path")?.as_str()?.to_string())
+}
+
+/// What to CALL a runtime, which is not always what it calls itself.
+///
+/// `Monado` is true of WiVRn and useless to read, since it is also true of
+/// Monado. Where the library says which one it really is, that wins and the
+/// declared name goes in brackets — because "this says Monado and is WiVRn" is
+/// itself the thing worth knowing, and the report said plain `Monado` for a
+/// WiVRn setup for weeks.
+pub fn runtime_identity(name: Option<&str>, library: Option<&str>) -> String {
+    let real = library
+        .and_then(|l| l.rsplit('/').next())
+        .map(|f| f.to_ascii_lowercase())
+        .and_then(|f| {
+            if f.contains("wivrn") {
+                Some("WiVRn")
+            } else if f.contains("monado") {
+                Some("Monado")
+            } else {
+                None
+            }
+        });
+    match (real, name) {
+        (Some(real), Some(declared)) if !declared.eq_ignore_ascii_case(real) => {
+            format!("{real}  (declares itself \"{declared}\")")
+        }
+        (Some(real), _) => real.to_string(),
+        (None, Some(declared)) => declared.to_string(),
+        (None, None) => "unnamed runtime".to_string(),
     }
 }
 
@@ -592,12 +648,14 @@ mod tests {
         assert!(!Condition::Module("stlx_not_a_module".into()).met(&real));
     }
 
-    fn runtime_file(root: &std::path::Path, name: &str) {
+    /// A runtime manifest, in the shape the real ones have — a declared name
+    /// and a library that need not agree.
+    fn runtime_file(root: &std::path::Path, name: &str, library: &str) {
         let d = root.join("home/u/.config/openxr/1");
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(
             d.join("active_runtime.json"),
-            format!(r#"{{"runtime":{{"name":"{name}","library_path":"/usr/lib/lib{name}.so"}}}}"#),
+            format!(r#"{{"runtime":{{"name":"{name}","library_path":"{library}"}}}}"#),
         )
         .unwrap();
     }
@@ -610,13 +668,43 @@ mod tests {
     }
 
     #[test]
+    fn a_runtime_is_identified_by_its_library_and_never_by_its_name() {
+        // **The whole of the bug that held every VR launch open.** WiVRn's
+        // manifest declares `"name": "Monado"` — it is a Monado fork and says
+        // so — and both manifests on this machine declare exactly that, so the
+        // name distinguishes nothing. Believing it mapped a live WiVRn onto
+        // `monado-service`, found nothing running, and waited forever.
+        let root = scratch("identity");
+        runtime_file(&root, "Monado", "../../../lib/wivrn/libopenxr_wivrn.so");
+        fake_process(&root, 42, "wivrn-server");
+        let i = input_with(&[("HOME", "/home/u")], &root);
+
+        assert!(
+            Condition::Vr.met(&i),
+            "a running WiVRn is a running runtime, whatever its manifest calls itself"
+        );
+
+        // And it is named for what it is, since `Monado` is true of WiVRn and
+        // useless to read.
+        let shown = runtime_identity(Some("Monado"), Some("../../lib/wivrn/libopenxr_wivrn.so"));
+        assert!(shown.starts_with("WiVRn"), "{shown}");
+        assert!(shown.contains("Monado"), "and says what it declares: {shown}");
+
+        // Real Monado is not dressed up as anything.
+        assert_eq!(
+            runtime_identity(Some("Monado"), Some("../../lib/libopenxr_monado.so")),
+            "Monado"
+        );
+    }
+
+    #[test]
     fn a_runtime_file_left_behind_is_not_a_runtime() {
         // Reported from a real launch: the gate "went immediately even with
         // wivrn closed". WiVRn leaves its active-runtime file on disk, so
         // every check that trusts the file alone says yes and the game starts
         // into a runtime that has gone.
         let root = scratch("stale");
-        runtime_file(&root, "wivrn");
+        runtime_file(&root, "Monado", "../../../lib/wivrn/libopenxr_wivrn.so");
         std::fs::create_dir_all(root.join("proc")).unwrap();
         let i = input_with(&[("HOME", "/home/u")], &root);
 
@@ -633,7 +721,7 @@ mod tests {
         // failure was a runtime whose process was up before the file existed,
         // and releasing on the process alone was wrong. Both are needed.
         let root = scratch("live");
-        runtime_file(&root, "wivrn");
+        runtime_file(&root, "Monado", "../../../lib/wivrn/libopenxr_wivrn.so");
         fake_process(&root, 42, "wivrn-server");
         let i = input_with(&[("HOME", "/home/u")], &root);
 
@@ -648,7 +736,7 @@ mod tests {
         // was. A gate holding a launch open for a process nobody here has
         // heard of would be far worse than the bug this fixes.
         let root = scratch("unknown");
-        runtime_file(&root, "some_other_runtime");
+        runtime_file(&root, "SteamVR", "/usr/lib/libopenxr_steamvr.so");
         std::fs::create_dir_all(root.join("proc")).unwrap();
         let i = input_with(&[("HOME", "/home/u")], &root);
 
@@ -673,7 +761,7 @@ mod tests {
         assert!(said.contains("headset"), "{said}");
 
         let stale = scratch("progress-stale");
-        runtime_file(&stale, "wivrn");
+        runtime_file(&stale, "Monado", "../../../lib/wivrn/libopenxr_wivrn.so");
         std::fs::create_dir_all(stale.join("proc")).unwrap();
         let i = input_with(&[("HOME", "/home/u")], &stale);
         assert!(Condition::Vr.progress(&i).contains("no wivrn-server is running"));

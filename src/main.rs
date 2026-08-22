@@ -195,7 +195,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     // snapshot exists. Nothing outside that block may read the snapshot, and
     // the window opens long after it has gone out of scope.
     #[cfg(feature = "gui")]
-    let mut watching = Watching::default();
+    let mut watching = stlx::render::gui::Watching::default();
     // Config can prepend wrappers or swap the Proton, so the command that
     // finally execs is NOT the one we were given, and the environment the game
     // inherits is not this process's. Both have to come back out of the
@@ -462,6 +462,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
         #[cfg(feature = "gui")]
         {
             watching.key = snap.key.clone();
+            watching.logs = snap.logs.clone();
             watching.name = snap.game_name.clone().unwrap_or_default();
             watching.light =
                 stlx::uistate::load(&stlx::uistate::path(&input.state_root)).light;
@@ -1024,35 +1025,82 @@ fn exec(command: &[OsString], env: &[(String, String)]) -> ! {
 /// The exit status is passed on deliberately. Steam reads it, and a game that
 /// crashed must not look like a game that finished — which is the one way
 /// supervising could quietly change what the rest of the system sees.
-/// What the window that stays open while the game runs needs to know.
-///
-/// A struct rather than five more parameters, because these are not five
-/// decisions — they are one moment. Every field is read off the snapshot
-/// inside the guarded block, and the window opens long afterwards.
-#[cfg(feature = "gui")]
-#[derive(Default)]
-struct Watching {
-    /// How to reach into the game's container, if it has one.
-    inside: Option<stlx::render::gui::Inside>,
-    /// What this launch is filed under, for the button back to the report.
-    key: String,
-    /// Which game — "the game is running" is true of every game.
-    name: String,
-    /// For the tools started alongside that read `WINEPREFIX`.
-    prefix: Option<String>,
-    /// The same choice the report was read with, from the file both windows
-    /// share. Two windows from one program disagreeing about whether it is
-    /// daytime reads as two programs.
-    light: bool,
-}
-
 #[cfg(feature = "gui")]
 fn supervise(
     command: &[OsString],
     env: &[(String, String)],
     with_game: &[Vec<String>],
-    watching: Watching,
+    watching: stlx::render::gui::Watching,
 ) {
+    // Started WITH the game, which is what the button says: these stay our
+    // children on purpose, because we have to be able to end them.
+    //
+    // Started ONCE, outside the restart loop. A wheel panel belongs with the
+    // session rather than with one run of the game, and closing and reopening
+    // it on every restart is the sort of flicker that makes a feature annoying.
+    let mut ours: Vec<std::process::Child> = Vec::new();
+    for command in with_game {
+        let Some((program, args)) = command.split_first() else { continue };
+        let mut helper = std::process::Command::new(program);
+        helper.args(args);
+        if let Some(prefix) = &watching.prefix {
+            helper.env("WINEPREFIX", prefix);
+        }
+        match helper.spawn() {
+            Ok(child) => ours.push(child),
+            Err(e) => eprintln!("stlx: could not start {program}: {e}"),
+        }
+    }
+
+    let mut code = 0;
+    let mut first = true;
+    loop {
+        match run_once(command, env, &watching) {
+            Some((outcome, got)) => {
+                code = got;
+                first = false;
+                if outcome != stlx::render::gui::Watched::Restart {
+                    break;
+                }
+                eprintln!("stlx: restarting the game");
+            }
+            // The cardinal rule, and only on the FIRST attempt: a game that
+            // never started must still start, so we fall through to `exec`.
+            // A restart that fails is a different thing — the game has already
+            // run, and exec'ing it a second time from here would be a surprise.
+            None if first => return,
+            None => break,
+        }
+    }
+
+    // Asked for when they were queued, and the reason `--watch` had to exist
+    // for that answer to be available at all. SIGTERM rather than SIGKILL:
+    // these are ordinary programs with settings to write out.
+    for helper in &mut ours {
+        // SAFETY: our own child's pid. A dead one is an ESRCH we deliberately
+        // ignore — the program having closed itself is fine.
+        unsafe { libc::kill(helper.id() as i32, libc::SIGTERM) };
+        let _ = helper.wait();
+    }
+
+    // A signal becomes 128 + N, which is what every shell reports and what
+    // anything reading our status expects. The negative form is the window's,
+    // for saying "killed by signal 15" in words.
+    std::process::exit(if code < 0 { 128 - code } else { code });
+}
+
+/// One run of the game, from spawn to the window closing.
+///
+/// `None` when it could not be started at all. Split out of `supervise` so
+/// that restarting is a loop rather than a second copy of everything —
+/// the output threads, the tee and the draining all have to happen again, and
+/// two copies of that is two places for the pipe-draining rule to be broken.
+#[cfg(feature = "gui")]
+fn run_once(
+    command: &[OsString],
+    env: &[(String, String)],
+    watching: &stlx::render::gui::Watching,
+) -> Option<(stlx::render::gui::Watched, i32)> {
     let started = std::time::Instant::now();
     // Piped, so the window can show what the game says — and TEED straight
     // back out below, because that output is Steam's console log and every
@@ -1073,12 +1121,14 @@ fn supervise(
         Ok(c) => c,
         Err(e) => {
             eprintln!("stlx: could not start the game to watch it ({e}); starting it normally");
-            return;
+            return None;
         }
     };
 
     // Two hundred lines is what a person scrolls; the count beside them says
-    // how much went past.
+    // how much went past. A fresh one per run: a restart is a new launch, and
+    // reading the last one's crash under the new one's heading would be worse
+    // than losing it.
     let tail = stlx::engine::output::Tail::new(200);
     let (drained, wait_for_drain) = std::sync::mpsc::channel();
     let mut readers = 0;
@@ -1100,52 +1150,33 @@ fn supervise(
         });
     }
 
-    // Started WITH the game, which is what the button says: these stay our
-    // children on purpose, because we have to be able to end them.
-    let mut ours: Vec<std::process::Child> = Vec::new();
-    for command in with_game {
-        let Some((program, args)) = command.split_first() else { continue };
-        let mut helper = std::process::Command::new(program);
-        helper.args(args);
-        if let Some(prefix) = &watching.prefix {
-            helper.env("WINEPREFIX", prefix);
-        }
-        match helper.spawn() {
-            Ok(child) => ours.push(child),
-            Err(e) => eprintln!("stlx: could not start {program}: {e}"),
-        }
-    }
-
-    let outcome = stlx::render::gui::watch(
-        &mut child,
-        started,
-        watching.inside,
-        watching.key,
-        &watching.name,
-        &tail,
-        watching.light,
-    );
-    if outcome == stlx::render::gui::Watched::Stop {
+    let (outcome, collected) =
+        stlx::render::gui::watch(&mut child, started, watching, &tail);
+    use stlx::render::gui::Watched;
+    if matches!(outcome, Watched::Stop | Watched::Restart) {
         // Asked for, so it is an instruction rather than a failure. The game
         // gets a chance to save: SIGTERM, and the wait below is what actually
-        // ends this process.
+        // ends this run.
         // SAFETY: our own child's pid, from a live Child.
         unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
     }
 
-    let status = child.wait();
+    // The window reaps when it sees the game end, so this often finds nothing
+    // left to wait for — which is why `collected` comes first.
+    //
+    // **A signalled process has no exit code, and `unwrap_or(0)` said it
+    // finished.** `ExitStatus::code()` is `None` for anything killed, so a
+    // game that segfaulted or was SIGKILLed reported success to Steam — the
+    // one way supervising could quietly change what the rest of the system
+    // sees, which is the thing this function's own doc comment promises not to
+    // do. Older than today's changes and found by a test written for them.
+    use std::os::unix::process::ExitStatusExt;
+    let waited = child
+        .wait()
+        .ok()
+        .map(|s| s.code().unwrap_or_else(|| -s.signal().unwrap_or(1)));
 
-    // Asked for when they were queued, and the reason `--watch` had to exist
-    // for that answer to be available at all. SIGTERM rather than SIGKILL:
-    // these are ordinary programs with settings to write out.
-    for helper in &mut ours {
-        // SAFETY: our own child's pid. A dead one is an ESRCH we deliberately
-        // ignore — the program having closed itself is fine.
-        unsafe { libc::kill(helper.id() as i32, libc::SIGTERM) };
-        let _ = helper.wait();
-    }
-
-    // Let the readers finish before this process goes.
+    // Let the readers finish before this run is over.
     //
     // `exit` does not wait for threads, so the last thing a game printed —
     // which is the whole reason anybody reads a crash log — was being lost
@@ -1161,8 +1192,7 @@ fn supervise(
         let _ = wait_for_drain.recv_timeout(std::time::Duration::from_secs(2));
     }
 
-    let code = status.ok().and_then(|s| s.code()).unwrap_or(0);
-    std::process::exit(code);
+    Some((outcome, collected.or(waited).unwrap_or(0)))
 }
 
 #[cfg(not(feature = "gui"))]

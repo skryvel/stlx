@@ -502,6 +502,18 @@ fn a_watched_game_still_prints_everything_it_printed() {
     );
 }
 
+/// A game killed by a signal is not a game that exited 0.
+///
+/// The window reaps the child now, so that it can show an exit code — which
+/// puts the status somewhere new, and a status that goes missing on the way
+/// makes a crash look like a clean finish to Steam. The one way supervising
+/// could quietly change what the rest of the system sees.
+#[test]
+fn a_watched_game_that_is_killed_does_not_look_like_one_that_finished() {
+    let out = run_stlx(&["snap", "--watch", "--no-save", "sh", "-c", "kill -TERM $$"], &[]);
+    assert_ne!(out.status.code(), Some(0), "a killed game must not report success");
+}
+
 /// And a game that says more than a pipe holds must not stop.
 ///
 /// 64KB is the buffer; a process nobody drains blocks on `write` and hangs

@@ -22,6 +22,9 @@ pub enum When {
 /// How the watching ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Watched {
+    /// Start it again. The loop this window exists for — play, notice
+    /// something, adjust — costs a trip through Steam otherwise.
+    Restart,
     /// The game ended by itself, or the window was closed and left to it.
     Ran,
     /// Asked to stop the game.
@@ -50,15 +53,41 @@ pub struct Inside {
     pub proton: Option<String>,
 }
 
+/// What the window that stays open while the game runs needs to know.
+///
+/// A struct rather than five more parameters, because these are not five
+/// decisions — they are one moment. Every field is read off the snapshot
+/// inside the guarded block, and the window opens long afterwards.
+#[derive(Default)]
+pub struct Watching {
+    /// How to reach into the game's container, if it has one.
+    pub inside: Option<Inside>,
+    /// What this launch is filed under, for the button back to the report.
+    pub key: String,
+    /// Which game — "the game is running" is true of every game.
+    pub name: String,
+    /// For the tools started alongside that read `WINEPREFIX`.
+    pub prefix: Option<String>,
+    /// The same choice the report was read with, from the file both windows
+    /// share. Two windows from one program disagreeing about whether it is
+    /// daytime reads as two programs.
+    pub light: bool,
+    /// Where this launch's logs go, so the running window can offer them.
+    ///
+    /// The report already worked these out, and a window open after a game
+    /// crashed is exactly when somebody wants the dxvk or wine log — with the
+    /// game gone, "where was that written" is the whole question.
+    pub logs: Vec<crate::snapshot::LogTarget>,
+}
+
 pub fn watch(
     child: &mut std::process::Child,
     started: std::time::Instant,
-    inside: Option<Inside>,
-    key: String,
-    name: &str,
+    watching: &Watching,
     output: &std::sync::Arc<crate::engine::output::Tail>,
-    light: bool,
-) -> Watched {
+) -> (Watched, Option<i32>) {
+    let Watching { inside, key, name, light, logs, .. } = watching;
+    let (inside, key, light) = (inside.clone(), key.clone(), *light);
     let pid = child.id();
     let title = if name.is_empty() {
         "stlx — running".to_string()
@@ -67,15 +96,15 @@ pub fn watch(
     };
     let name = name.to_string();
     let output = std::sync::Arc::clone(output);
+    let logs = logs.clone();
     let outcome = std::rc::Rc::new(std::cell::Cell::new(Watched::Ran));
     let out = std::rc::Rc::clone(&outcome);
     // Shared because the closure outlives this call and the child does not
     // belong to it: the loop asks whether it has ended, the caller collects
     // the status afterwards.
-    let ended: std::rc::Rc<std::cell::Cell<Option<i32>>> =
+    let ended: std::rc::Rc<std::cell::Cell<Option<Option<i32>>>> =
         std::rc::Rc::new(std::cell::Cell::new(None));
     let seen = std::rc::Rc::clone(&ended);
-    let watched_pid = pid;
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -102,7 +131,15 @@ pub fn watch(
     let mut nice = String::new();
     let mut cpus = String::new();
     let mut applied: Option<(bool, String)> = None;
+    // Grep. A game says more in a minute than anybody reads, and the line you
+    // want is one you already know a word of.
+    let mut find = String::new();
+    // Once there has been output the pane stays, even on a frame that reads
+    // none: a section appearing and vanishing under the cursor is the
+    // "oscillating" somebody reported, and it moves everything below it.
+    let mut ever_spoke = false;
 
+    let collected = std::rc::Rc::clone(&ended);
     let _ = eframe::run_ui_native(&title, options, move |ui, _frame| {
         // Half a second is a clock's worth of impatience, and it is also how
         // often the game is asked whether it is still there.
@@ -120,8 +157,23 @@ pub fn watch(
         // Asked here rather than waited on: a window that only notices the
         // game ended when somebody closes it is a window that says something
         // untrue for as long as it is open, which is what happened.
-        if seen.get().is_none() && exited(watched_pid) {
-            seen.set(Some(0));
+        // **Reaped here, with the code.** The old probe was `kill(pid, 0)`,
+        // which can only say "gone" — so the window said "has ended" and could
+        // not say how, and an exit code is most of what somebody wants from a
+        // game that just disappeared.
+        //
+        // The caller is told what was collected, and falls back to its own
+        // `wait` for every path that never opens a window.
+        if seen.get().is_none() {
+            let mut status = 0;
+            // SAFETY: our caller's own child, and WNOHANG never blocks.
+            let done = unsafe { libc::waitpid(pid as i32, &mut status, libc::WNOHANG) };
+            if done == pid as i32 {
+                seen.set(Some(Some(exit_code(status))));
+            } else if done < 0 {
+                // Somebody else reaped it, or it was never ours. Still ended.
+                seen.set(Some(None));
+            }
         }
 
         egui::Frame::new()
@@ -132,11 +184,18 @@ pub fn watch(
                 // watching two launches has two of these windows, and the
                 // taskbar entry is the only thing telling them apart — which
                 // is also why the name is in the title bar.
-                ui.heading(match (done, name.is_empty()) {
-                    (false, false) => format!("{name} is running."),
-                    (true, false) => format!("{name} has ended."),
-                    (false, true) => "The game is running.".to_string(),
-                    (true, true) => "The game has ended.".to_string(),
+                let who = if name.is_empty() { "The game" } else { &name };
+                ui.heading(match (done, seen.get().flatten()) {
+                    (false, _) => format!("{who} is running."),
+                    (true, Some(0)) => format!("{who} has ended."),
+                    // The number, because a game that vanished is a game
+                    // somebody is about to go looking for a reason about, and
+                    // "exited 1" against "was killed" is most of the answer.
+                    (true, Some(code)) if code < 0 => {
+                        format!("{who} was killed by signal {}.", -code)
+                    }
+                    (true, Some(code)) => format!("{who} exited with {code}."),
+                    (true, None) => format!("{who} has ended."),
                 });
                 ui.add_space(6.0);
                 grid(ui, "watching", 2, |ui| {
@@ -151,6 +210,16 @@ pub fn watch(
                 ui.horizontal(|ui| {
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                     if done {
+                        // The loop this window exists for. Steam is the only
+                        // other way back in, and it is four clicks away.
+                        if ui
+                            .button("  Start it again  ")
+                            .on_hover_text("the same command, the same settings, from the top")
+                            .clicked()
+                        {
+                            out.set(Watched::Restart);
+                            ui.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
                         // Straight back to the report, which is where the next
                         // change gets made — the whole point of staying open
                         // is the loop between playing and adjusting.
@@ -323,40 +392,118 @@ pub fn watch(
                     }
                 }
 
+                // Where this launch's output was written, for after it has
+                // gone. The report worked these out before the launch; a
+                // window open over a game that just crashed is exactly when
+                // "where was that written" is the whole question, and by then
+                // the report is a separate program away.
+                if done && !logs.is_empty() {
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.weak("logs from this launch");
+                    grid(ui, "logtargets", 2, |ui| {
+                        for log in &logs {
+                            label_cell(ui, &log.what);
+                            ui.horizontal(|ui| {
+                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                                let there = std::path::Path::new(&log.path).is_file();
+                                // Only what is there. A launch records where a
+                                // log WOULD go whether or not it was switched
+                                // on, and a button opening a file that was
+                                // never written is a button that fails.
+                                if there {
+                                    if ui.button("open").clicked() {
+                                        let _ = open_externally(&log.path);
+                                    }
+                                    if ui.button("folder").clicked()
+                                        && let Some(dir) =
+                                            std::path::Path::new(&log.path).parent()
+                                    {
+                                        let _ = open_externally(&dir.display().to_string());
+                                    }
+                                } else {
+                                    ui.weak("(not written)");
+                                }
+                                ui.monospace(&log.path);
+                            });
+                            ui.end_row();
+                        }
+                    });
+                }
+
                 // What the game is saying, which is the one thing here that
                 // arrives on its own rather than when somebody presses for it.
                 let lines = output.lines();
-                if !lines.is_empty() {
+                ever_spoke |= !lines.is_empty();
+                if ever_spoke {
                     let (out, err) = output.seen();
+                    let needle = find.trim().to_lowercase();
+                    let shown: Vec<&crate::engine::output::Line> = if needle.is_empty() {
+                        lines.iter().collect()
+                    } else {
+                        lines
+                            .iter()
+                            .filter(|l| l.text.to_lowercase().contains(&needle))
+                            .collect()
+                    };
+
                     ui.add_space(10.0);
                     ui.separator();
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         ui.weak(format!("output — {out} lines, {err} on stderr"));
                         if lines.len() < out + err {
                             // Said out loud: the last two hundred lines
                             // looking like the whole story is how somebody
                             // concludes a game printed nothing before it died.
-                            ui.weak(format!("(showing the last {})", lines.len()));
+                            ui.weak(format!("(the last {} kept)", lines.len()));
+                        }
+                        ui.label("find");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut find)
+                                .hint_text("a word you remember")
+                                .desired_width(180.0),
+                        );
+                        if !needle.is_empty() {
+                            ui.weak(format!("{} of {}", shown.len(), lines.len()));
+                            if ui.button("clear").clicked() {
+                                find.clear();
+                            }
                         }
                         if ui
                             .button("copy")
                             .on_hover_text("what is on screen, both streams, in order")
                             .clicked()
                         {
-                            let text: String = lines
-                                .iter()
-                                .map(|l| format!("{}\n", l.text))
-                                .collect();
+                            let text: String =
+                                shown.iter().map(|l| format!("{}\n", l.text)).collect();
                             ui.ctx().copy_text(text);
                         }
                     });
-                    log_table(ui, &lines);
+                    // Following only while unfiltered. A filter means you are
+                    // reading rather than watching, and a list that jumps to
+                    // the bottom under you is a list you cannot read.
+                    log_table(ui, &shown, needle.is_empty());
                 }
             });
     });
 
-    outcome.get()
+    (outcome.get(), collected.get().flatten())
+}
+
+/// The exit code out of a raw wait status, in the terms a person reads.
+///
+/// A signalled process has no exit code; reporting the signal as a negative
+/// number is what every shell does, and saying nothing would lose the one
+/// fact that distinguishes "quit" from "was killed".
+fn exit_code(status: i32) -> i32 {
+    if libc::WIFEXITED(status) {
+        libc::WEXITSTATUS(status)
+    } else if libc::WIFSIGNALED(status) {
+        -libc::WTERMSIG(status)
+    } else {
+        -1
+    }
 }
 
 /// The game's processes: one row each, in columns with names at the top.
@@ -458,7 +605,7 @@ pub(crate) fn dll_table(ui: &mut egui::Ui, all: &[String], max_height: f32) {
 /// a line came from is a property of the line, and a second column would spend
 /// width on a distinction that a colour makes at a glance.
 #[cfg(feature = "gui")]
-fn log_table(ui: &mut egui::Ui, lines: &[crate::engine::output::Line]) {
+fn log_table(ui: &mut egui::Ui, lines: &[&crate::engine::output::Line], follow: bool) {
     use egui_extras::{Column, TableBuilder};
 
     let row = ui.text_style_height(&egui::TextStyle::Monospace);
@@ -467,11 +614,20 @@ fn log_table(ui: &mut egui::Ui, lines: &[crate::engine::output::Line]) {
         .id_salt("output")
         .striped(true)
         .auto_shrink([false, false])
-        .stick_to_bottom(true)
+        .stick_to_bottom(follow)
+        // **Not animated, and that is the flicker.** A live log grows every
+        // frame, so sticking to the bottom sets a new scroll target every
+        // frame and the animation is always chasing one — while `rows` works
+        // out which rows to build from an offset that is mid-glide. Land past
+        // the end for a frame and the visible range is empty, which is the
+        // list "oscillating, sometimes empty" that somebody reported over a
+        // log of only 384 lines. Pinned rather than gliding is also what a
+        // tail should do.
+        .animate_scrolling(false)
         .column(Column::remainder())
         .body(|body| {
             body.rows(row, lines.len(), |mut r| {
-                let line = &lines[r.index()];
+                let line = lines[r.index()];
                 r.col(|ui| {
                     let text = egui::RichText::new(&line.text).monospace();
                     ui.label(if line.err { text.color(warn) } else { text });
@@ -643,17 +799,6 @@ pub(crate) fn apply_to_tree(
     (refused.is_empty(), message)
 }
 
-/// Has this process gone?
-///
-/// `kill(pid, 0)` asks the kernel whether the process is still there without
-/// touching it. Used rather than `try_wait`, because the child belongs to the
-/// caller — which is what collects the exit status, and must be the only
-/// thing that reaps it.
-pub(crate) fn exited(pid: u32) -> bool {
-    // SAFETY: signal 0 delivers nothing; it only reports whether the process
-    // exists and is signallable.
-    unsafe { libc::kill(pid as i32, 0) != 0 }
-}
 
 /// Hand a command to the launcher service running beside the game.
 ///
