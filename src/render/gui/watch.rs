@@ -128,6 +128,11 @@ pub fn watch(
     // pair IS the answer to "did gamemode do anything" — one reading alone
     // never is, because whatever it changed it also changes back.
     let mut power: Vec<(String, String)> = Vec::new();
+    // Which graphics driver the game is ACTUALLY on. Everything the report can
+    // say before a launch is inference — several ICDs installed, a handful of
+    // variables with a say, and the application choosing a device at the end
+    // of it. A library that is mapped is none of those things.
+    let mut drivers: Vec<(String, &'static str)> = Vec::new();
     let mut nice = String::new();
     let mut cpus = String::new();
     let mut applied: Option<(bool, String)> = None;
@@ -303,6 +308,15 @@ pub fn watch(
                                 .collect();
                             all.sort();
                             all.dedup();
+                            drivers = found
+                                .iter()
+                                .flat_map(|p| crate::engine::running::graphics(&root, p.pid))
+                                .fold(Vec::new(), |mut acc, d| {
+                                    if !acc.contains(&d) {
+                                        acc.push(d);
+                                    }
+                                    acc
+                                });
                             processes = Some(found);
                             loaded = Some(all);
                             power = crate::engine::power::live(&root);
@@ -361,6 +375,22 @@ pub fn watch(
                         }
                     }
 
+                    // Above the process list, because it is the answer to a
+                    // question somebody actually has — "am I on RADV or
+                    // AMDVLK, open or proprietary" — rather than a list to
+                    // scan. Nothing is claimed when nothing matched: a driver
+                    // not in the table is not a driver that is absent.
+                    if !drivers.is_empty() {
+                        ui.add_space(6.0);
+                        ui.weak("graphics driver in use");
+                        grid(ui, "drivers", 2, |ui| {
+                            for (path, what) in &drivers {
+                                label_cell(ui, what);
+                                mono_wrapped(ui, path);
+                                ui.end_row();
+                            }
+                        });
+                    }
                     if !power.is_empty() {
                         ui.add_space(6.0);
                         ui.weak("while it runs");

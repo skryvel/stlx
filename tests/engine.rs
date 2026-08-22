@@ -224,7 +224,16 @@ fn without_launch_options_nothing_is_guessed() {
 #[test]
 fn vulkan_enumerates_icds_from_the_fixture_tree() {
     let (vk, _) = stlx::engine::vulkan::inspect(&load(HADES));
-    assert!(vk.available_icds.iter().any(|p| p.ends_with("radeon_icd.json")));
+    // The path AND what the driver is: a list of filenames is a list somebody
+    // has to already know how to read, and `radeon_icd.json` says nothing
+    // about being Mesa's open one.
+    let radeon = vk
+        .available_icds
+        .iter()
+        .find(|p| p.contains("radeon_icd.json"))
+        .unwrap_or_else(|| panic!("{:?}", vk.available_icds));
+    assert!(radeon.contains("RADV"), "{radeon}");
+    assert!(radeon.contains("open source"), "{radeon}");
     // Nothing selects an ICD in this launch.
     assert_eq!(vk.selected, None);
     assert_eq!(vk.selected_via, None);

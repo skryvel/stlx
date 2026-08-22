@@ -98,6 +98,65 @@ pub fn dlls(root: &Path, pid: u32) -> Vec<String> {
     out
 }
 
+/// The graphics drivers a process has actually loaded.
+///
+/// **The only unambiguous answer there is.** Everything before a launch is
+/// inference: several ICDs can be installed, `AMD_VULKAN_ICD` and
+/// `VK_DRIVER_FILES` and the loader's own ordering all have a say, and the
+/// application picks a device at the end of it. A library that is MAPPED is
+/// none of those things — it is the driver, running, in this game.
+///
+/// Matched on the library names the drivers ship under, which is a name table
+/// and flagged as one. A driver missing from it is simply not listed, and
+/// nothing here claims the list is everything a process loaded.
+pub fn graphics(root: &Path, pid: u32) -> Vec<(String, &'static str)> {
+    const KNOWN: &[(&str, &str)] = &[
+        ("libvulkan_radeon", "RADV — Mesa's AMD driver, open source"),
+        ("libvulkan_intel", "ANV — Mesa's Intel driver, open source"),
+        ("libvulkan_nouveau", "NVK — Mesa's NVIDIA driver, open source"),
+        ("libvulkan_lvp", "lavapipe — software rendering on the CPU"),
+        ("libvulkan_virtio", "virtio — a virtual machine's GPU"),
+        ("libamdvlk", "AMDVLK — AMD's own Vulkan driver"),
+        ("libGLX_nvidia", "NVIDIA — proprietary, OpenGL"),
+        ("libEGL_nvidia", "NVIDIA — proprietary, EGL"),
+        ("libnvidia-glcore", "NVIDIA — proprietary, OpenGL core"),
+        ("radeonsi_dri", "radeonsi — Mesa's AMD OpenGL driver, open source"),
+        ("iris_dri", "iris — Mesa's Intel OpenGL driver, open source"),
+        ("zink_dri", "zink — OpenGL on top of Vulkan"),
+        ("swrast_dri", "swrast — software OpenGL on the CPU"),
+        ("llvmpipe", "llvmpipe — software rendering on the CPU"),
+    ];
+
+    let Ok(text) = std::fs::read_to_string(root.join(format!("proc/{pid}/maps"))) else {
+        return Vec::new();
+    };
+
+    let mut out: Vec<(String, &'static str)> = Vec::new();
+    for path in text
+        .lines()
+        .filter_map(|line| line.splitn(6, char::is_whitespace).nth(5))
+        .map(str::trim)
+    {
+        let file = path.rsplit('/').next().unwrap_or(path);
+        for (marker, what) in KNOWN {
+            // The PRO build gives itself away by where it lives, not by its
+            // name: AMD ships the same `libamdvlk64.so` under
+            // `/opt/amdgpu-pro`. Which of the two is running decides whether
+            // a bug belongs to AMD's open tree or to a binary blob.
+            let what = if *marker == "libamdvlk" && path.contains("amdgpu-pro") {
+                "AMDVLK PRO — AMD's proprietary Vulkan driver"
+            } else {
+                what
+            };
+            if file.contains(marker) && !out.iter().any(|(p, _)| p == path) {
+                out.push((path.to_string(), what));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
 fn ppid(dir: &Path) -> Option<u32> {
     let stat = std::fs::read_to_string(dir.join("stat")).ok()?;
     // `comm` can contain spaces and brackets, so everything before the LAST
@@ -352,6 +411,66 @@ mod tests {
             raw.push(0);
         }
         std::fs::write(root.join(format!("proc/{pid}/cmdline")), raw).unwrap();
+    }
+
+    #[test]
+    fn the_driver_in_use_is_the_one_that_is_mapped() {
+        // The only unambiguous answer there is. Before a launch it is
+        // inference — several ICDs installed, several variables with a say,
+        // and the application choosing at the end of it.
+        let root = scratch("drivers");
+        let dir = root.join("proc/500");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("maps"),
+            "7f0 r-xp 0 00:1 1 /usr/lib/libvulkan_radeon.so\n             7f1 r-xp 0 00:1 2 /usr/lib/dri/radeonsi_dri.so\n             7f2 r-xp 0 00:1 3 /usr/lib/libc.so.6\n",
+        )
+        .unwrap();
+
+        let found = graphics(&root, 500);
+        let what: Vec<&str> = found.iter().map(|(_, w)| *w).collect();
+        assert!(what.iter().any(|w| w.contains("RADV")), "{found:?}");
+        assert!(what.iter().any(|w| w.contains("radeonsi")), "{found:?}");
+        assert_eq!(found.len(), 2, "and nothing else: {found:?}");
+        assert!(what.iter().all(|w| w.contains("open source")), "both are Mesa's");
+    }
+
+    #[test]
+    fn the_proprietary_amd_driver_is_told_apart_by_where_it_lives() {
+        // AMD ships the same `libamdvlk64.so` twice. Which one is running
+        // decides whether a bug belongs to AMD's open tree or to a blob, and
+        // the filename does not say — the path does.
+        let root = scratch("amdpro");
+        let dir = root.join("proc/501");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("maps"),
+            "7f0 r-xp 0 00:1 1 /opt/amdgpu-pro/lib/libamdvlk64.so\n",
+        )
+        .unwrap();
+
+        let found = graphics(&root, 501);
+        assert_eq!(found[0].1, "AMDVLK PRO — AMD's proprietary Vulkan driver");
+
+        // And the open build of the very same filename is not called that.
+        let root = scratch("amdopen");
+        let dir = root.join("proc/502");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("maps"), "7f0 r-xp 0 00:1 1 /usr/lib/libamdvlk64.so\n").unwrap();
+        assert!(!graphics(&root, 502)[0].1.contains("open source"));
+        assert!(graphics(&root, 502)[0].1.starts_with("AMDVLK —"));
+    }
+
+    #[test]
+    fn software_rendering_is_named_as_such() {
+        // A game that lands on lavapipe runs, and runs at a few frames a
+        // second, and nothing anywhere says why.
+        let root = scratch("swrast");
+        let dir = root.join("proc/503");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("maps"), "7f0 r-xp 0 00:1 1 /usr/lib/libvulkan_lvp.so\n").unwrap();
+
+        assert!(graphics(&root, 503)[0].1.contains("CPU"));
     }
 
     #[test]
