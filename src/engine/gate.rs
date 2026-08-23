@@ -254,6 +254,46 @@ fn unit_exists(input: &LaunchInput, unit: &str) -> bool {
     .any(|p| input.resolve(p).is_file())
 }
 
+/// Is this unit already running?
+///
+/// Asked BEFORE starting anything, because it is the whole of the difference
+/// between "stlx started this" and "this was already yours". Stopping a
+/// runtime somebody had up for their own reasons, because a game happened to
+/// end, would be the rudest thing this tool could do.
+pub fn is_active(unit: &str) -> bool {
+    std::process::Command::new("systemctl")
+        .args(["--user", "is-active", "--quiet", unit])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Every VR runtime unit stlx knows how to start, installed here or not.
+///
+/// For the "what came up during this launch" comparison, which has to look at
+/// the same set both times or it would miss whatever the button started.
+pub fn known_units() -> Vec<&'static str> {
+    RUNTIMES.iter().map(|(_, unit)| *unit).collect()
+}
+
+/// Stop a unit, and say what happened.
+///
+/// Only ever called for something stlx itself brought up — see `is_active`.
+pub fn stop(unit: &str) -> (bool, String) {
+    match std::process::Command::new("systemctl")
+        .args(["--user", "stop", unit])
+        .output()
+    {
+        Ok(out) if out.status.success() => (true, format!("stopped {unit}")),
+        Ok(out) => {
+            let why = String::from_utf8_lossy(&out.stderr);
+            let why = why.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+            (false, format!("could not stop {unit}: {why}"))
+        }
+        Err(e) => (false, format!("could not stop {unit}: {e}")),
+    }
+}
+
 /// Ask the user's service manager to start it, and say what happened.
 ///
 /// **Never fatal.** This is on the launch path, and a runtime that refuses to

@@ -383,6 +383,21 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
             deadline = stlx::cli::DEFAULT_WAIT_VR_SECS;
         }
         if !conditions.is_empty() {
+            // **What was already yours, before stlx touches anything.**
+            //
+            // The whole of "stop it afterwards" is this comparison: active
+            // before, active after, and only the difference is ours to stop.
+            // A list of units to stop would be a list that eventually kills a
+            // runtime somebody had up for their own reasons because a game
+            // happened to end, which is the rudest thing this tool could do.
+            //
+            // Over every unit stlx knows how to start, not just the configured
+            // ones, so the gate's own button is covered by the same rule.
+            #[cfg(feature = "gui")]
+            let before: Vec<&str> = stlx::engine::gate::known_units()
+                .into_iter()
+                .filter(|u| stlx::engine::gate::is_active(u))
+                .collect();
             // Start what was asked for BEFORE waiting for it, and only if the
             // wait would actually happen. Forgetting to start the runtime is
             // the commonest VR failure there is, and a gate waiting for
@@ -421,6 +436,19 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
             run_gate(&input, conditions, deadline, settle, &mut cancelled);
             if cancelled {
                 return;
+            }
+
+            #[cfg(feature = "gui")]
+            if settings.stop_after_gate.as_ref().is_some_and(|r| r.value) {
+                watching.stop_after = stlx::engine::gate::known_units()
+                    .into_iter()
+                    .filter(|u| !before.contains(u) && stlx::engine::gate::is_active(u))
+                    .map(str::to_string)
+                    .collect();
+                // Something to close afterwards means the game has to be
+                // watched, or there is nothing alive to do the closing — the
+                // same reasoning as a tool opened with the game.
+                watch = watch || !watching.stop_after.is_empty();
             }
         }
 
@@ -1070,6 +1098,18 @@ fn supervise(
             // run, and exec'ing it a second time from here would be a surprise.
             None if first => return,
             None => break,
+        }
+    }
+
+    // What stlx started for this launch, ended with it.
+    //
+    // Only the difference between "active before" and "active after", worked
+    // out before anything was touched — so a runtime somebody already had up
+    // is left exactly as it was found.
+    for unit in &watching.stop_after {
+        let (ok, message) = stlx::engine::gate::stop(unit);
+        if !ok {
+            eprintln!("stlx: {message}");
         }
     }
 

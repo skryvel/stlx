@@ -136,6 +136,18 @@ pub struct Settings {
     /// ready starts nothing, so this costs nothing on the days you remembered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub start_for_gate: Vec<String>,
+    /// Stop, when the game ends, whatever stlx started for the gate.
+    ///
+    /// **Only what stlx started.** What was already running when the launch
+    /// began stays running: stopping a runtime somebody had up for their own
+    /// reasons, because a game happened to end, would be the rudest thing this
+    /// tool could do. Which is why it is a comparison rather than a list —
+    /// active before, active after, and only the difference is stopped.
+    ///
+    /// Off by default. On, it gives the thing this is for: every launch from
+    /// the same slate, with nothing left over from the last one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_after_gate: Option<bool>,
     /// Hold until a controller is attached. Empty string means any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_for_input: Option<String>,
@@ -233,6 +245,10 @@ impl Config {
                     (!g.start_for_gate.is_empty()).then(|| g.start_for_gate.clone())
                 }),
             ),
+            stop_after_gate: pick(
+                self.defaults.stop_after_gate,
+                game.and_then(|g| g.stop_after_gate),
+            ),
             wait_for_input: pick(
                 self.defaults.wait_for_input.clone(),
                 game.and_then(|g| g.wait_for_input.clone()),
@@ -272,6 +288,7 @@ pub struct ResolvedSettings {
     pub compat_tool: Option<Resolved<String>>,
     pub wait_for_vr: Option<Resolved<bool>>,
     pub start_for_gate: Option<Resolved<Vec<String>>>,
+    pub stop_after_gate: Option<Resolved<bool>>,
     pub wait_for_input: Option<Resolved<String>>,
     pub wait_for_module: Option<Resolved<String>>,
     pub gate_timeout_secs: Option<Resolved<u64>>,
@@ -423,6 +440,7 @@ wait_for_vr = true
 wait_for_input = "Logitech"
 wait_for_module = "hid_logitech_new"
 start_for_gate = ["wivrn.service"]
+stop_after_gate = true
 gate_timeout_secs = 180
 gate_settle_secs = 5
 
@@ -466,6 +484,7 @@ during = true
         assert_eq!(mine.wait_for_module.as_ref().unwrap().value, "hid_logitech_new");
         assert_eq!(mine.start_for_gate.as_ref().unwrap().value, ["wivrn.service"]);
         assert_eq!(mine.gate_settle_secs.as_ref().unwrap().value, 5);
+        assert!(mine.stop_after_gate.as_ref().unwrap().value);
         assert_eq!(mine.env["RUST_LOG"].value, "trace");
         assert_eq!(mine.env["MANGOHUD"].value, "1", "and the default survives beside it");
     }

@@ -330,7 +330,10 @@ start_for_gate = ["wivrn.service"]
 ```
 
 does it without asking, before the wait, and only when the wait would otherwise
-happen. The **unit**, never the binary: WiVRn's own service runs `wivrn-server`
+happen. Add `stop_after_gate = true` and it is stopped again when the game
+ends — **only if stlx started it.** What was already running when the launch
+began stays running, because it is a comparison rather than a list: active
+before, active after, and only the difference is anyone's to stop. The **unit**, never the binary: WiVRn's own service runs `wivrn-server`
 with `AmbientCapabilities=CAP_SYS_NICE` and a page of sandboxing, and starting
 the binary directly gets none of it.
 

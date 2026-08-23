@@ -72,6 +72,12 @@ pub struct Watching {
     /// share. Two windows from one program disagreeing about whether it is
     /// daytime reads as two programs.
     pub light: bool,
+    /// Units to stop when the launch ends — the ones stlx itself brought up.
+    ///
+    /// Worked out by comparing what was active before the gate with what is
+    /// active after it, so a unit somebody already had running is never in
+    /// here, and one started by the gate's own button is.
+    pub stop_after: Vec<String>,
     /// Where this launch's logs go, so the running window can offer them.
     ///
     /// The report already worked these out, and a window open after a game
@@ -86,7 +92,8 @@ pub fn watch(
     watching: &Watching,
     output: &std::sync::Arc<crate::engine::output::Tail>,
 ) -> (Watched, Option<i32>) {
-    let Watching { inside, key, name, light, logs, .. } = watching;
+    let Watching { inside, key, name, light, logs, stop_after, .. } = watching;
+    let stop_after = stop_after.clone();
     let (inside, key, light) = (inside.clone(), key.clone(), *light);
     let pid = child.id();
     let title = if name.is_empty() {
@@ -245,6 +252,15 @@ pub fn watch(
                         ui.weak("closing this window leaves the game running");
                     }
                 });
+                // Said while the game runs, not sprung at the end: a tool
+                // vanishing off the desktop when a game exits is alarming if
+                // nothing ever mentioned it would.
+                if !stop_after.is_empty() {
+                    ui.weak(format!(
+                        "when this ends, stlx will stop what it started: {}",
+                        stop_after.join(", ")
+                    ));
+                }
 
                 // The one thing that can only be done from HERE. A container
                 // exists while the game does, and a program run inside it
