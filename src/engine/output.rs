@@ -71,6 +71,18 @@ impl Tail {
     pub fn seen(&self) -> (usize, usize) {
         self.seen.lock().map(|s| *s).unwrap_or((0, 0))
     }
+
+    /// How many lines have EVER arrived, as a number that only goes up.
+    ///
+    /// So a reader can ask "has anything changed" without copying two hundred
+    /// strings to find out. The window repaints twice a second at rest and
+    /// every frame while something moves; rebuilding the whole list each time
+    /// was twelve thousand string clones a second to display the same text,
+    /// and it is literally the "list being redone" somebody described watching.
+    pub fn version(&self) -> usize {
+        let (out, err) = self.seen();
+        out + err
+    }
 }
 
 /// Read to EOF, keeping every line and passing it straight on.
@@ -160,6 +172,31 @@ mod tests {
         let kept: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
         assert_eq!(kept, ["3", "4", "5"], "the tail, oldest first");
         assert_eq!(tail.seen(), (5, 0), "and all five are counted");
+    }
+
+    #[test]
+    fn the_version_changes_only_when_something_arrives() {
+        // So a window can ask "has anything changed" without copying two
+        // hundred strings to find out. It repaints twice a second at rest, and
+        // rebuilding the list each time to show the same text is literally the
+        // "list being redone" somebody described watching.
+        let tail = Tail::new(10);
+        let before = tail.version();
+        assert_eq!(tail.version(), before, "asking twice changes nothing");
+
+        let mut sink: Vec<u8> = Vec::new();
+        tee(&b"one\n"[..], false, &mut sink, &tail);
+        let after = tail.version();
+        assert!(after > before);
+
+        // And it keeps going up once the tail starts dropping the oldest,
+        // which is exactly when a length would stop changing and the window
+        // would stop noticing.
+        for _ in 0..20 {
+            tee(&b"more\n"[..], false, &mut sink, &tail);
+        }
+        assert_eq!(tail.lines().len(), 10, "the tail is full");
+        assert!(tail.version() > after + 10, "and the version still moves");
     }
 
     #[test]

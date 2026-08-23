@@ -1087,10 +1087,40 @@ fn supervise(
             Some((outcome, got)) => {
                 code = got;
                 first = false;
-                if outcome != stlx::render::gui::Watched::Restart {
-                    break;
+                match outcome {
+                    stlx::render::gui::Watched::Restart => {
+                        eprintln!("stlx: restarting the game");
+                    }
+                    // **The whole launch again, from the top.**
+                    //
+                    // Not a second copy of the inspect flow: this process
+                    // replaces itself with a fresh stlx running the very
+                    // arguments Steam gave it, so the report, the config
+                    // reload, the gates and the apply all happen exactly as
+                    // they do on any launch. A setting changed in that window
+                    // therefore applies to the run it was changed for, which
+                    // is the entire point and is not true of `stlx last`.
+                    //
+                    // Same pid, so Steam still sees one process where it put
+                    // one. What stlx started is stopped first, or the new
+                    // launch inherits a machine this one was meant to clean.
+                    stlx::render::gui::Watched::Configure => {
+                        for unit in &watching.stop_after {
+                            let (ok, message) = stlx::engine::gate::stop(unit);
+                            if !ok {
+                                eprintln!("stlx: {message}");
+                            }
+                        }
+                        for helper in &mut ours {
+                            // SAFETY: our own child's pid; a dead one is an
+                            // ESRCH we ignore.
+                            unsafe { libc::kill(helper.id() as i32, libc::SIGTERM) };
+                            let _ = helper.wait();
+                        }
+                        relaunch();
+                    }
+                    _ => break,
                 }
-                eprintln!("stlx: restarting the game");
             }
             // The cardinal rule, and only on the FIRST attempt: a game that
             // never started must still start, so we fall through to `exec`.
@@ -1127,6 +1157,23 @@ fn supervise(
     // anything reading our status expects. The negative form is the window's,
     // for saying "killed by signal 15" in words.
     std::process::exit(if code < 0 { 128 - code } else { code });
+}
+
+/// Start this launch over, as if Steam had just asked for it.
+///
+/// `exec` rather than a spawn: the same pid keeps Steam's bookkeeping intact,
+/// and there is no second stlx watching the first. On failure it simply
+/// returns, and the caller carries on ending normally — the cardinal rule
+/// applies to going round again as much as to going forward.
+#[cfg(feature = "gui")]
+fn relaunch() {
+    use std::os::unix::process::CommandExt;
+
+    let Ok(me) = std::env::current_exe() else { return };
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    eprintln!("stlx: starting this launch again, from the report");
+    let error = std::process::Command::new(me).args(args).exec();
+    eprintln!("stlx: could not start again ({error}); ending instead");
 }
 
 /// One run of the game, from spawn to the window closing.

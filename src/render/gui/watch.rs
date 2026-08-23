@@ -25,6 +25,13 @@ pub enum Watched {
     /// Start it again. The loop this window exists for — play, notice
     /// something, adjust — costs a trip through Steam otherwise.
     Restart,
+    /// Start the whole launch again, inspector and all.
+    ///
+    /// The difference from `Restart` is where you come back to: this returns
+    /// to the report with Continue on it, so a setting changed there applies
+    /// to the run it was changed for. `Look at the report` could only ever
+    /// show a launch that had already finished.
+    Configure,
     /// The game ended by itself, or the window was closed and left to it.
     Ran,
     /// Asked to stop the game.
@@ -150,12 +157,34 @@ pub fn watch(
     // none: a section appearing and vanishing under the cursor is the
     // "oscillating" somebody reported, and it moves everything below it.
     let mut ever_spoke = false;
+    // The lines as of the last time anything arrived, rather than a fresh copy
+    // every frame. See `Tail::version`.
+    let mut lines: Vec<crate::engine::output::Line> = Vec::new();
+    let mut lines_at = usize::MAX;
 
     let collected = std::rc::Rc::clone(&ended);
+    let opened = std::time::Instant::now();
     let _ = eframe::run_ui_native(&title, options, move |ui, _frame| {
         // Half a second is a clock's worth of impatience, and it is also how
         // often the game is asked whether it is still there.
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+
+        // **Nothing is clickable for the first moment.**
+        //
+        // The report closes and this opens in its place, under a pointer that
+        // has just been pressed — and the click lands here too. Reported as
+        // "the continue button is landing on the watch screen just as well",
+        // which is a launch answering a question nobody asked it twice.
+        //
+        // A quarter of a second: longer than any click and shorter than
+        // anyone reaching for a button deliberately. Input is swallowed rather
+        // than the buttons disabled, so nothing flickers grey on the way in.
+        if opened.elapsed() < std::time::Duration::from_millis(250) {
+            ui.ctx().input_mut(|i| {
+                i.events.retain(|e| !matches!(e, egui::Event::PointerButton { .. }));
+                i.pointer = Default::default();
+            });
+        }
         // The same choice the report is being read with. Two windows from one
         // program disagreeing about whether it is daytime is the sort of
         // detail that reads as two programs.
@@ -188,6 +217,14 @@ pub fn watch(
             }
         }
 
+        // The body scrolls, now that nothing inside it asks to fill the
+        // window. Three lists with definite heights add up to more than a
+        // 520px window holds, and the answer to that is a scrollbar rather
+        // than three lists squeezing each other.
+        egui::ScrollArea::vertical()
+            .id_salt("watch-body")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
         egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(14, 12))
             .show(ui, |ui| {
@@ -232,9 +269,28 @@ pub fn watch(
                             out.set(Watched::Restart);
                             ui.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
-                        // Straight back to the report, which is where the next
-                        // change gets made — the whole point of staying open
-                        // is the loop between playing and adjusting.
+                        // The loop, with the settings in it.
+                        //
+                        // `Look at the report` opens a REVIEW of a launch that
+                        // has finished: you can edit from it, and then you are
+                        // back at Steam to make the edit happen. This is the
+                        // thing that was actually wanted — adjust, then go —
+                        // and it works by starting the whole launch again from
+                        // the top, inspector and all, so the edit applies to
+                        // the run it was made for.
+                        if ui
+                            .button("  Adjust and start again  ")
+                            .on_hover_text(
+                                "back to the report, with Continue on it — this launch \
+                                 over again, so what you change applies to it",
+                            )
+                            .clicked()
+                        {
+                            out.set(Watched::Configure);
+                            ui.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        // A read-only look, for when the answer is elsewhere
+                        // and the game is not going to be run again now.
                         if ui.button("  Look at the report  ").clicked() {
                             let me = std::env::current_exe()
                                 .map(|p| p.display().to_string())
@@ -479,7 +535,11 @@ pub fn watch(
 
                 // What the game is saying, which is the one thing here that
                 // arrives on its own rather than when somebody presses for it.
-                let lines = output.lines();
+                let version = output.version();
+                if version != lines_at {
+                    lines = output.lines();
+                    lines_at = version;
+                }
                 ever_spoke |= !lines.is_empty();
                 if ever_spoke {
                     let (out, err) = output.seen();
@@ -529,8 +589,18 @@ pub fn watch(
                     // Following only while unfiltered. A filter means you are
                     // reading rather than watching, and a list that jumps to
                     // the bottom under you is a list you cannot read.
-                    log_table(ui, &shown, needle.is_empty());
+                    //
+                    // **A definite height, never "whatever is left".** Three
+                    // lists in one column each asking to fill the remainder is
+                    // three lists fighting over a 520px window, and the last
+                    // one — this one — is the one that loses. Bounded by rows
+                    // it can actually show, with the count beside it saying
+                    // what is not on screen.
+                    let row = ui.text_style_height(&egui::TextStyle::Monospace);
+                    let height = (row + ui.spacing().item_spacing.y) * 14.0;
+                    log_table(ui, &shown, needle.is_empty(), height);
                 }
+            });
             });
     });
 
@@ -651,7 +721,12 @@ pub(crate) fn dll_table(ui: &mut egui::Ui, all: &[String], max_height: f32) {
 /// a line came from is a property of the line, and a second column would spend
 /// width on a distinction that a colour makes at a glance.
 #[cfg(feature = "gui")]
-fn log_table(ui: &mut egui::Ui, lines: &[&crate::engine::output::Line], follow: bool) {
+fn log_table(
+    ui: &mut egui::Ui,
+    lines: &[&crate::engine::output::Line],
+    follow: bool,
+    height: f32,
+) {
     use egui_extras::{Column, TableBuilder};
 
     let row = ui.text_style_height(&egui::TextStyle::Monospace);
@@ -660,6 +735,8 @@ fn log_table(ui: &mut egui::Ui, lines: &[&crate::engine::output::Line], follow: 
         .id_salt("output")
         .striped(true)
         .auto_shrink([false, false])
+        .min_scrolled_height(height)
+        .max_scroll_height(height)
         .stick_to_bottom(follow)
         // **Not animated, and that is the flicker.** A live log grows every
         // frame, so sticking to the bottom sets a new scroll target every
@@ -878,5 +955,164 @@ pub(crate) fn ago_secs(secs: u64) -> String {
         s if s < 60 => format!("{s}s"),
         s if s < 3600 => format!("{}m {}s", s / 60, s % 60),
         s => format!("{}h {}m", s / 3600, (s % 3600) / 60),
+    }
+}
+
+/// The log pane, driven the way a live game drives it.
+///
+/// **Written to reproduce a report, not to confirm a fix.** "The log still
+/// blips" arrived after one attempt that turned out to be a wrong diagnosis,
+/// so this grows the list frame by frame the way a talking game does and asks
+/// the only question that matters: was anything on screen, every single frame?
+#[cfg(all(test, feature = "gui"))]
+mod log_pane {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::NodeT;
+
+    fn drawn(h: &Harness<'_>) -> usize {
+        h.root()
+            .children_recursive()
+            .filter(|n| n.accesskit_node().role() != egui::accesskit::Role::TextRun)
+            .filter_map(|n| {
+                let node = n.accesskit_node();
+                node.label().or_else(|| node.value()).map(|l| l.to_string())
+            })
+            .filter(|l| l.starts_with("line "))
+            .count()
+    }
+
+    /// Three lists in one column, which is what the real window is.
+    ///
+    /// The isolated table never blipped, so the cause was never the table. In
+    /// the window the log is the LAST of three things that each say "fill
+    /// whatever height is left", in a window that is often 520px tall — and
+    /// what is left, after two capped lists and their headings, can be
+    /// nothing at all.
+    #[test]
+    fn the_log_still_has_room_under_two_other_lists() {
+        let tail = crate::engine::output::Tail::new(200);
+        for i in 0..60 {
+            tail.push(crate::engine::output::Line { err: false, text: format!("line {i}") });
+        }
+        let feed = std::sync::Arc::clone(&tail);
+        let dlls: Vec<String> = (0..114).map(|i| format!("C:\\lib{i}.dll")).collect();
+        let procs: Vec<crate::engine::running::Process> = (0..16)
+            .map(|i| crate::engine::running::Process {
+                pid: 100 + i,
+                name: format!("proc{i}"),
+                nice: 0,
+                threads: 1,
+                cpus: "0-15".into(),
+            })
+            .collect();
+
+        // The size the window actually opens at.
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(760.0, 520.0))
+            .build_ui(move |ui| {
+                let share = 520.0 * 0.3;
+                process_table(ui, &procs, share);
+                ui.weak("114 DLLs loaded between them");
+                dll_table(ui, &dlls, share);
+                ui.weak("output");
+                let lines = feed.lines();
+                let shown: Vec<&crate::engine::output::Line> = lines.iter().collect();
+                log_table(ui, &shown, true, 200.0);
+            });
+        h.run_steps(4);
+
+        assert!(
+            drawn(&h) > 0,
+            "the log had no room left under the other two, which is the blip"
+        );
+    }
+
+    /// A wine log line is not short, and `rows` gives every row one height.
+    #[test]
+    fn a_long_line_stays_inside_its_row() {
+        let tail = crate::engine::output::Tail::new(200);
+        for i in 0..20 {
+            tail.push(crate::engine::output::Line {
+                err: false,
+                // The shape of a real one: dxvk and wine print paths and
+                // stack frames, and they are far wider than any window.
+                text: format!(
+                    "line {i} warn:  wine: Call to unimplemented function                      KERNEL32.dll.SetThreadDescription, aborting at                      0x00007fffdeadbeef in module Z:\\mnt\\games\\steam\\                     steamapps\\common\\Some Game\\bin\\x64\\Game.exe"
+                ),
+            });
+        }
+        let feed = std::sync::Arc::clone(&tail);
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(700.0, 300.0))
+            .build_ui(move |ui| {
+                let lines = feed.lines();
+                let shown: Vec<&crate::engine::output::Line> = lines.iter().collect();
+                log_table(ui, &shown, true, 200.0);
+            });
+        h.run_steps(3);
+
+        let row = h.ctx.style_of(egui::Theme::Dark).text_styles[&egui::TextStyle::Monospace].size;
+        let tall: Vec<f32> = h
+            .root()
+            .children_recursive()
+            .filter(|n| n.accesskit_node().role() != egui::accesskit::Role::TextRun)
+            .filter(|n| {
+                n.accesskit_node()
+                    .value()
+                    .is_some_and(|v| v.starts_with("line "))
+            })
+            .map(|n| n.rect().height())
+            .filter(|h| *h > row * 2.0)
+            .collect();
+
+        assert!(
+            tall.is_empty(),
+            "{} lines wrapped past their row, which makes the list fight itself \
+             every frame: heights {tall:?} against a row of {row}",
+            tall.len()
+        );
+    }
+
+    #[test]
+    fn a_growing_log_is_never_blank() {
+        let tail = crate::engine::output::Tail::new(200);
+        for i in 0..40 {
+            tail.push(crate::engine::output::Line {
+                err: false,
+                text: format!("line {i}"),
+            });
+        }
+        let feed = std::sync::Arc::clone(&tail);
+        let mut next = 40;
+
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(700.0, 300.0))
+            .build_ui(move |ui| {
+                // A line per frame, which is a quiet game rather than a loud
+                // one — and enough for the row count to change under the
+                // table on every single pass.
+                feed.push(crate::engine::output::Line {
+                    err: next % 7 == 0,
+                    text: format!("line {next}"),
+                });
+                next += 1;
+                let lines = feed.lines();
+                let shown: Vec<&crate::engine::output::Line> = lines.iter().collect();
+                log_table(ui, &shown, true, 200.0);
+            });
+
+        let mut blank = Vec::new();
+        for frame in 0..30 {
+            h.run_steps(1);
+            if drawn(&h) == 0 {
+                blank.push(frame);
+            }
+        }
+        assert!(
+            blank.is_empty(),
+            "the log drew nothing on {} of 30 frames: {blank:?}",
+            blank.len()
+        );
     }
 }
