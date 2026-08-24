@@ -536,7 +536,10 @@ pub fn watch(
                 // What the game is saying, which is the one thing here that
                 // arrives on its own rather than when somebody presses for it.
                 let version = output.version();
-                if version != lines_at {
+                // Whether anything arrived THIS frame, which is the only
+                // moment a tail should move.
+                let arrived = version != lines_at;
+                if arrived {
                     lines = output.lines();
                     lines_at = version;
                 }
@@ -597,8 +600,25 @@ pub fn watch(
                     // it can actually show, with the count beside it saying
                     // what is not on screen.
                     let row = ui.text_style_height(&egui::TextStyle::Monospace);
-                    let height = (row + ui.spacing().item_spacing.y) * 14.0;
-                    log_table(ui, &shown, needle.is_empty(), height);
+                    // **Half a row over a whole number of them.** An exact
+                    // multiple is the boundary case: the last row either just
+                    // fits or just does not, and "the last log line keeps
+                    // popping in and out of existence" is what that looks
+                    // like. Half a row means the last one is always partly
+                    // visible, so there is nothing to be undecided about.
+                    let height = (row + ui.spacing().item_spacing.y) * 14.5;
+                    // Follow only on the frame something arrived.
+                    //
+                    // **A tail that re-pins every frame never settles.**
+                    // `stick_to_bottom` sets a scroll target, egui animates
+                    // towards it and asks for another frame to do it in — and
+                    // a virtualised table recomputes its height from the rows
+                    // that offset selected, which moves the target again.
+                    // Reported after a game had FINISHED, with the lines
+                    // stable: thirty hertz of blinking, and a helicopter
+                    // blade under a moving mouse. Nothing new means nothing
+                    // to scroll to.
+                    log_table(ui, &shown, arrived && needle.is_empty(), height);
                 }
             });
             });
@@ -737,6 +757,11 @@ fn log_table(
         .auto_shrink([false, false])
         .min_scrolled_height(height)
         .max_scroll_height(height)
+        // **Always there, never appearing.** A bar that comes and goes with
+        // the content changes the width under the content that decides
+        // whether it is needed, and a log is one row from that boundary at
+        // all times. One fewer thing that can disagree with itself.
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
         .stick_to_bottom(follow)
         // **Not animated, and that is the flicker.** A live log grows every
         // frame, so sticking to the bottom sets a new scroll target every
@@ -1071,6 +1096,83 @@ mod log_pane {
             "{} lines wrapped past their row, which makes the list fight itself \
              every frame: heights {tall:?} against a row of {row}",
             tall.len()
+        );
+    }
+
+    /// A log that has stopped moving must stop changing.
+    ///
+    /// **The reproduction the other three missed**, because all of them grew
+    /// the list. Reported after a game had FINISHED, with the lines stable:
+    /// blinking at about thirty hertz, the last line popping in and out, and
+    /// maximising the window stopping it — which is the signature of a layout
+    /// that has two answers and alternates between them rather than settling.
+    #[test]
+    fn a_finished_log_settles() {
+        let tail = crate::engine::output::Tail::new(200);
+        for i in 0..60 {
+            tail.push(crate::engine::output::Line { err: false, text: format!("line {i}") });
+        }
+        let lines: Vec<crate::engine::output::Line> = tail.lines();
+
+        // The height the window actually uses — half a row over a whole
+        // number of them, so the last one is never exactly on the boundary.
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(700.0, 300.0))
+            .build_ui(move |ui| {
+                let row = ui.text_style_height(&egui::TextStyle::Monospace);
+                let height = (row + ui.spacing().item_spacing.y) * 14.5;
+                let shown: Vec<&crate::engine::output::Line> = lines.iter().collect();
+                log_table(ui, &shown, true, height);
+            });
+
+        h.run_steps(4);
+        let settled = drawn(&h);
+        let mut seen = vec![settled];
+        for _ in 0..20 {
+            h.run_steps(1);
+            seen.push(drawn(&h));
+        }
+        assert!(
+            seen.iter().all(|n| *n == settled),
+            "a log nobody is adding to drew {settled} rows and then {seen:?} — \
+             which is the blinking"
+        );
+    }
+
+    /// A settled window must stop asking for frames.
+    ///
+    /// **The signature the other tests could not see.** Counting rows only
+    /// catches a frame that drew nothing; this catches the loop itself —
+    /// "hovering rerenders so fast the helicopter blade effect shows" is egui
+    /// being asked for another frame, immediately, forever, because a scroll
+    /// target keeps moving. `stick_to_bottom` sets that target, the animation
+    /// asks for a frame to reach it, and a virtualised table recomputes its
+    /// height from the rows the new offset selected — which moves the target.
+    #[test]
+    fn a_finished_log_stops_asking_for_frames() {
+        let tail = crate::engine::output::Tail::new(200);
+        for i in 0..60 {
+            tail.push(crate::engine::output::Line { err: false, text: format!("line {i}") });
+        }
+        let lines: Vec<crate::engine::output::Line> = tail.lines();
+
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(700.0, 300.0))
+            .build_ui(move |ui| {
+                let row = ui.text_style_height(&egui::TextStyle::Monospace);
+                let height = (row + ui.spacing().item_spacing.y) * 14.5;
+                let shown: Vec<&crate::engine::output::Line> = lines.iter().collect();
+                // `true`, which is what the window did every frame before
+                // this: re-pin the tail whether or not anything arrived.
+                log_table(ui, &shown, true, height);
+            });
+
+        // Generous: an animation is allowed to finish.
+        h.run_steps(30);
+        assert!(
+            !h.ctx.has_requested_repaint(),
+            "a log nobody is adding to still wants another frame, which is the \
+             loop that shows up as blinking"
         );
     }
 
