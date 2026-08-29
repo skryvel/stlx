@@ -161,6 +161,10 @@ pub fn watch(
     // every frame. See `Tail::version`.
     let mut lines: Vec<crate::engine::output::Line> = Vec::new();
     let mut lines_at = usize::MAX;
+    // When the game ended, for the countdown that follows it.
+    let mut ended_at: Option<std::time::Instant> = None;
+    // Cancelled by anything the reader does. See where it is set.
+    let mut closing_by_itself = true;
 
     let collected = std::rc::Rc::clone(&ended);
     let opened = std::time::Instant::now();
@@ -205,6 +209,18 @@ pub fn watch(
         //
         // The caller is told what was collected, and falls back to its own
         // `wait` for every path that never opens a window.
+        // The moment it ended, and the two things that follow from it.
+        if seen.get().is_some() && ended_at.is_none() {
+            ended_at = Some(std::time::Instant::now());
+            // **Ask for the foreground.** This window is behind a game that
+            // has just closed, and a window nobody notices is a window nobody
+            // closes — which leaves Steam showing the game as still running.
+            ui.send_viewport_cmd(egui::ViewportCommand::Focus);
+            ui.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Informational,
+            ));
+        }
+
         if seen.get().is_none() {
             let mut status = 0;
             // SAFETY: our caller's own child, and WNOHANG never blocks.
@@ -233,6 +249,47 @@ pub fn watch(
                 // watching two launches has two of these windows, and the
                 // taskbar entry is the only thing telling them apart — which
                 // is also why the name is in the title bar.
+                // **It closes itself, and says so.**
+                //
+                // Steam counts the game as running for as long as this process
+                // is — so a window left open after a game ends is a library
+                // entry that says "Playing" until somebody notices. Reported
+                // exactly that way. A minute is long enough to read an exit
+                // code and short enough that forgetting costs nothing.
+                //
+                // Anything the reader does stops it: this is a window with a
+                // log to read and buttons to press, and one that closed under
+                // somebody mid-scroll would be worse than the problem.
+                if let Some(at) = ended_at
+                    && closing_by_itself
+                {
+                    // Something the reader DID, not merely something that
+                    // happened. `events.is_empty()` was the first version and
+                    // it is far too broad — a focus change or a repaint is an
+                    // event, and asking for the foreground a moment ago makes
+                    // one, so the countdown would have cancelled itself before
+                    // it began every single time.
+                    let touched = ui.ctx().input(|i| {
+                        i.events.iter().any(|e| {
+                            matches!(
+                                e,
+                                egui::Event::Key { .. }
+                                    | egui::Event::Text(_)
+                                    | egui::Event::PointerButton { .. }
+                                    | egui::Event::MouseWheel { .. }
+                            )
+                        })
+                    });
+                    if touched {
+                        closing_by_itself = false;
+                    } else {
+                        let left = 60u64.saturating_sub(at.elapsed().as_secs());
+                        if left == 0 {
+                            ui.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    }
+                }
+
                 let who = if name.is_empty() { "The game" } else { &name };
                 ui.heading(match (done, seen.get().flatten()) {
                     (false, _) => format!("{who} is running."),
@@ -299,6 +356,22 @@ pub fn watch(
                         }
                         if ui.button("  Close  ").clicked() {
                             ui.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        if let Some(at) = ended_at
+                            && closing_by_itself
+                        {
+                            let left = 60u64.saturating_sub(at.elapsed().as_secs());
+                            ui.weak(format!(
+                                "closing in {left}s — Steam counts the game as running \
+                                 until it does"
+                            ));
+                            if ui
+                                .button("stay open")
+                                .on_hover_text("anything you do here stops it anyway")
+                                .clicked()
+                            {
+                                closing_by_itself = false;
+                            }
                         }
                     } else {
                         if ui.button("  Stop the game  ").clicked() {

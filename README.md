@@ -341,9 +341,18 @@ Everything here is also editable in the window, and every edit says whether it
 applies to **this game** or **every game** — including the gates, which now take
 effect for the launch waiting behind the window rather than the next one.
 
-The window's own buttons are **Run**, **Run and watch**, and **Run as Steam
-would** — the last being the original command and environment with nothing stlx
-does applied, which is the one-press answer to "is it my settings or the game".
+The window's own buttons are three answers to one question, and they stay three:
+
+- **Run** — the game starts and stlx gets out of the way.
+- **Run and watch** — the game starts and stlx stays open beside it.
+- **Run as Steam would** — the original command and environment, with nothing
+  stlx does applied. The one-press answer to "is it my settings or the game".
+
+The watching window closes itself a minute after the game ends, and says so
+while it counts — **Steam counts the game as running for as long as stlx is**,
+so a window left open is a library entry that reads "Playing". Anything you do
+in the window stops the countdown, and it asks for the foreground when the game
+ends so it is not forgotten in the first place.
 
 ![Two settings, one applying and one set aside](docs/img/settings.png)
 

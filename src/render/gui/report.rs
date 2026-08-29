@@ -253,47 +253,48 @@ impl Inspector {
                             self.decision.set(Outcome::Cancel);
                             ui.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
-                        // **One button when there is one behaviour.** With
-                        // something owed a closing, plain `Run` watches too —
-                        // it has to, or nothing is alive to do the closing —
-                        // and offering two buttons that do the same thing is
-                        // how somebody notices they are the same thing.
-                        if owed {
-                            if ui
-                                .button("  Run and watch  ")
-                                .on_hover_text(
-                                    "this launch has something to close afterwards, so it \
-                                     is watched either way",
-                                )
-                                .clicked()
-                            {
-                                self.decision.set(Outcome::Watch);
-                                ui.send_viewport_cmd(egui::ViewportCommand::Close);
-                            }
+                        // **Three answers, and they stay three.**
+                        //
+                        // An earlier version collapsed the first two whenever
+                        // something was owed a closing, on the grounds that
+                        // they then did the same thing. They do — but hiding
+                        // the choice is not the same as explaining it, and the
+                        // shape somebody wants here is fixed: run and go, run
+                        // and stay, run without any of this. So all three are
+                        // always there, and the one whose promise cannot be
+                        // kept says which promise that is.
+                        //
+                        // The flag made watching unreachable unless you
+                        // already knew it existed — and the thing it enables
+                        // is offered in the report, which is where somebody
+                        // finds out they want it.
+                        if ui
+                            .button("  Run and watch  ")
+                            .on_hover_text(
+                                "start the game and stay open beside it: what it is doing, \
+                                 what it is saying, and a way back here",
+                            )
+                            .clicked()
+                        {
+                            self.decision.set(Outcome::Watch);
+                            ui.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        let run = ui.button("  Run  ");
+                        let run = if owed {
+                            // Said rather than hidden: this launch has
+                            // something queued to close with the game, and
+                            // nothing can close it once stlx has gone.
+                            run.on_hover_text(
+                                "start the game; stlx gets out of the way — so the tools \
+                                 this launch asked to open with the game will not be \
+                                 opened, since nothing would be left to close them",
+                            )
                         } else {
-                            // The flag made this unreachable unless you
-                            // already knew it existed — and the thing it
-                            // enables is offered in the report, which is where
-                            // somebody finds out they want it.
-                            if ui
-                                .button("  Run and watch  ")
-                                .on_hover_text(
-                                    "start the game and keep a small window beside it: what \
-                                     it is doing, what it is saying, and a way back here",
-                                )
-                                .clicked()
-                            {
-                                self.decision.set(Outcome::Watch);
-                                ui.send_viewport_cmd(egui::ViewportCommand::Close);
-                            }
-                            if ui
-                                .button("  Run  ")
-                                .on_hover_text("start the game; stlx gets out of the way")
-                                .clicked()
-                            {
-                                self.decision.set(Outcome::Continue);
-                                ui.send_viewport_cmd(egui::ViewportCommand::Close);
-                            }
+                            run.on_hover_text("start the game; stlx gets out of the way")
+                        };
+                        if run.clicked() {
+                            self.decision.set(Outcome::Continue);
+                            ui.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                         // **The launch Steam asked for**, with none of this
                         // applied. The answer to "is it my settings or the

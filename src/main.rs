@@ -188,6 +188,9 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     // Asked for by the window: run what Steam gave us, with none of our own
     // settings, wrappers or gates.
     let mut original = false;
+    // Whether a window answered the question. Once one has, nothing else gets
+    // to turn watching back on behind the reader's back.
+    let mut watched_by_choice = false;
     // Programs to start with the game and end when it ends. From config, so
     // it is remembered rather than asked for on every launch.
     // Program plus arguments, because a tool somebody defined may need them
@@ -323,7 +326,16 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
                     // Asked for by the window rather than only by a flag, so
                     // the feature is reachable by somebody who has never read
                     // `--help`.
-                    watch = watch || decision.outcome == stlx::render::gui::Outcome::Watch;
+                    //
+                    // **The window's answer is final.** It used to be one of
+                    // several things that could turn watching ON, so a launch
+                    // with a tool queued watched whichever button was pressed
+                    // — and the two buttons became one behaviour with two
+                    // names. There are three answers on that window and each
+                    // means what it says: run and go, run and stay, run
+                    // without any of this.
+                    watched_by_choice = true;
+                    watch = decision.outcome == stlx::render::gui::Outcome::Watch;
                     save = decision.save;
 
                     // The whole reason the window hands config back: an edit
@@ -472,7 +484,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
                 // Something to close afterwards means the game has to be
                 // watched, or there is nothing alive to do the closing — the
                 // same reasoning as a tool opened with the game.
-                watch = watch || !watching.stop_after.is_empty();
+                watch = watch || (!watched_by_choice && !watching.stop_after.is_empty());
             }
         }
 
@@ -509,7 +521,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
             .collect();
         // Something that must be closed with the game means the game is
         // watched, whichever button ended the window.
-        watch = watch || !with_game.is_empty();
+        watch = watch || (!watched_by_choice && !with_game.is_empty());
 
         #[cfg(feature = "gui")]
         {

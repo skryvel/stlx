@@ -621,6 +621,34 @@ mod rendered {
     }
 
     #[test]
+    fn there_are_three_answers_and_they_stay_three() {
+        // **Run and go, run and stay, run without any of this.** An earlier
+        // version collapsed the first two whenever the launch had a tool
+        // queued to close with the game, on the grounds that they then did the
+        // same thing — which they did, and which is why somebody reported
+        // "continue is the same as continue and watch". Hiding a choice is not
+        // the same as explaining it.
+        let mut config = crate::config::Config::new();
+        config.defaults.with_game = vec!["/usr/bin/oversteer".into()];
+        let editing = Editing {
+            path: std::path::PathBuf::from("/home/user/.config/stlx/config.toml"),
+            config,
+            tools: Vec::new(),
+            steam_choice: None,
+        };
+
+        let h = harness_editing(crate::uistate::UiState::default(), Some(editing));
+        let labels: Vec<String> = drawn(&h).into_iter().map(|(l, _)| l).collect();
+        for expected in ["  Run  ", "  Run and watch  ", "  Run as Steam would  ", "  Cancel  "] {
+            assert!(
+                labels.iter().any(|l| l == expected),
+                "missing `{expected}` with a tool queued:\n{}",
+                labels.join("\n")
+            );
+        }
+    }
+
+    #[test]
     fn every_section_that_drew_is_in_the_record_once_and_in_order() {
         // The sticky-heading bug, generalised. It was three sections that
         // build their own `CollapsingHeader` to carry a live count and so
