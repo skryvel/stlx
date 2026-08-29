@@ -271,6 +271,26 @@ pub struct Editor {
     pub refused: Option<String>,
 }
 
+/// What to store for a field somebody may still be typing into.
+///
+/// **Verbatim while typing, trimmed when they leave.**
+///
+/// This field reads its own value back out of the config on the next frame,
+/// so trimming on every keystroke deleted the space a fraction of a second
+/// after it was pressed — and the word after it could never be started.
+/// Reported as "the controller input box does not seem to be accepting
+/// spaces": it was accepting them and then removing them.
+///
+/// The trim still has to happen, because a name stored with a trailing space
+/// matches nothing. It happens once, when the field is done with, which is the
+/// only moment a trailing space is certainly not part of something unfinished.
+fn still_typing(text: &str, typing: bool) -> Option<String> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    Some(if typing { text.to_string() } else { text.trim().to_string() })
+}
+
 impl Editor {
     pub fn new(key: String, config_path: std::path::PathBuf) -> Self {
         Editor {
@@ -528,18 +548,14 @@ impl Editor {
         changed
     }
 
-    /// The offer: a short list of variables somebody might want, next to a
-    /// free-text field that is always available.
-    ///
-    /// It must never read as a complete catalog — that promise is what turns
-    /// forty entries into a maintenance burden (see `hints.rs`).
     /// Hold the launch until something is ready.
     ///
-    /// **Says out loud that it applies next time.** A gate decides whether to
-    /// wait before this window exists — that is the whole point of it, since
-    /// the moment it covers is the one where nobody is at the keyboard — so
-    /// ticking it here cannot affect the launch already in progress. Silently
-    /// doing nothing would read as a broken checkbox.
+    /// **And it applies to THIS launch.** It did not use to: the gate ran
+    /// before the report, so a box ticked here could only reach the next game,
+    /// and the note under it said so. The gate asks after the report now, and
+    /// the fourth stray doc comment in this codebase — a paragraph about the
+    /// variable offer, stranded here with no function under it — went with the
+    /// correction.
     fn gates(&mut self, ui: &mut egui::Ui, config: &mut Config) -> bool {
         let mut changed = false;
         let scope = self.scope;
@@ -575,17 +591,23 @@ impl Editor {
                     .hint_text("Logitech, Xbox, …")
                     .desired_width(160.0),
             );
-            if field.changed() {
-                let trimmed = input.trim().to_string();
+            // Written back on every keystroke, because the field reads its
+            // own value out of config on the next frame — see `still_typing`.
+            if field.changed() || field.lost_focus() {
                 scoped(config, &key, scope).wait_for_input =
-                    (!trimmed.is_empty()).then_some(trimmed);
+                    still_typing(&input, !field.lost_focus());
                 prune(config, &key);
                 changed = true;
             }
         });
+        // **This used to say the opposite, and it was true when it said it.**
+        // The gate ran before the report, so a box ticked here could only
+        // affect the next launch — which is presumably why somebody said they
+        // "missed being able to disable waiting for a controller". The gate
+        // asks after the report now, so a change here applies to the launch
+        // waiting behind the window, like every other setting in it.
         ui.weak(format!(
-            "for {} — a wait is decided before this window opens, so a change here applies \
-             to the next launch",
+            "for {} — and to this launch: the wait happens after this window closes",
             scope.label()
         ));
 
@@ -829,6 +851,27 @@ fn value_widget(ui: &mut egui::Ui, id: &str, kind: Option<&Kind>, value: &mut St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_being_typed_keeps_the_space_that_was_just_pressed() {
+        // Reported as "the controller input box does not seem to be accepting
+        // spaces". It was accepting them: the field wrote the TRIMMED value
+        // back on every keystroke and read it out again on the next frame, so
+        // the space died a sixtieth of a second after it was pressed and the
+        // word after it could never be started. Every wheel worth naming has a
+        // space in its name.
+        assert_eq!(still_typing("Logitech ", true).as_deref(), Some("Logitech "));
+        assert_eq!(still_typing("Logitech G", true).as_deref(), Some("Logitech G"));
+
+        // The trim still has to happen — a name stored with a trailing space
+        // matches nothing — but once, when the field is done with.
+        assert_eq!(still_typing("Logitech ", false).as_deref(), Some("Logitech"));
+
+        // And empty is unset at either moment, or a field cleared with
+        // backspace would leave a gate waiting for a device called "".
+        assert_eq!(still_typing("   ", true), None);
+        assert_eq!(still_typing("", false), None);
+    }
 
     #[test]
     fn a_wrapper_goes_on_and_comes_back_off_with_the_same_press() {

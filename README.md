@@ -338,7 +338,12 @@ with `AmbientCapabilities=CAP_SYS_NICE` and a page of sandboxing, and starting
 the binary directly gets none of it.
 
 Everything here is also editable in the window, and every edit says whether it
-applies to **this game** or **every game**.
+applies to **this game** or **every game** — including the gates, which now take
+effect for the launch waiting behind the window rather than the next one.
+
+The window's own buttons are **Run**, **Run and watch**, and **Run as Steam
+would** — the last being the original command and environment with nothing stlx
+does applied, which is the one-press answer to "is it my settings or the game".
 
 ![Two settings, one applying and one set aside](docs/img/settings.png)
 

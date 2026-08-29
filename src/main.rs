@@ -185,6 +185,9 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
 
     let mut cancelled = false;
     let mut watch = parsed.options.watch;
+    // Asked for by the window: run what Steam gave us, with none of our own
+    // settings, wrappers or gates.
+    let mut original = false;
     // Programs to start with the game and end when it ends. From config, so
     // it is remembered rather than asked for on every launch.
     // Program plus arguments, because a tool somebody defined may need them
@@ -305,6 +308,18 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
             ) {
                 Ok(decision) => {
                     cancelled = decision.outcome == stlx::render::gui::Outcome::Cancel;
+                    // **The launch Steam asked for, and nothing of ours.**
+                    //
+                    // Everything below this point either applies settings or
+                    // waits on a gate, and both are stlx's contribution — so
+                    // the honest way to run without them is to stop here and
+                    // exec what we were handed, in the environment we were
+                    // handed it in. The snapshot still gets written: what it
+                    // describes is the resolved launch, and a comparison is
+                    // worth nothing if only one side is recorded.
+                    if decision.outcome == stlx::render::gui::Outcome::Original {
+                        original = true;
+                    }
                     // Asked for by the window rather than only by a flag, so
                     // the feature is reachable by somebody who has never read
                     // `--help`.
@@ -335,6 +350,15 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
         }
 
         if cancelled {
+            return;
+        }
+
+        // Asked to run what Steam asked for. Everything below is stlx's own
+        // contribution — the gates, the tools kept open, the units started —
+        // so the honest way to run without it is to stop adding here. The
+        // snapshot is still written by the block above: a comparison is worth
+        // nothing if only one of the two sides is recorded.
+        if original {
             return;
         }
 
@@ -545,6 +569,17 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     if cancelled {
         eprintln!("stlx: cancelled; the game was not started");
         std::process::exit(0);
+    }
+
+    // **What Steam handed us, in the environment it handed us.**
+    //
+    // `final_command` is the command after our wrappers and any swapped compat
+    // tool; `final_env` carries our variables. Asked for the original, neither
+    // applies — and `exec` with this process's own environment is exactly what
+    // would have happened had stlx not been in the launch options at all.
+    if original {
+        eprintln!("stlx: running the launch as Steam asked for it, with nothing applied");
+        exec(&parsed.command, &[]);
     }
 
     let command = final_command.as_deref().unwrap_or(&parsed.command);

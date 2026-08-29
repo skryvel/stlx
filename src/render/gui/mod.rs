@@ -67,6 +67,14 @@ pub enum Outcome {
     /// Start the game, and stay alive beside it.
     Watch,
     Continue,
+    /// Start the launch Steam asked for, with nothing stlx does applied.
+    ///
+    /// Not a cancellation and not a failure: the game starts, which is what
+    /// the cardinal rule is about. What is skipped is our own contribution —
+    /// the variables, the wrappers, the swapped compat tool — so that "is it
+    /// my settings or the game" is one press rather than an evening of
+    /// commenting lines out of a config file.
+    Original,
     /// Do not launch. This is the ONE way stlx stops a game from starting, and
     /// it is not a violation of spec §9: that rule constrains *failures*, and
     /// this is an explicit instruction. Closing the window is deliberately

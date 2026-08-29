@@ -712,7 +712,7 @@ mod rendered {
             // A toggle now, showing its state rather than its next action.
             "with the game",
             "instead of the game",
-            "  Continue and watch  ",
+            "  Run and watch  ",
         ] {
             assert!(
                 labels.iter().any(|l| l == expected),

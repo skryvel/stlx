@@ -238,33 +238,79 @@ impl Inspector {
                     // undo from here — continuing, you just quit the game.
                     ui.weak("Closing this window continues; Esc cancels.");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // **`Run`, not `Continue`.** Continue is what you
+                        // press to get past something; this starts the game,
+                        // which is the thing everybody came here to do, and
+                        // beside `Continue and watch` it read as the same
+                        // sentence twice.
+                        //
                         // A promise made by a button in the report is kept by
                         // the button that ends the window: something waiting
                         // to be closed with the game means the game is
                         // watched, whichever of these was pressed.
                         let owed = self.owes_a_closing();
-                        if ui.button("  Continue  ").clicked() {
-                            self.decision
-                                .set(if owed { Outcome::Watch } else { Outcome::Continue });
-                            ui.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        // The flag made this unreachable unless you already
-                        // knew it existed — and the thing it enables is
-                        // offered in the report, which is where somebody
-                        // finds out they want it.
-                        if ui
-                            .button("  Continue and watch  ")
-                            .on_hover_text(
-                                "start the game and keep a small window beside it: what is \
-                                 running, and anything asked to close with it",
-                            )
-                            .clicked()
-                        {
-                            self.decision.set(Outcome::Watch);
-                            ui.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
                         if ui.button("  Cancel  ").clicked() {
                             self.decision.set(Outcome::Cancel);
+                            ui.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        // **One button when there is one behaviour.** With
+                        // something owed a closing, plain `Run` watches too —
+                        // it has to, or nothing is alive to do the closing —
+                        // and offering two buttons that do the same thing is
+                        // how somebody notices they are the same thing.
+                        if owed {
+                            if ui
+                                .button("  Run and watch  ")
+                                .on_hover_text(
+                                    "this launch has something to close afterwards, so it \
+                                     is watched either way",
+                                )
+                                .clicked()
+                            {
+                                self.decision.set(Outcome::Watch);
+                                ui.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                        } else {
+                            // The flag made this unreachable unless you
+                            // already knew it existed — and the thing it
+                            // enables is offered in the report, which is where
+                            // somebody finds out they want it.
+                            if ui
+                                .button("  Run and watch  ")
+                                .on_hover_text(
+                                    "start the game and keep a small window beside it: what \
+                                     it is doing, what it is saying, and a way back here",
+                                )
+                                .clicked()
+                            {
+                                self.decision.set(Outcome::Watch);
+                                ui.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                            if ui
+                                .button("  Run  ")
+                                .on_hover_text("start the game; stlx gets out of the way")
+                                .clicked()
+                            {
+                                self.decision.set(Outcome::Continue);
+                                ui.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                        }
+                        // **The launch Steam asked for**, with none of this
+                        // applied. The answer to "is it my settings or the
+                        // game", which is otherwise an evening of commenting
+                        // lines out of a config file — and the one comparison
+                        // a tool that changes launches owes anybody.
+                        if self.editing.is_some()
+                            && ui
+                                .button("  Run as Steam would  ")
+                                .on_hover_text(
+                                    "the original command and environment, with nothing \
+                                     stlx does applied — no variables, no wrappers, no \
+                                     swapped Proton",
+                                )
+                                .clicked()
+                        {
+                            self.decision.set(Outcome::Original);
                             ui.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                     });
