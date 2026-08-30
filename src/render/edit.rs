@@ -617,7 +617,16 @@ impl Editor {
     fn add_row(&mut self, ui: &mut egui::Ui, config: &mut Config) -> bool {
         let mut changed = false;
 
-        ui.horizontal(|ui| {
+        // **Name and value on ONE line.** They were on two, with the value
+        // appearing only once a name had been typed — so it read as a form
+        // with a step: type the name, add it, then go and change the value
+        // somewhere else. Reported exactly that way. `VAR` and its value are
+        // one thought and are written left to right.
+        let name = self.adding.clone().unwrap_or_default().trim().to_string();
+        let hint = crate::hints::lookup(&name);
+
+        ui.horizontal_wrapped(|ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             ui.label("add");
             // The offer picks a name and a sensible starting value; the field
             // beside it is the same name, editable, so anything not on the
@@ -637,20 +646,26 @@ impl Editor {
             ui.add(
                 egui::TextEdit::singleline(self.adding.get_or_insert_with(String::new))
                     .hint_text("or type any variable")
-                    .desired_width(260.0),
+                    .desired_width(220.0),
             );
-        });
-
-        let Some(name) = self.adding.clone().filter(|n| !n.trim().is_empty()) else {
-            return false;
-        };
-        let name = name.trim().to_string();
-        let hint = crate::hints::lookup(&name);
-
-        ui.horizontal(|ui| {
-            ui.label("     ");
+            // Always there, even before a name is typed: a field that appears
+            // is a field somebody has to notice appearing.
+            ui.label("=");
             value_widget(ui, "add-value", hint.map(|h| &h.kind), &mut self.add_value);
-            if ui.button(format!("set for {}", self.scope.label())).clicked() {
+
+            // Disabled rather than absent, for the same reason — and it says
+            // what it is waiting for.
+            let ready = !name.is_empty();
+            let set = ui.add_enabled(
+                ready,
+                egui::Button::new(format!("set for {}", self.scope.label())),
+            );
+            let set = if ready {
+                set
+            } else {
+                set.on_disabled_hover_text("name a variable first")
+            };
+            if set.clicked() {
                 set_env_keeping_previous(
                     config,
                     self.key.as_str(),
@@ -663,6 +678,10 @@ impl Editor {
                 changed = true;
             }
         });
+
+        if name.is_empty() {
+            return changed;
+        }
         if let Some(h) = hint {
             ui.horizontal(|ui| {
                 ui.label("     ");

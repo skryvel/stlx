@@ -1321,10 +1321,14 @@ fn run_once(
     let (outcome, collected) =
         stlx::render::gui::watch(&mut child, started, watching, &tail);
     use stlx::render::gui::Watched;
-    if matches!(outcome, Watched::Stop | Watched::Restart) {
+    if outcome == Watched::Restart {
         // Asked for, so it is an instruction rather than a failure. The game
         // gets a chance to save: SIGTERM, and the wait below is what actually
         // ends this run.
+        //
+        // `Stop` used to be here too, and is not any more: stopping the game
+        // is now something the window does to the child and stays open for,
+        // rather than an answer it hands back on the way out.
         // SAFETY: our own child's pid, from a live Child.
         unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
     }

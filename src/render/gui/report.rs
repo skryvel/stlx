@@ -615,9 +615,25 @@ impl Inspector {
         if !pressed {
             return;
         }
-        let busy = ui.ctx().memory(|m| m.focused().is_some())
-            || egui::Popup::is_any_open(ui.ctx());
-        if busy {
+        // A popup owns Escape while it is open: dismissing a menu must not
+        // take the window with it.
+        if egui::Popup::is_any_open(ui.ctx()) {
+            return;
+        }
+
+        // **Something focused gets ONE Escape, and then it is ours.**
+        //
+        // The guard used to be "focused or popup: do nothing", which meant
+        // that after clicking any row — which focuses it — Escape silently
+        // stopped working, and the next thing anybody does is close the
+        // window, which continues. Reported as Escape continuing the run.
+        //
+        // Doing nothing is the worst of the three options: a key that works
+        // sometimes teaches nobody anything. So the first press backs out of
+        // whatever has the keyboard, which is what Escape means everywhere,
+        // and a second one cancels.
+        if let Some(focused) = ui.ctx().memory(|m| m.focused()) {
+            ui.ctx().memory_mut(|m| m.surrender_focus(focused));
             return;
         }
 

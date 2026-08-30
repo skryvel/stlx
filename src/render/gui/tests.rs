@@ -621,6 +621,33 @@ mod rendered {
     }
 
     #[test]
+    fn escape_cancels_even_after_touching_the_report() {
+        // It used to do NOTHING whenever anything had the keyboard — which
+        // after clicking any row is always — so Escape worked until you
+        // touched the report and then silently stopped, and the next thing
+        // anybody does is close the window, which continues. Reported as
+        // "Escape continuing the run".
+        //
+        // Doing nothing is the worst of the three options. egui surrenders
+        // focus on Escape itself, so in practice one press is enough — the
+        // branch that backs out by hand is the safety net for anything that
+        // holds focus through it, which a text field does.
+        use egui_kittest::kittest::Queryable;
+        let mut h = harness(crate::uistate::UiState::default());
+        h.get_by_label_contains("CachyOS-11.0-100").focus();
+        h.run_steps(2);
+        assert!(h.ctx.memory(|m| m.focused().is_some()), "a focused row");
+
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        assert_eq!(
+            h.state().decision.get(),
+            Outcome::Cancel,
+            "Escape after touching the report must still cancel"
+        );
+    }
+
+    #[test]
     fn there_are_three_answers_and_they_stay_three() {
         // **Run and go, run and stay, run without any of this.** An earlier
         // version collapsed the first two whenever the launch had a tool

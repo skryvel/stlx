@@ -34,8 +34,6 @@ pub enum Watched {
     Configure,
     /// The game ended by itself, or the window was closed and left to it.
     Ran,
-    /// Asked to stop the game.
-    Stop,
 }
 
 /// A small window beside a running game.
@@ -374,9 +372,24 @@ pub fn watch(
                             }
                         }
                     } else {
-                        if ui.button("  Stop the game  ").clicked() {
-                            out.set(Watched::Stop);
-                            ui.send_viewport_cmd(egui::ViewportCommand::Close);
+                        // **Stops the game and stays.**
+                        //
+                        // It used to end the window too, which threw away the
+                        // exit code, the logs and the way to start again — at
+                        // the exact moment somebody has decided the run is
+                        // over and wants to look at it. The signal is all this
+                        // button was ever for; the window already notices the
+                        // game ending by itself and has somewhere to land.
+                        if ui
+                            .button("  Stop the game  ")
+                            .on_hover_text(
+                                "asks it to close, so it can save — this window stays, with \
+                                 the log and a way to start again",
+                            )
+                            .clicked()
+                        {
+                            // SAFETY: our caller's own child, still running.
+                            unsafe { libc::kill(pid as i32, libc::SIGTERM) };
                         }
                         ui.weak("closing this window leaves the game running");
                     }
@@ -673,13 +686,23 @@ pub fn watch(
                     // it can actually show, with the count beside it saying
                     // what is not on screen.
                     let row = ui.text_style_height(&egui::TextStyle::Monospace);
-                    // **Half a row over a whole number of them.** An exact
+                    let pitch = row + ui.spacing().item_spacing.y;
+                    // **A share of the window, so it grows when the window
+                    // does** — reported as the log not resizing, which was
+                    // fourteen rows whatever the screen. Still a definite
+                    // height rather than "whatever is left", because three
+                    // lists each asking for the remainder is three lists
+                    // fighting over a small window and the last one loses.
+                    //
+                    // **And half a row over a whole number of them.** An exact
                     // multiple is the boundary case: the last row either just
                     // fits or just does not, and "the last log line keeps
                     // popping in and out of existence" is what that looks
-                    // like. Half a row means the last one is always partly
-                    // visible, so there is nothing to be undecided about.
-                    let height = (row + ui.spacing().item_spacing.y) * 14.5;
+                    // like. Rounded down and half added back, so resizing
+                    // cannot land on it either.
+                    let share = ui.ctx().viewport_rect().height() * 0.45;
+                    let rows = (share / pitch).floor().max(8.0);
+                    let height = pitch * (rows + 0.5);
                     // Follow only on the frame something arrived.
                     //
                     // **A tail that re-pins every frame never settles.**
