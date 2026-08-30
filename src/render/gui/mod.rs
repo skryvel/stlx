@@ -91,6 +91,29 @@ pub struct Editing {
     /// because finding them is a filesystem walk and this module does not do
     /// those.
     pub tools: Vec<crate::engine::compat_tools::CompatTool>,
+    /// How to work out what this launch becomes, from a config that has just
+    /// changed.
+    ///
+    /// The report is the launch as it was resolved before this window opened.
+    /// Edit something and it stops being that — everywhere at once. A variable
+    /// set aside is still in the Environment section, still mirrored in the VR
+    /// section's xrizer rows, still counted in the heading; the reader presses
+    /// a button, is told it was saved, and the page in front of them does not
+    /// move. Marking each stale row would be a rule per section and a new way
+    /// to be wrong; resolving the launch again is the same work the launcher
+    /// already does before every run, and the window can afford it — see
+    /// `Inspector::resolved` for the one case where it cannot.
+    ///
+    /// A closure rather than the ingredients, because the ingredients are the
+    /// original command, the redaction flag and the errors belonging to this
+    /// run — `main`'s, none of them anything this window should hold.
+    ///
+    /// `None` for a window with no launch behind it. A stored snapshot is a
+    /// record of something that already happened, and re-resolving it would
+    /// quietly replace the past with the present.
+    #[allow(clippy::type_complexity)]
+    pub resolve: Option<Box<dyn Fn(&crate::config::Config) -> Snapshot>>,
+
     /// The tool Steam itself put in the command, before any of our swapping.
     ///
     /// Must come from the ORIGINAL argv: the snapshot is built after `apply`,

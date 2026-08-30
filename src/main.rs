@@ -308,6 +308,19 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
                     )
                     .cloned(),
                     tools: tools.clone(),
+                    // The same function the launch itself is resolved by, so
+                    // an edit made in the window cannot show one thing and
+                    // start another. Everything it needs is cloned in: the
+                    // window outlives none of it, but a boxed closure has to
+                    // own what it reads.
+                    resolve: {
+                        let redact = parsed.options.redact;
+                        let (command, key, tools, extra) =
+                            (command.clone(), key.clone(), tools.clone(), extra.clone());
+                        Some(Box::new(move |cfg: &stlx::config::Config| {
+                            resolve_launch(&command, redact, cfg, &key, &tools, &extra).1
+                        }))
+                    },
                 }),
                 save,
                 Some(stlx::uistate::path(&input.state_root)),
@@ -764,6 +777,10 @@ fn editing() -> Option<stlx::render::gui::Editing> {
         config,
         tools: installed_tools().0,
         steam_choice: None,
+        // Nothing is waiting: this window is looking at a snapshot of a launch
+        // that already happened, and the one thing it must not do is redraw it
+        // as the machine is now.
+        resolve: None,
     })
 }
 

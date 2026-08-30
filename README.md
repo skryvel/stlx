@@ -379,6 +379,21 @@ offers it. The overlay section says whether MangoHud's Vulkan layer is installed
 and, if it is, will set `MANGOHUD=1` for you — the offer appears only when it
 would actually work.
 
+### Sending the sound somewhere else
+
+The audio section lists the outputs the sound server has **right now** — including
+virtual ones like `wivrn.sink`, which exists only while WiVRn is running — and each
+row offers to set `PULSE_SINK` to it for this game. That is what makes a headset
+launch reproducible: start WiVRn, send the game's audio to it, every time, without
+touching the system default.
+
+It also reads what WirePlumber remembers. WirePlumber keeps a target *per
+application* and applies it before the default, which is why one game keeps coming
+out of the speakers while everything else follows the setting you changed. When the
+name it remembers is this game's, the row says so and names the file the line is in.
+`PULSE_SINK` beats it: a stream that arrives with a target of its own is one
+WirePlumber leaves alone.
+
 ### Choosing a Proton
 
 Steam's *force a specific compatibility tool* dropdown holds one value. stlx gives

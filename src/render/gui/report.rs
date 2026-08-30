@@ -74,6 +74,18 @@ pub(crate) struct Inspector {
     /// asked yet", which is a different thing from an empty answer — a prefix
     /// with no graphics DLLs in it is a real and interesting result.
     pub(crate) dlls: Option<Vec<crate::engine::prefix_details::Dll>>,
+    /// When the launch was last worked out again, and whether one is owed.
+    ///
+    /// Re-resolving is the same work the launcher does before a run, and it
+    /// measures at thirty milliseconds on this machine — nothing at all for a
+    /// press, and far too much for a keystroke. The settings editor saves on
+    /// every character typed, so the first edit of a burst is done at once and
+    /// the rest are collected into one that lands when the typing stops.
+    ///
+    /// `None` is "never", which is what makes the first edit immediate.
+    pub(crate) resolved: Option<std::time::Instant>,
+    pub(crate) resolve_owed: bool,
+
     /// The last thing the controller asked for, shown in the header.
     ///
     /// Because "nothing happens" has two very different causes — the window
@@ -170,6 +182,8 @@ impl Inspector {
             // window that will not open is worse than one needing a mouse.
             pad: crate::engine::gamepad::Reader::open(&probe),
             pad_seen: None,
+            resolved: None,
+            resolve_owed: false,
             dlls: None,
 
             helpers,
@@ -202,6 +216,14 @@ impl Inspector {
     /// The eframe `Frame` was already unused, so nothing here needs a real
     /// window — which is what lets a harness run it.
     fn draw(&mut self, ui: &mut egui::Ui) {
+        // An edit is owed a launch, and enough time has passed that it is not
+        // in the middle of somebody typing. See `resolved`.
+        if self.resolve_owed
+            && self.resolved.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(120))
+        {
+            self.resolve_owed = false;
+            self.reresolve();
+        }
 
         // Steam asked to stop. Treated exactly like Cancel: an instruction,
         // not a failure, so the game does not start.
@@ -1234,7 +1256,37 @@ impl Inspector {
 
         if result.is_ok() {
             *self.edited.borrow_mut() = Some(editing.config.clone());
+            self.resolve_owed = true;
         }
+    }
+
+    /// Show the launch these settings describe, rather than the one they
+    /// described when the window opened.
+    ///
+    /// Every section reads the snapshot, so every section was stale the
+    /// moment anything was edited — the report went on listing a variable
+    /// after it was set aside, in the Environment section and again in the VR
+    /// section's mirror of it. One recompute fixes all of them, including the
+    /// sections nobody has thought about yet, which is the reason it is done
+    /// here rather than row by row.
+    ///
+    /// Nothing here may touch the launch: this is the same resolve the
+    /// launcher will do again for itself after the window closes, run early so
+    /// there is something truthful on screen (spec §9).
+    fn reresolve(&mut self) {
+        let Some(snap) =
+            self.editing.as_ref().and_then(|e| e.resolve.as_ref().map(|resolve| resolve(&e.config)))
+        else {
+            return;
+        };
+        // Both, together. A view built from a stale truth is exactly the
+        // anonymising bug the split exists to prevent, and the rules
+        // themselves can move: a different Proton is a different set of paths
+        // to scrub.
+        self.scrubber = crate::anon::Scrubber::from_snapshot(&snap);
+        self.anon = self.scrubber.snapshot(&snap);
+        self.truth = snap;
+        self.resolved = Some(std::time::Instant::now());
     }
 
     /// Pick which Proton runs this game.
@@ -1997,11 +2049,11 @@ impl Inspector {
 
     /// Is this launch already running through that program?
     ///
-    /// From the config as it stands right now, not from the snapshot: the
-    /// snapshot describes the launch as resolved before this window opened, so
-    /// a wrapper added thirty seconds ago is not in it — and a row still
-    /// offering to add what you just added is the same broken-tool feeling as
-    /// "Changed by stlx (0)" above a change you just made.
+    /// From the config, which is where the answer lives. The snapshot would do
+    /// now that an edit resolves the launch again — but it did not before, and
+    /// a row offering to add what you have just added is the same broken-tool
+    /// feeling as "Changed by stlx (0)" above a change you just made. One
+    /// source is better than two that have to agree.
     fn wrapped_by(&self, program: &str) -> bool {
         self.editing.as_ref().is_some_and(|e| {
             e.config

@@ -94,7 +94,9 @@ pub fn build_snapshot(input: &LaunchInput) -> Snapshot {
     snap.errors.extend(errs);
 
     snap.vr = vr::inspect(input);
-    snap.audio = audio::inspect(input);
+    // After the chain and the identity: WirePlumber remembers where a game's
+    // sound went by the name the game gives, which is one of those two.
+    snap.audio = audio::inspect(input, &snap.chain, snap.game_name.as_deref());
     // After the chain: the per-game config file is named for the executable.
     snap.overlay = overlay::inspect(input, &snap.chain);
     snap.container = container::inspect(input, &snap.chain);

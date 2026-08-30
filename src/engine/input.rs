@@ -162,6 +162,17 @@ impl LaunchInput {
         self.head.iter().chain(self.command.iter()).cloned().collect()
     }
 
+    /// The machine itself, rather than a recording of one.
+    ///
+    /// Everything else in the engine reads files through `resolve`, so a
+    /// fixture answers exactly as the machine it was recorded from. Asking a
+    /// *running* program is the one thing a recording cannot stand in for —
+    /// so whatever does that has to know which of the two it is looking at,
+    /// or a test starts reporting on whoever is holding the keyboard.
+    pub fn is_live(&self) -> bool {
+        self.fs_root == Path::new("/")
+    }
+
     /// Reroot an ABSOLUTE path under `fs_root`.
     ///
     /// Never call this on a path derived from `steam_root` or `state_root` —

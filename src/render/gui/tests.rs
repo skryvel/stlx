@@ -75,6 +75,7 @@ mod rendered {
             config,
             tools: Vec::new(),
             steam_choice: None,
+            resolve: None,
         }
     }
 
@@ -662,6 +663,7 @@ mod rendered {
             config,
             tools: Vec::new(),
             steam_choice: None,
+            resolve: None,
         };
 
         let h = harness_editing(crate::uistate::UiState::default(), Some(editing));
@@ -915,6 +917,64 @@ mod rendered {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].name, "d3d11");
         assert_eq!(found[0].provider.as_deref(), Some("DXVK"));
+    }
+
+    #[test]
+    fn an_edit_asks_what_the_launch_is_now() {
+        use egui_kittest::kittest::Queryable;
+        // The wrinkle a reader found: variables set aside were still listed in
+        // the VR section, because every section reads a snapshot resolved
+        // before the window opened — the press saved, and the page did not
+        // move. What the recompute returns is the engine's business, so the
+        // answer here is a marked one and only the asking is asserted.
+        let dir = std::env::temp_dir().join(format!("stlx-edit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut editing = mid_experiment();
+        editing.path = dir.join("config.toml");
+        editing.resolve = Some(Box::new(|_cfg| {
+            let mut snap = recorded();
+            snap.env.push(crate::snapshot::EnvVar {
+                origin: "config-game".to_string(),
+                key: "STLX_RESOLVED_AGAIN".to_string(),
+                value: "yes".to_string(),
+                redacted: false,
+            });
+            snap
+        }));
+
+        let mut h = harness_editing(crate::uistate::UiState::default(), Some(editing));
+        assert!(
+            !h.state().truth.env.iter().any(|v| v.key == "STLX_RESOLVED_AGAIN"),
+            "nothing has been edited yet",
+        );
+
+        h.get_by_label("Reset this game").click();
+        h.run_steps(4);
+
+        assert!(
+            h.state().truth.env.iter().any(|v| v.key == "STLX_RESOLVED_AGAIN"),
+            "an edit should leave the report describing the launch it just made",
+        );
+        // And the anonymised twin, which is the copy the sections actually
+        // read. A view rebuilt from a stale truth is the exact bug the split
+        // exists to prevent.
+        assert!(
+            h.state().anon.env.iter().any(|v| v.key == "STLX_RESOLVED_AGAIN"),
+            "the view must be rebuilt with the truth",
+        );
+
+        // And the burst: the settings editor saves on every character typed,
+        // and thirty milliseconds a character is a window that stutters under
+        // your hands. An edit arriving while the last one is still warm waits
+        // — the one thing it must never do is get dropped, because then the
+        // report goes stale exactly when somebody stops typing and looks at it.
+        h.state_mut().resolve_owed = true;
+        h.run_steps(2);
+        assert!(h.state().resolve_owed, "one was worked out a moment ago; this one waits");
+        std::thread::sleep(std::time::Duration::from_millis(140));
+        h.run_steps(2);
+        assert!(!h.state().resolve_owed, "and it lands once the typing stops");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
