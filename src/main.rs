@@ -9,6 +9,10 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 
 fn main() {
+    // First, before anything opens a window: Steam launched us, so it has
+    // injected its overlay into US. See `NO_OVERLAY`.
+    keep_the_overlay_off_our_window();
+
     // args_os, never args: the String variant PANICS on non-UTF-8, and that
     // would abort the launch before catch_unwind is even reachable.
     let argv: Vec<OsString> = std::env::args_os().collect();
@@ -1082,10 +1086,38 @@ fn exec(command: &[OsString], env: &[(String, String)]) -> ! {
     let err = std::process::Command::new(&command[0])
         .args(&command[1..])
         .envs(env.iter().map(|(k, v)| (k, v)))
+        // Ours, never the game's.
+        .env_remove(NO_OVERLAY)
         .exec();
     // Only reachable if exec itself failed.
     eprintln!("stlx: exec failed: {err}");
     std::process::exit(127);
+}
+
+/// The variable that name says: do not draw the Steam overlay on this process.
+///
+/// **stlx is not the game, and Steam cannot tell.** It launched us, so it
+/// injects `gameoverlayrenderer.so` into US, and the overlay's notification —
+/// "press Shift+Tab" — lands in the bottom-right corner of whatever window
+/// this process puts on screen. Which is the inspector, and which is where the
+/// Run button is. Reported as a toast sitting on top of the button for the
+/// first few seconds of every launch.
+///
+/// Read out of the shipped library rather than remembered: it is one of a
+/// dozen `SteamOverlay*` names in `gameoverlayrenderer.so`, and it is the one
+/// Steam sets for its own helper processes.
+const NO_OVERLAY: &str = "SteamNoOverlayUIDrawing";
+
+/// Keep the overlay off our own window, and off nothing else.
+///
+/// Set for this process only. Every path that starts the game removes it
+/// again, because the overlay belongs to the game — taking Shift+Tab away
+/// from somebody would be a far worse bug than the one being fixed.
+fn keep_the_overlay_off_our_window() {
+    // SAFETY: single-threaded here — this runs before any window, any reader
+    // thread and any child. Setting an environment variable once, at the top
+    // of a program, is the case this is safe for.
+    unsafe { std::env::set_var(NO_OVERLAY, "1") };
 }
 
 /// Run the game as a child and stay alive beside it.
@@ -1247,6 +1279,8 @@ fn run_once(
     let child = std::process::Command::new(&command[0])
         .args(&command[1..])
         .envs(env.iter().map(|(k, v)| (k, v)))
+        // Ours, never the game's — see `NO_OVERLAY`.
+        .env_remove(NO_OVERLAY)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn();

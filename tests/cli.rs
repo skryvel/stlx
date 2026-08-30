@@ -459,6 +459,33 @@ fn a_watched_game_still_reports_its_own_exit_status() {
     assert_eq!(ok.status.code(), Some(0));
 }
 
+/// The Steam overlay is the game's, not ours.
+///
+/// stlx keeps it off its own window by setting `SteamNoOverlayUIDrawing` — and
+/// the one way that could go wrong is the variable reaching the game, which
+/// would take Shift+Tab away from somebody to stop a toast covering a button.
+/// A far worse bug than the one being fixed, so it is pinned here.
+#[test]
+fn the_game_never_inherits_the_no_overlay_flag() {
+    // `env` prints the environment it was given, which is the environment the
+    // game gets — this is the exec path, verbatim.
+    let out = run_stlx(&["snap", "--no-save", "/usr/bin/env"], &[]);
+    let env = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !env.contains("SteamNoOverlayUIDrawing"),
+        "the game inherited the flag that turns its overlay off"
+    );
+
+    // And the same for the watched path, which builds its child's environment
+    // in a different place.
+    let out = run_stlx(&["snap", "--watch", "--no-save", "/usr/bin/env"], &[]);
+    let env = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !env.contains("SteamNoOverlayUIDrawing"),
+        "the watched game inherited it"
+    );
+}
+
 /// A gate holds the launch, and a gate that cannot be seen does not hold it.
 ///
 /// Fail-open is structural: §11.3 wants the wait visible and skippable, so a
