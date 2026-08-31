@@ -1140,6 +1140,23 @@ mod pieces {
     use super::*;
 
     #[test]
+    fn the_clock_stops_when_the_game_does() {
+        // It did not, and a window whose heading said "has ended" sat beside a
+        // number still climbing. WiVRn closing a game on a disconnect is how
+        // somebody came to be watching that line.
+        let started = std::time::Instant::now();
+        let ended = started + std::time::Duration::from_secs(90);
+
+        let ran = ran_for(started, Some(ended));
+        assert_eq!(ran.as_secs(), 90);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(ran_for(started, Some(ended)), ran, "a finished run has one length");
+
+        // Still going: the number is the point, so it moves.
+        assert!(ran_for(started, None) < std::time::Duration::from_secs(90));
+    }
+
+    #[test]
     fn every_section_draws_in_exactly_one_pass() {
         // The whole safety property. Drawing in both would duplicate every
         // widget id in it — the "First use of widget ID" failure this window

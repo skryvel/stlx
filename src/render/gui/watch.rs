@@ -307,7 +307,7 @@ pub fn watch(
                     ui.monospace(pid.to_string());
                     ui.end_row();
                     label_cell(ui, if done { "ran for" } else { "running for" });
-                    ui.monospace(ago_secs(started.elapsed().as_secs()));
+                    ui.monospace(ago_secs(ran_for(started, ended_at).as_secs()));
                     ui.end_row();
                 });
                 ui.add_space(10.0);
@@ -1067,6 +1067,28 @@ pub(crate) fn launch_inside(inside: &Inside, target: &str) -> (bool, String) {
     match command.spawn() {
         Ok(child) => (true, format!("asked the container to run it ({})", child.id())),
         Err(e) => (false, format!("could not reach the container: {e}")),
+    }
+}
+
+/// How long the run lasted, or has lasted so far.
+///
+/// **It stops when the game does.** A `ran for` that keeps climbing is a clock
+/// saying the game is still going, on a window whose heading has just said it
+/// is not — and what somebody wants from a run that has finished is how long
+/// it lasted, not how long ago it started. Reported after a session where
+/// WiVRn closed the game on a disconnect: the window noticed, and the number
+/// beside it did not.
+///
+/// The end is when this window SAW the end, which is up to half a second after
+/// it happened — the poll interval. Nothing closer is available without asking
+/// the kernel for a time it does not keep.
+pub(crate) fn ran_for(
+    started: std::time::Instant,
+    ended_at: Option<std::time::Instant>,
+) -> std::time::Duration {
+    match ended_at {
+        Some(at) => at.duration_since(started),
+        None => started.elapsed(),
     }
 }
 
