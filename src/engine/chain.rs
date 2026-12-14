@@ -217,6 +217,11 @@ fn is_wrapper(name: &str) -> bool {
 /// edit` — which an earlier version of this function happily reported as the
 /// runtime's version.
 fn version_beside(input: &LaunchInput, exe_path: &str) -> Option<String> {
+    // A bare name (`gamemoderun`, a wrapper from config) or a relative path
+    // has no directory to look beside; only an absolute path does.
+    if !exe_path.starts_with('/') {
+        return None;
+    }
     let dir = std::path::Path::new(exe_path).parent()?;
     let rooted = input.resolve(dir);
 

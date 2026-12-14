@@ -1001,6 +1001,43 @@ mod rendered {
     }
 
     #[test]
+    fn gamemode_offered_then_taken_keeps_the_window() {
+        use egui_kittest::kittest::Queryable;
+        // Reported: choosing "run this launch through gamemoderun" launched
+        // the game at once, and every launch after skipped the window.
+        let state = crate::uistate::UiState::default();
+        let dir = std::env::temp_dir().join(format!("stlx-gamemode-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut editing = mid_experiment();
+        editing.path = dir.join("config.toml");
+        let mut snap = recorded();
+        let mut fact = crate::snapshot::Fact::plain("gamemode", "installed, not in this launch");
+        fact.wrapper = Some("gamemoderun".to_string());
+        snap.power = vec![fact];
+        let mut h = Harness::builder().with_size(egui::vec2(1100.0, 2400.0)).build_eframe(move |_| {
+            Inspector::new(
+                snap,
+                Mode::Inspect,
+                Some(editing),
+                true,
+                crate::engine::input::LaunchInput::from_process(Vec::new(), true),
+                &state,
+            )
+        });
+        h.run_steps(4);
+        h.get_by_label("installed, not in this launch").click();
+        h.run_steps(3);
+        let exact = "run this launch through gamemoderun   K";
+        assert_eq!(h.get_all_by_label(exact).count(), 1, "one menu, one entry");
+        h.get_by_label(exact).click();
+        h.run_steps(6);
+        let config = &h.state().editing.as_ref().unwrap().config;
+        assert_eq!(config.games["1145360"].wrappers, ["gamemoderun"]);
+        assert!(!h.state().closing, "the window stays");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_launch_time_power_facts_sit_in_the_power_and_performance_section() {
         use egui_kittest::kittest::Queryable;
         let state = crate::uistate::UiState::default();

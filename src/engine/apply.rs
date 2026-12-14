@@ -717,6 +717,23 @@ mod tests {
     }
 
     #[test]
+    fn a_configured_gamemoderun_resolves_without_panicking() {
+        // Reported: after "run this launch through gamemoderun", every launch
+        // skipped the window — what a panic before the window looks like.
+        let mut cfg = Config::new();
+        cfg.games.insert(
+            "1145360".into(),
+            Settings { wrappers: vec!["gamemoderun".into()], ..Default::default() },
+        );
+        let settings = cfg.resolve("1145360");
+        let mut i = input();
+        let applied = apply(&mut i, &settings, &[]);
+        assert!(applied.changes.iter().any(|c| c.what == "wrapper"));
+        let snap = crate::engine::build_snapshot(&i);
+        assert!(!snap.chain.is_empty());
+    }
+
+    #[test]
     fn a_cpu_list_pins_the_launch_and_tells_wine_unless_someone_already_did() {
         let mut cfg = Config::new();
         cfg.games.insert(

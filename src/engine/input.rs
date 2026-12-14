@@ -177,9 +177,19 @@ impl LaunchInput {
     ///
     /// Never call this on a path derived from `steam_root` or `state_root` —
     /// those are already rooted, and rerooting them yields `<root>/<root>/…`.
+    ///
+    /// **A relative path is a caller's mistake, and fatal only in tests.** It
+    /// was a `debug_assert!`, and the binary Steam runs is often a debug build
+    /// (`~/.local/bin/stlx` pointing at `target/debug`): a bare `gamemoderun`
+    /// from config reached here, panicked before the window, and every launch
+    /// after went straight to the game with no window — the cardinal rule
+    /// held, and nothing else did. Outside tests a relative path is joined
+    /// under the root, where it names nothing, which is the honest answer.
     pub fn resolve(&self, abs: impl AsRef<Path>) -> PathBuf {
         let abs = abs.as_ref();
-        debug_assert!(abs.is_absolute(), "resolve() takes absolute paths only");
+        if cfg!(test) {
+            assert!(abs.is_absolute(), "resolve() takes absolute paths only, got {abs:?}");
+        }
         self.fs_root.join(abs.strip_prefix("/").unwrap_or(abs))
     }
 }
