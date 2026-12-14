@@ -322,36 +322,43 @@ pub(crate) fn rows_section_with(
 
     let mut act = None;
     section_open(ui, title, open, board, |ui| {
-        grid(ui, title, 2, |ui| {
-            for (index, row) in kept.iter().enumerate() {
-                label_cell(ui, &row.label);
-                if mono {
-                    if let Some(a) = value_menu(ui, title, index, row, board) {
-                        act = Some(a);
-                    }
-                } else {
-                    ui.add(egui::Label::new(&row.display));
-                }
-                ui.end_row();
-
-                // Directly under the row it is about, in the value column, so
-                // it lines up with the thing it is talking about. Collected at
-                // the foot of the section instead — which is where facts used
-                // to put them — a warning that says "this one wins" has no
-                // "this one" to point at.
-                if let Some(concern) = &row.concern {
-                    ui.label("");
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(concern).color(ui.visuals().warn_fg_color),
-                        )
-                        .wrap(),
-                    );
-                    ui.end_row();
-                }
-            }
-        });
+        act = rows_grid(ui, title, &kept, mono, board);
         tail(ui);
+    });
+    act
+}
+
+/// The rows of a section without its header: label, value with its menu, and
+/// a row's concern directly under it. For a section that draws other things
+/// beside its rows, inside the same header.
+pub(crate) fn rows_grid(ui: &mut egui::Ui, title: &str, kept: &[&Row], mono: bool, board: &Board) -> Option<Act> {
+    let mut act = None;
+    grid(ui, title, 2, |ui| {
+        for (index, row) in kept.iter().enumerate() {
+            label_cell(ui, &row.label);
+            if mono {
+                if let Some(a) = value_menu(ui, title, index, row, board) {
+                    act = Some(a);
+                }
+            } else {
+                ui.add(egui::Label::new(&row.display));
+            }
+            ui.end_row();
+
+            // Directly under the row it is about, in the value column, so
+            // it lines up with the thing it is talking about. Collected at
+            // the foot of the section instead — which is where facts used
+            // to put them — a warning that says "this one wins" has no
+            // "this one" to point at.
+            if let Some(concern) = &row.concern {
+                ui.label("");
+                ui.add(
+                    egui::Label::new(egui::RichText::new(concern).color(ui.visuals().warn_fg_color))
+                        .wrap(),
+                );
+                ui.end_row();
+            }
+        }
     });
     act
 }

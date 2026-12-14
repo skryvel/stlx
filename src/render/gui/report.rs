@@ -1724,23 +1724,48 @@ impl Inspector {
         }
     }
 
-    /// The live power line and the CPUs the game is kept on. Without
-    /// settings to edit (a report opened read-only), the power line alone.
-    fn performance(&mut self, ui: &mut egui::Ui) {
+    /// One section for the speed settings: what the machine is set to now,
+    /// the CPUs the game is kept on, and what everything was when the launch
+    /// began (governor, disks, gamemode) — the last was a "Power" section of
+    /// its own, further down, and the two halves read better together.
+    ///
+    /// Without settings to edit (a report opened read-only), no CPU line.
+    fn performance(&mut self, ui: &mut egui::Ui) -> Option<Act> {
+        const TITLE: &str = POWER_AND_PERFORMANCE;
+        const WORDS: &[&str] =
+            &["power", "performance", "cpus", "cores", "governor", "energy", "boost", "gpu", "scheduler"];
+        let rows = self.fact_rows(|x| &x.power, crate::engine::power::OVERRIDES);
+        let kept: Vec<&Row> = rows.iter().filter(|r| r.matches(&self.filter)).collect();
+        if !self.filter.is_empty() && kept.is_empty() && !WORDS.iter().any(|w| matches(&self.filter, &[w])) {
+            return None;
+        }
+        // Before the header, for the reason `rows_section_with` gives.
+        self.board.record_all(TITLE, kept.iter().copied());
+
         self.checkpoint();
         let mut editing = self.editing.take();
-        let changed = self.editor.performance(
-            ui,
-            editing.as_mut().map(|e| &mut e.config),
-            &self.filter,
-            &self.board,
-        );
+        let mut changed = false;
+        let mut act = None;
+        let (editor, board) = (&mut self.editor, &self.board);
+        section_open(ui, TITLE, true, board, |ui| {
+            power_now(ui);
+            if let Some(e) = editing.as_mut() {
+                ui.add_space(4.0);
+                changed = editor.cpus(ui, &mut e.config);
+            }
+            if !kept.is_empty() {
+                ui.add_space(6.0);
+                ui.weak("when the launch began");
+                act = rows_grid(ui, TITLE, &kept, true, board);
+            }
+        });
         self.editing = editing;
         if changed {
             self.save();
         } else {
             self.undo.pop();
         }
+        act
     }
 
     fn runtime(&self, ui: &mut egui::Ui) {
@@ -2070,6 +2095,19 @@ impl Inspector {
         if which(self.view()).is_empty() {
             return None;
         }
+        let rows = self.fact_rows(which, overrides);
+        rows_section(ui, title, &self.filter, &rows, true, true, &self.board)
+    }
+
+    /// A section's facts as rows, with the variables overriding them after.
+    fn fact_rows(
+        &self,
+        which: impl Fn(&Snapshot) -> &Vec<crate::snapshot::Fact>,
+        overrides: &[&str],
+    ) -> Vec<Row> {
+        if which(self.view()).is_empty() {
+            return Vec::new();
+        }
         let mut rows: Vec<Row> = self
             .pairs(&which)
             .map(|(truth, shown)| {
@@ -2122,8 +2160,7 @@ impl Inspector {
             })
             .collect();
         rows.extend(self.override_rows(overrides));
-
-        rows_section(ui, title, &self.filter, &rows, true, true, &self.board)
+        rows
     }
 
     /// Is this launch already running through that program?
@@ -2480,6 +2517,10 @@ pub(crate) fn power_now(ui: &mut egui::Ui) {
     .on_hover_text("read from the kernel while this window is open; the Power section has what they were when the launch began");
 }
 
+/// The speed section's title, in one place: the section table and the
+/// section itself both name it, and a board pin is keyed on it.
+pub(crate) const POWER_AND_PERFORMANCE: &str = "Power and Performance";
+
 /// The report, in the order it is read.
 ///
 /// **The order is data, because four other things already treat it that way.**
@@ -2509,12 +2550,10 @@ pub(crate) const SECTIONS: &[(&str, fn(&mut Inspector, &mut egui::Ui) -> Option<
         s.settings(ui);
         None
     }),
-    // Right after the settings, because half of it IS settings (the CPUs)
-    // and the other half is what the machine is set to while you choose.
-    ("Performance", |s, ui| {
-        s.performance(ui);
-        None
-    }),
+    // Right after the settings, because part of it IS settings (the CPUs)
+    // and the rest is what the machine is set to while you choose: now, and
+    // when the launch began.
+    (POWER_AND_PERFORMANCE, |s, ui| s.performance(ui)),
     // With the other things that DO something, rather than after every fact in
     // the report: it was at the bottom, which is where you put what nobody
     // needs.
@@ -2543,7 +2582,6 @@ pub(crate) const SECTIONS: &[(&str, fn(&mut Inspector, &mut egui::Ui) -> Option<
         s.facts(ui, "Overlay", |x| &x.overlay, crate::engine::overlay::OVERRIDES)
     }),
     ("DXVK", |s, ui| s.facts(ui, "DXVK", |x| &x.dxvk, crate::engine::dxvk::OVERRIDES)),
-    ("Power", |s, ui| s.facts(ui, "Power", |x| &x.power, crate::engine::power::OVERRIDES)),
     ("Input devices", |s, ui| s.input_devices(ui)),
     ("Logs", |s, ui| s.logs(ui)),
     ("Commands", |s, ui| s.commands(ui)),

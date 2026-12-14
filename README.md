@@ -409,6 +409,8 @@ is the usual reason Steam still says "Playing" after every window is closed. A
 wine process attached to the prefix keeps the prefix's wine server up, and Steam
 waits for that server. **Stop them** asks each one to close, as Steam's own Stop
 does. The list is read again every two seconds, so it empties as things exit.
+Steam's own wrappers that stlx runs under (`reaper`, `steam-runtime-launch-client`)
+carry the id too but are left out: they wait for stlx, and go when it does.
 
 ![Two settings, one applying and one set aside](docs/img/settings.png)
 
@@ -435,13 +437,13 @@ offers it. The overlay section says whether MangoHud's Vulkan layer is installed
 and, if it is, will set `MANGOHUD=1` for you — the offer appears only when it
 would actually work.
 
-### Performance: what the machine is set to, and which CPUs the game gets
+### Power and Performance: what the machine is set to, and which CPUs the game gets
 
-The **Performance** section, right after Settings, opens with a line read live from
-the kernel: CPU governor, energy preference, boost, the GPU's performance level and
-power profile, and the CPU scheduler. These are the settings that get changed by
-hand and forgotten. The Power section further down has what they were when the
-launch began.
+The **Power and Performance** section, right after Settings, opens with a line read
+live from the kernel: CPU governor, energy preference, boost, the GPU's performance
+level and power profile, and the CPU scheduler. These are the settings that get
+changed by hand and forgotten. At its foot, under *when the launch began*, is what
+they were at launch, with the disks' I/O schedulers and gamemode.
 
 Below it, **CPUs** keeps the game on some of them. stlx pins itself just before the
 launch starts, so everything below inherits it, and sets `PROTON_CPU_TOPOLOGY` so

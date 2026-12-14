@@ -1001,6 +1001,36 @@ mod rendered {
     }
 
     #[test]
+    fn the_launch_time_power_facts_sit_in_the_power_and_performance_section() {
+        use egui_kittest::kittest::Queryable;
+        let state = crate::uistate::UiState::default();
+        let mut snap = recorded();
+        snap.power = vec![crate::snapshot::Fact::plain("nvme0n1 (game)", "none  (solid state)")];
+        let mut h = Harness::builder().with_size(egui::vec2(1100.0, 2400.0)).build_eframe(move |_| {
+            Inspector::new(
+                snap,
+                Mode::Inspect,
+                None,
+                true,
+                crate::engine::input::LaunchInput::from_process(Vec::new(), true),
+                &state,
+            )
+        });
+        h.run_steps(4);
+        // The title is also a chip in the jump row at the top; the header is
+        // the lower of the two.
+        let section = h
+            .get_all_by_label(super::super::POWER_AND_PERFORMANCE)
+            .map(|n| n.rect())
+            .max_by(|a, b| a.top().total_cmp(&b.top()))
+            .unwrap();
+        let began = h.get_by_label("when the launch began").rect();
+        let row = h.get_by_label("nvme0n1 (game)").rect();
+        assert!(section.top() < began.top() && began.top() < row.top(), "inside, under the live line");
+        assert!(h.query_by_label("Power").is_none(), "no separate Power section any more");
+    }
+
+    #[test]
     fn the_cpu_help_opens_and_its_first_try_is_one_press() {
         use egui_kittest::kittest::Queryable;
         // Whatever machine runs this: two or more L3 groups give a first try
@@ -1011,6 +1041,13 @@ mod rendered {
         let mut editing = mid_experiment();
         editing.path = dir.join("config.toml");
         let mut h = harness_editing(crate::uistate::UiState::default(), Some(editing));
+
+        // The launch-time power facts live in the same section now, under
+        // the live line, when the recording has any.
+        if !h.state().truth.power.is_empty() {
+            h.get_by_label("when the launch began");
+        }
+        assert!(h.query_by_label("Power").is_none(), "no separate Power section any more");
 
         h.get_by_label(&iconic(icon::QUESTION, "how to choose")).click();
         h.run_steps(8);

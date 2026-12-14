@@ -184,6 +184,28 @@ fn program(dir: &Path) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
+/// The parent of `pid`, from `stat`: the field after the state, which comes
+/// after the bracketed name (and the name may itself contain `)`).
+fn parent(root: &Path, pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(root.join(format!("proc/{pid}/stat"))).ok()?;
+    stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// Every process `pid` runs under, nearest first, up to (not including)
+/// pid 1. Bounded, so a looping fixture cannot hang the window.
+fn ancestors(root: &Path, pid: u32) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut at = pid;
+    while let Some(up) = parent(root, at) {
+        if up <= 1 || out.contains(&up) || out.len() > 64 {
+            break;
+        }
+        out.push(up);
+        at = up;
+    }
+    out
+}
+
 fn read(root: &Path, pid: u32) -> Option<Process> {
     let dir = root.join(format!("proc/{pid}"));
     let stat = std::fs::read_to_string(dir.join("stat")).ok()?;
@@ -248,6 +270,12 @@ pub struct Leftover {
 /// whose key is not a Steam id still finds its wine processes by prefix.
 /// `me` is left out, and so is anything running stlx's own binary (`own`):
 /// the report opened from this window is stlx, and not a leftover.
+///
+/// **So is everything stlx runs under.** Steam starts a launch inside its
+/// own wrappers — a `reaper`, `steam-runtime-launch-client` — and those carry
+/// the game's id too. They are waiting for stlx, not left behind by the
+/// game: listed, they sat there until the window closed, and "Stop them"
+/// would have stopped stlx's own parents.
 pub fn leftovers(
     root: &Path,
     key: &str,
@@ -261,12 +289,13 @@ pub fn leftovers(
     let Ok(entries) = std::fs::read_dir(root.join("proc")) else {
         return Vec::new();
     };
+    let above = ancestors(root, me);
     let mut out = Vec::new();
     for entry in entries.filter_map(|e| e.ok()) {
         let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
             continue;
         };
-        if pid == me {
+        if pid == me || above.contains(&pid) {
             continue;
         }
         let dir = entry.path();
@@ -524,9 +553,18 @@ mod tests {
         // And one whose environment cannot be read: not ours, not listed.
         fake(&root, 15, 1, "root-thing", 0, "0-23");
 
+        // And the Steam wrappers stlx itself runs under, which carry the id
+        // too: 20 is stlx's parent, 21 its grandparent.
+        fake(&root, 21, 1, "steam-runtime-l", 0, "0-23");
+        env(21, &["SteamGameId=1066890"]);
+        fake(&root, 20, 21, "reaper", 0, "0-23");
+        env(20, &["SteamGameId=1066890"]);
+        fake(&root, 14, 20, "stlx", 0, "0-23");
+        env(14, &["SteamGameId=1066890"]);
+
         let found = leftovers(&root, "1066890", Some(pfx), 14, None);
         let shown: Vec<(u32, bool)> = found.iter().map(|l| (l.process.pid, l.wine)).collect();
-        assert_eq!(shown, [(10, true), (11, false)]);
+        assert_eq!(shown, [(10, true), (11, false)], "stlx's own parents are not leftovers");
 
         // A key that is no Steam id still finds the prefix's wine processes.
         let found = leftovers(&root, "0", Some(pfx), 14, None);

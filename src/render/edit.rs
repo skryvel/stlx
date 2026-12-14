@@ -965,31 +965,6 @@ impl Editor {
         changed
     }
 
-    /// The Performance section: what the machine is set to now, and — with
-    /// settings to edit — which CPUs the game is kept on.
-    pub fn performance(
-        &mut self,
-        ui: &mut egui::Ui,
-        config: Option<&mut Config>,
-        filter: &str,
-        board: &crate::render::gui::Board,
-    ) -> bool {
-        const WORDS: &[&str] =
-            &["performance", "cpus", "cores", "governor", "energy", "boost", "gpu", "scheduler", "power"];
-        if !filter.is_empty() && !WORDS.iter().any(|w| matches(filter, &[w])) {
-            return false;
-        }
-        let mut changed = false;
-        section(ui, "Performance", board, |ui| {
-            crate::render::gui::power_now(ui);
-            if let Some(config) = config {
-                ui.add_space(4.0);
-                changed = self.cpus(ui, config);
-            }
-        });
-        changed
-    }
-
     /// Which CPUs the game is kept on: what it gets now, one-click choices
     /// built from this machine's caches and cores, the best N cores, a list
     /// to type, and every CPU as a button grouped by the L3 it shares.
@@ -997,7 +972,7 @@ impl Editor {
     /// The buttons edit what THIS game gets: with nothing set they start
     /// from every CPU, so clicking one takes it away rather than leaving a
     /// game on one CPU — the surprise a toggle that started empty would be.
-    fn cpus(&mut self, ui: &mut egui::Ui, config: &mut Config) -> bool {
+    pub fn cpus(&mut self, ui: &mut egui::Ui, config: &mut Config) -> bool {
         use crate::engine::cpu_topology::{format_list, parse_list};
         let key = self.key.clone();
         let scope = self.scope;
