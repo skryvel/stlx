@@ -42,6 +42,9 @@ pub(crate) struct Row {
     /// because something might conceivably go wrong is a row that teaches
     /// people to ignore orange text.
     pub(crate) concern: Option<String>,
+    /// Where this row's subject is documented, when the fact said (see
+    /// `Fact::docs`). Wins over the lookup by variable name or label.
+    pub(crate) docs: Option<String>,
 }
 
 #[derive(Clone)]
@@ -186,7 +189,16 @@ impl Row {
             section: String::new(),
             pinned: false,
             concern: None,
+            docs: None,
         }
+    }
+
+    /// Attach where to read about this row. `None` leaves it alone.
+    pub(crate) fn documented(mut self, url: Option<&str>) -> Self {
+        if let Some(url) = url {
+            self.docs = Some(url.to_string());
+        }
+        self
     }
 
     /// Attach the reason this row matters. `None` leaves it alone, so a
@@ -292,7 +304,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     Command {
         key: egui::Key::W,
         label: |r| docs_of(r).map(|_| "open documentation".to_string()),
-        act: |r| docs_of(r).map(|url| Act::Open(url.to_string())),
+        act: |r| docs_of(r).map(Act::Open),
     },
     // The one command that writes outside stlx's own config, and it writes to
     // a path the report is already showing you as empty. It never overwrites:
@@ -401,13 +413,16 @@ pub(crate) const COMMANDS: &[Command] = &[
 /// The variable first, because it is exact: a `Value::Var` carries the key
 /// whether or not the label happens to be its name. Failing that the label,
 /// which is how the sections name programs — `proton`, `dxvk`, `mangohud`.
-pub(crate) fn docs_of(row: &Row) -> Option<&'static str> {
+pub(crate) fn docs_of(row: &Row) -> Option<String> {
+    if let Some(url) = &row.docs {
+        return Some(url.clone());
+    }
     if let Value::Var { key, .. } = &row.value
         && let Some(url) = crate::hints::docs_for(key)
     {
-        return Some(url);
+        return Some(url.to_string());
     }
-    crate::hints::tool_docs(&row.label)
+    crate::hints::tool_docs(&row.label).map(str::to_string)
 }
 
 /// The command a button on this row would run, and what it is called.

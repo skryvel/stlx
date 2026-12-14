@@ -35,6 +35,8 @@ pub struct Helper {
     /// Set when the program wants the prefix in its environment.
     pub wants_prefix: bool,
     pub path: PathBuf,
+    /// Variables of its own, from config, still holding their `{names}`.
+    pub env: Vec<(String, String)>,
 }
 
 /// The table, flagged as one: nothing on the machine says which programs are
@@ -122,6 +124,7 @@ pub fn installed(path_var: Option<&str>) -> Vec<Helper> {
 
         if let Some(path) = native {
             out.push(Helper {
+                env: Vec::new(),
                 name: name.to_string(),
                 args: Vec::new(),
                 with_game: entry.with_game,
@@ -132,6 +135,7 @@ pub fn installed(path_var: Option<&str>) -> Vec<Helper> {
         }
         if let Some(path) = packaged {
             out.push(Helper {
+                env: Vec::new(),
                 name: if both {
                     format!("{name} (flatpak)")
                 } else {
@@ -176,6 +180,7 @@ pub fn user(tools: &[crate::config::Tool], proton: Option<&str>, path_var: Optio
         .filter(|t| !t.name.is_empty() && !t.run.is_empty())
         .filter_map(|tool| {
             let windows = tool.run.to_ascii_lowercase().ends_with(".exe");
+            let script = std::path::Path::new(&tool.run);
             let (path, mut args) = if windows {
                 let wine = std::path::Path::new(proton?).parent()?.join("files/bin/wine");
                 if !is_executable(&wine) {
@@ -189,7 +194,21 @@ pub fn user(tools: &[crate::config::Tool], proton: Option<&str>, path_var: Optio
                 } else {
                     dirs.iter().map(|d| d.join(&tool.run)).find(|p| is_executable(p))
                 };
-                (found?, Vec::new())
+                match found {
+                    Some(p) => (p, Vec::new()),
+                    // A shell script that ships without its executable bit,
+                    // as one in a game folder does (unzipped, or written by
+                    // Steam). Its README says `bash qvfr_config.sh`, so
+                    // that is what runs.
+                    None if script.is_absolute()
+                        && script.is_file()
+                        && tool.run.ends_with(".sh") =>
+                    {
+                        let bash = dirs.iter().map(|d| d.join("bash")).find(|p| is_executable(p))?;
+                        (bash, vec![tool.run.clone()])
+                    }
+                    None => return None,
+                }
             };
             args.extend(tool.args.iter().cloned());
 
@@ -210,9 +229,56 @@ pub fn user(tools: &[crate::config::Tool], proton: Option<&str>, path_var: Optio
                 // exactly the sort of thing somebody puts here.
                 wants_prefix: true,
                 path,
+                env: tool.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
             })
         })
         .collect()
+}
+
+/// The names a tool's arguments and variables may use, what each holds, and
+/// the variable every tool is given it in.
+pub const PLACES: &[(&str, &str, &str)] = &[
+    ("appid", "the game's Steam id", "STLX_APPID"),
+    ("compat_data", "the folder holding pfx/, steamapps/compatdata/<appid>", "STLX_COMPAT_DATA"),
+    ("prefix", "the wine prefix, pfx/", "STLX_PREFIX"),
+    ("wine", "this launch's own wine", "STLX_WINE"),
+    ("proton", "the Proton build's folder", "STLX_PROTON"),
+    ("game_dir", "the folder the game's program is in", "STLX_GAME_DIR"),
+    ("game_exe", "the game's program", "STLX_GAME_EXE"),
+];
+
+/// `text` with every `{name}` from `PLACES` replaced by this launch's value.
+///
+/// A name this launch has no value for is an error naming it, so a button
+/// refuses with a reason instead of running a script with `{wine}` in it.
+/// Braces around anything else are left alone: they are somebody's JSON.
+pub fn expand(text: &str, ctx: &[(&str, Option<String>)]) -> Result<String, String> {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let known = after.find('}').and_then(|close| {
+            let name = &after[..close];
+            ctx.iter().find(|(n, _)| *n == name).map(|(_, v)| (name, v, close))
+        });
+        match known {
+            Some((_, Some(value), close)) => {
+                out.push_str(value);
+                rest = &after[close + 1..];
+            }
+            Some((name, None, _)) => {
+                let what = PLACES.iter().find(|(n, ..)| *n == name).map_or(name, |(_, d, _)| *d);
+                return Err(format!("it needs {{{name}}}, and this launch has no {what}"));
+            }
+            None => {
+                out.push('{');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    Ok(out)
 }
 
 /// The wine this launch actually uses, running its settings panel.
@@ -225,6 +291,7 @@ pub fn user(tools: &[crate::config::Tool], proton: Option<&str>, path_var: Optio
 pub fn winecfg(proton_path: &str) -> Option<Helper> {
     let wine = wine_of(proton_path)?;
     Some(Helper {
+        env: Vec::new(),
         name: "winecfg".to_string(),
         args: vec!["winecfg".to_string()],
         with_game: false,
@@ -269,6 +336,33 @@ mod tests {
         let d = std::env::temp_dir().join(format!("stlx-helpers-{}-{label}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn placeholders_fill_from_the_launch_and_refuse_when_it_has_none() {
+        let ctx = [("wine", Some("/p/files/bin/wine".to_string())), ("prefix", None)];
+        assert_eq!(expand("{wine}", &ctx).unwrap(), "/p/files/bin/wine");
+        assert_eq!(expand("x={wine};y", &ctx).unwrap(), "x=/p/files/bin/wine;y");
+        assert_eq!(expand(r#"{"json": 1}"#, &ctx).unwrap(), r#"{"json": 1}"#, "not ours, left alone");
+        assert_eq!(expand("{unclosed", &ctx).unwrap(), "{unclosed");
+        let err = expand("WINEPREFIX={prefix}", &ctx).unwrap_err();
+        assert!(err.contains("{prefix}") && err.contains("wine prefix"), "{err}");
+    }
+
+    #[test]
+    fn a_script_without_its_executable_bit_runs_through_bash() {
+        let dir = std::env::temp_dir().join(format!("stlx-sh-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("qvfr_config.sh");
+        std::fs::write(&script, "#!/usr/bin/env bash\n").unwrap();
+        let mut t = tool("qvfr settings", &script.display().to_string());
+        t.env.insert("QVFR_WINE".into(), "{wine}".into());
+        let found = user(&[t], None, Some("/usr/bin:/bin"));
+        assert_eq!(found.len(), 1, "offered, not dropped for a missing x bit");
+        assert!(found[0].path.ends_with("bash"));
+        assert_eq!(found[0].args, [script.display().to_string()]);
+        assert_eq!(found[0].env, [("QVFR_WINE".to_string(), "{wine}".to_string())]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn tool(name: &str, run: &str) -> crate::config::Tool {

@@ -16,6 +16,12 @@
 //! directory: `%command%` puts this process where the game is meant to start,
 //! and `exec` hands it on unchanged. Measured, not derived.
 
+
+/// DXVK's sample `dxvk.conf`: every option, commented with what it does.
+/// A file at the repository root since DXVK 1.x, so a stable link rather than
+/// an anchor into a README that moves.
+pub const CONF_DOCS: &str = "https://github.com/doitsujin/dxvk/blob/master/dxvk.conf";
+
 use crate::engine::input::LaunchInput;
 use crate::snapshot::{Fact, Runtime};
 
@@ -57,28 +63,31 @@ pub fn inspect(input: &LaunchInput, runtime: &Runtime) -> Vec<Fact> {
                  meant to point at is simply not applied."
                     .to_string()
             }),
-            ..Fact::at("config file", explicit.clone())
+            ..Fact::at("config file", explicit.clone()).documented(CONF_DOCS)
         });
         return with_overrides(out, input);
     }
 
     let Some(cwd) = &input.cwd else {
-        out.push(Fact::plain(
-            "config file",
-            "dxvk.conf, in whatever directory the game starts in — which could not be read here",
-        ));
+        out.push(
+            Fact::plain(
+                "config file",
+                "dxvk.conf, in whatever directory the game starts in — which could not be read here",
+            )
+            .documented(CONF_DOCS),
+        );
         return with_overrides(out, input);
     };
 
     let path = cwd.join("dxvk.conf");
     let shown = path.display().to_string();
     if input.resolve(&shown).is_file() {
-        out.push(Fact::at("config file", shown));
+        out.push(Fact::at("config file", shown).documented(CONF_DOCS));
     } else {
         // The place, not a finding. Named because the naming rule is the part
         // people get wrong: this is the directory the game STARTS in, which is
         // not necessarily the one its executable sits in.
-        out.push(Fact::at("config file (none yet)", shown));
+        out.push(Fact::at("config file (none yet)", shown).documented(CONF_DOCS));
     }
 
     with_overrides(out, input)
@@ -138,6 +147,7 @@ mod tests {
 
         let facts = inspect(&input(Some(dir.clone()), &[]), &windows());
         assert_eq!(facts[0].what, "config file");
+        assert_eq!(facts[0].docs.as_deref(), Some(CONF_DOCS), "the row links the annotated sample");
         assert_eq!(facts[0].path.as_deref(), Some(dir.join("dxvk.conf").display().to_string().as_str()));
     }
 

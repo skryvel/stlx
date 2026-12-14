@@ -260,6 +260,35 @@ Tool lists **add up** rather than replacing — every other setting is one value
 and the game's answer wins, but a game-specific tool silently hiding the ones you
 set globally would be a surprise with no upside.
 
+**A tool gets this launch's context.** Every tool starts with `WINEPREFIX`,
+`STEAM_COMPAT_DATA_PATH`, and these, when the launch has them:
+
+| name | variable | holds |
+|---|---|---|
+| `{appid}` | `STLX_APPID` | the game's Steam id |
+| `{compat_data}` | `STLX_COMPAT_DATA` | the folder holding `pfx/` |
+| `{prefix}` | `STLX_PREFIX` | the wine prefix, `pfx/` |
+| `{wine}` | `STLX_WINE` | this launch's own wine |
+| `{proton}` | `STLX_PROTON` | the Proton build's folder |
+| `{game_dir}` | `STLX_GAME_DIR` | the folder the game's program is in |
+| `{game_exe}` | `STLX_GAME_EXE` | the game's program |
+
+The names in braces work inside `args` and inside a tool's own `env` table, so a
+script that finds the launch by itself but takes an override can be handed the
+exact one. If a name has no value in this launch, the button says which and
+starts nothing. A `.sh` script without its executable bit runs through `bash`.
+
+```toml
+[[games.1066890.tools]]
+name = "qvfr settings"
+run = "/path/to/Automobilista 2/x64/qvfr/qvfr_config.sh"
+what = "quad views and FSR settings"
+env = { QVFR_COMPAT_DATA = "{compat_data}", QVFR_WINE = "{wine}" }
+```
+
+Close a tool like that before starting the game: Proton waits for every program
+in the prefix to end before the game starts.
+
 `winecfg` runs through **this launch's own wine**, never the system one: a Proton
 prefix is maintained by that Proton's wine, and pointing a different build at it
 rewrites the registry to that build's idea of correct.

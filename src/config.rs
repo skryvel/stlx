@@ -46,9 +46,17 @@ pub struct Tool {
     /// The program. A `.exe` goes through this launch's wine; anything else is
     /// started directly, and a bare name is looked up on `PATH`.
     pub run: String,
-    /// Arguments, verbatim.
+    /// Arguments, each one argument however many spaces it holds. `{wine}`,
+    /// `{prefix}` and the other names in `engine::helpers::PLACES` are
+    /// replaced with this launch's own when the button is pressed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
+    /// Variables to start it with, values taking the same `{names}`. For a
+    /// script that finds the launch itself but takes an override, like
+    /// `QVFR_WINE = "{wine}"`. Every tool is also given the launch's context
+    /// as `STLX_*` variables and `STEAM_COMPAT_DATA_PATH`; see `PLACES`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
     /// One line saying what it is for. Yours, since we cannot know.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub what: String,

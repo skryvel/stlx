@@ -69,6 +69,7 @@ pub fn inspect(
             path: None,
             example: None,
             wrapper: None,
+            docs: None,
         },
     });
 

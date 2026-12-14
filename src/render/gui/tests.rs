@@ -1001,6 +1001,21 @@ mod rendered {
     }
 
     #[test]
+    fn a_tool_is_told_this_launch_and_a_documented_row_links_its_docs() {
+        let app = inspector(crate::uistate::UiState::default());
+        let ctx = app.tool_context();
+        let get = |n: &str| ctx.iter().find(|(k, _)| *k == n).and_then(|(_, v)| v.clone());
+        assert_eq!(get("appid").as_deref(), Some("1145360"));
+        assert!(get("game_exe").is_some_and(|e| e.ends_with("Hades.exe")), "{ctx:?}");
+        assert!(get("game_dir").is_some_and(|d| d.ends_with("x64")), "{ctx:?}");
+        assert!(get("proton").is_some(), "{ctx:?}");
+
+        let row = Row::path("config file", "/g/dxvk.conf", "/g/dxvk.conf")
+            .documented(Some(crate::engine::dxvk::CONF_DOCS));
+        assert_eq!(super::super::rows::docs_of(&row).as_deref(), Some(crate::engine::dxvk::CONF_DOCS));
+    }
+
+    #[test]
     fn gamemode_offered_then_taken_keeps_the_window() {
         use egui_kittest::kittest::Queryable;
         // Reported: choosing "run this launch through gamemoderun" launched

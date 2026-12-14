@@ -233,9 +233,21 @@ pub struct Fact {
     /// through something that is not installed is a button that fails.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrapper: Option<String>,
+    /// Where the thing this fact is about is documented, when the fact knows
+    /// better than its variable's prefix: the `dxvk.conf` row wants DXVK's
+    /// annotated sample config, which is every option with what it does,
+    /// not the project's front page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docs: Option<String>,
 }
 
 impl Fact {
+    /// The same fact, with where to read about it.
+    pub fn documented(mut self, url: &str) -> Self {
+        self.docs = Some(url.to_string());
+        self
+    }
+
     /// A fact with no opinion attached, which is most of them.
     pub fn plain(what: &str, detail: impl Into<String>) -> Self {
         Fact {
@@ -246,6 +258,7 @@ impl Fact {
             path: None,
             example: None,
             wrapper: None,
+            docs: None,
         }
     }
 

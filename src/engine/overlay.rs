@@ -10,6 +10,11 @@
 //! per-application file you are not thinking about is invisible until it is
 //! the answer.
 
+
+/// MangoHud's sample config: every option, commented. The file the
+/// "create it from the example" offer copies, when the distribution ships it.
+pub const CONF_DOCS: &str = "https://github.com/flightlessmango/MangoHud/blob/master/data/MangoHud.conf";
+
 use crate::engine::input::LaunchInput;
 use crate::snapshot::{ChainLink, Fact};
 
@@ -58,6 +63,7 @@ pub fn inspect(input: &LaunchInput, chain: &[ChainLink]) -> Vec<Fact> {
             path: None,
             example: None,
             wrapper: None,
+            docs: None,
         },
     }];
 
@@ -74,7 +80,7 @@ pub fn inspect(input: &LaunchInput, chain: &[ChainLink]) -> Vec<Fact> {
                  and forgotten is the usual reason a global setting appears to do nothing."
                     .to_string()
             }),
-            ..Fact::at(what, path.clone())
+            ..Fact::at(what, path.clone()).documented(CONF_DOCS)
         });
     }
 
@@ -88,7 +94,10 @@ pub fn inspect(input: &LaunchInput, chain: &[ChainLink]) -> Vec<Fact> {
     // appended — and getting it wrong looks exactly like MangoHud ignoring the
     // file. The row cannot be opened, but the folder it names can.
     if let Some(path) = absent_per_game(input, exe) {
-        out.push(Fact { example: example_config(input), ..Fact::at("per-game (none yet)", path) });
+        out.push(Fact {
+            example: example_config(input),
+            ..Fact::at("per-game (none yet)", path).documented(CONF_DOCS)
+        });
     }
 
     out

@@ -1604,22 +1604,54 @@ impl Inspector {
             // point — winetricks writing into a prefix that a game is booting
             // out of is the state this avoids.
             Act::Helper(name, when) => {
-                let Some(helper) = self.helpers.iter().find(|h| h.name == name) else {
+                let Some(helper) = self.helpers.iter().find(|h| h.name == name).cloned() else {
                     return;
                 };
                 let program = helper.path.display().to_string();
-                let args: Vec<String> = helper.args.clone();
+                // `{wine}` and friends filled in from this launch, before
+                // anything is decided: a button that cannot be filled in is
+                // refused with the reason, and the launch is left as it was.
+                let ctx = self.tool_context();
+                let filled = helper
+                    .args
+                    .iter()
+                    .map(|a| crate::engine::helpers::expand(a, &ctx))
+                    .collect::<Result<Vec<String>, String>>()
+                    .and_then(|args| {
+                        helper
+                            .env
+                            .iter()
+                            .map(|(k, v)| crate::engine::helpers::expand(v, &ctx).map(|v| (k.clone(), v)))
+                            .collect::<Result<Vec<(String, String)>, String>>()
+                            .map(|env| (args, env))
+                    });
+                let (args, own_env) = match filled {
+                    Ok(filled) => filled,
+                    Err(why) => {
+                        self.tell((false, format!("{name} was not started: {why}")));
+                        return;
+                    }
+                };
                 if when == When::Instead {
                     self.decision.set(Outcome::Cancel);
                 }
-                let prefix = self
-                    .truth
-                    .prefix
-                    .as_ref()
-                    .filter(|p| p.exists)
-                    .map(|p| ("WINEPREFIX", p.pfx_path.clone()));
-                // Only where the program reads it; a launcher does not.
-                let envs: Vec<(&str, String)> = prefix.into_iter().collect();
+                // The launch's context for every tool, so a script can find
+                // the prefix and the wine without hunting for them: the
+                // standard variables first, then STLX_* (see `PLACES`), then
+                // the tool's own, which win.
+                let mut context: Vec<(String, String)> = Vec::new();
+                if let Some(p) = self.truth.prefix.as_ref().filter(|p| p.exists) {
+                    context.push(("WINEPREFIX".into(), p.pfx_path.clone()));
+                    context.push(("STEAM_COMPAT_DATA_PATH".into(), p.compat_data_path.clone()));
+                }
+                for (place, _, var) in crate::engine::helpers::PLACES {
+                    if let Some((_, Some(value))) = ctx.iter().find(|(n, _)| n == place) {
+                        context.push((var.to_string(), value.clone()));
+                    }
+                }
+                context.extend(own_env);
+                let envs: Vec<(&str, String)> =
+                    context.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
 
                 let (ok, message) = match when {
                     // NOT started now. "With the game" means when the game
@@ -1722,6 +1754,32 @@ impl Inspector {
             // keeps one press of undo equal to one edit.
             self.undo.pop();
         }
+    }
+
+    /// What a tool's `{names}` stand for in this launch (see
+    /// `engine::helpers::PLACES`), from the truth, never the scrubbed view:
+    /// these are handed to a program, which needs the real paths.
+    pub(crate) fn tool_context(&self) -> Vec<(&'static str, Option<String>)> {
+        let link = |role: &str| self.truth.chain.iter().find(|l| l.role == role).map(|l| l.path.clone());
+        let proton = link("proton");
+        let game = link("game");
+        let parent = |p: &str| std::path::Path::new(p).parent().map(|d| d.display().to_string());
+        let prefix = self.truth.prefix.as_ref().filter(|p| p.exists);
+        vec![
+            ("appid", (self.appid != 0).then(|| self.appid.to_string())),
+            ("compat_data", prefix.map(|p| p.compat_data_path.clone())),
+            ("prefix", prefix.map(|p| p.pfx_path.clone())),
+            (
+                "wine",
+                proton
+                    .as_deref()
+                    .and_then(crate::engine::helpers::wine_of)
+                    .map(|w| w.display().to_string()),
+            ),
+            ("proton", proton.as_deref().and_then(parent)),
+            ("game_dir", game.as_deref().and_then(parent)),
+            ("game_exe", game),
+        ]
     }
 
     /// One section for the speed settings: what the machine is set to now,
@@ -2156,7 +2214,7 @@ impl Inspector {
                     ),
                     (None, None) => Row::text(&shown.what, &shown.detail),
                 };
-                row.worrying(shown.concern.as_deref())
+                row.worrying(shown.concern.as_deref()).documented(truth.docs.as_deref())
             })
             .collect();
         rows.extend(self.override_rows(overrides));
