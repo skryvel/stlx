@@ -1127,6 +1127,23 @@ mod rendered {
     }
 
     #[test]
+    fn a_save_labels_the_game_section_with_its_name() {
+        use egui_kittest::kittest::Queryable;
+        // `[games.1145360]` says nothing to somebody reading the file; the
+        // first save from the window puts the game's name under it.
+        let dir = std::env::temp_dir().join(format!("stlx-named-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut editing = mid_experiment();
+        editing.path = dir.join("config.toml");
+        let mut h = harness_editing(crate::uistate::UiState::default(), Some(editing));
+        h.get_by_label("Proton log").click();
+        h.run_steps(3);
+        let text = std::fs::read_to_string(dir.join("config.toml")).unwrap();
+        assert!(text.contains("[games.1145360]\nname = \"Hades\"\n"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_proton_log_switch_shows_what_this_game_gets_and_flips_it() {
         use egui_kittest::kittest::Queryable;
         // The experiment has every game's PROTON_LOG set aside, so the box

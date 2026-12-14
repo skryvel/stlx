@@ -1283,6 +1283,14 @@ impl Inspector {
     /// close. Spec §3's pipeline order — `show → edit → snapshot → write →
     /// exec` — is what the second half is for.
     fn save(&mut self) {
+        // Label this game's section with its name on the way out, the first
+        // time there is one to give (see `Settings::name`).
+        if let (Some(name), Some(editing)) = (self.truth.game_name.clone(), self.editing.as_mut())
+            && let Some(settings) = editing.config.games.get_mut(&self.key)
+            && settings.name.is_none()
+        {
+            settings.name = Some(name);
+        }
         let Some(editing) = self.editing.as_ref() else { return };
         let result = crate::config::save(&editing.path, &editing.config);
 

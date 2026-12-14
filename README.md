@@ -361,12 +361,19 @@ version = 1
 MANGOHUD = "1"
 
 [games.813780]
+name = "Age of Empires II: Definitive Edition"
 compat_tool = "proton-cachyos-11.0-20260703-slr-x86_64"
 wait_for_input = "Logitech"
 
 [games.813780.env]
 PROTON_LOG = "1"
 ```
+
+`name` is for you, reading the file: stlx writes the game's name there the first
+time it saves settings for it, leaves one you edited alone, and reads it for
+nothing. It is a field rather than a comment because the window rewrites the
+whole file on every save, so **comments you type by hand do not survive** an
+edit made in the window.
 
 A gate can also wait for a **kernel module**:
 

@@ -77,6 +77,15 @@ pub struct Tool {
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    /// The game's name, for whoever opens this file: a section headed
+    /// `[games.1066890]` says nothing about which game it is.
+    ///
+    /// **Read by nothing.** stlx writes it when it saves settings for a game
+    /// whose name it knows, and leaves one you edited alone. First, so it
+    /// lands on the line under the header. Not a comment, because this file
+    /// is rewritten whole on every save and a comment would not survive it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Environment variables to add or override.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,

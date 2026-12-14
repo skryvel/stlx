@@ -365,7 +365,9 @@ pub fn set_proton_log(config: &mut Config, game: &str, picked: Scope, on: bool) 
 /// An empty `[games.440]` is harmless but it is also a lie: it says somebody
 /// configured this game. Removing the last setting should leave no trace.
 fn prune(config: &mut Config, game: &str) {
-    if config.games.get(game).is_some_and(|s| *s == Settings::default()) {
+    // A name alone is not a setting: it labels the section for a reader, and
+    // a section kept only for its label would be a game that "has settings".
+    if config.games.get(game).is_some_and(|s| Settings { name: None, ..s.clone() } == Settings::default()) {
         config.games.remove(game);
     }
 }
@@ -1799,6 +1801,15 @@ mod tests {
             remove_wrapper(&mut c, "440", Scope::Game, 0);
         }
         assert!(!c.games.contains_key("440"), "the last one out takes the game's table with it");
+    }
+
+    #[test]
+    fn a_name_alone_does_not_keep_a_game_in_the_file() {
+        let mut c = Config::new();
+        set_cpus(&mut c, "440", Scope::Game, Some(&[0, 1]));
+        c.games.get_mut("440").unwrap().name = Some("Team Fortress 2".into());
+        set_cpus(&mut c, "440", Scope::Game, None);
+        assert!(!c.games.contains_key("440"), "the label goes with the last setting");
     }
 
     #[test]
