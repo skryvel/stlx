@@ -227,6 +227,79 @@ impl Topology {
     }
 }
 
+impl Topology {
+    /// A first try for this machine, and why — or `None` with the reason
+    /// pinning is unlikely to help here.
+    ///
+    /// The order is the order of what costs a game most:
+    /// - **E-cores**, on a hybrid Intel: a busy thread landing on one runs
+    ///   at a fraction of the speed, so P-cores only.
+    /// - **Cache size**, on an X3D: the group with the larger L3 is the one
+    ///   AMD built for games.
+    /// - **Which L3 group**, on any other chip with several: one group, so the
+    ///   game's threads share a cache instead of crossing between groups —
+    ///   the one whose best cores the firmware ranks highest, compared best
+    ///   core first, because the busiest one or two threads (the main and
+    ///   physics threads, typically) set the frame time.
+    pub fn suggestion(&self) -> Result<(Preset, String), String> {
+        let p: Vec<usize> = self.cpus.iter().filter(|c| c.kind == Some('P')).map(|c| c.id).collect();
+        if !p.is_empty() && p.len() < self.cpus.len() {
+            return Ok((
+                Preset { label: "P-cores only".into(), cpus: p },
+                "this chip has slower E-cores; keeping the game off them stops a busy thread landing on one".into(),
+            ));
+        }
+        if self.l3.len() < 2 {
+            return Err("one L3 group: the game's threads already share one cache, and pinning rarely helps".into());
+        }
+        let sizes: Vec<Option<u64>> = self.l3.iter().map(|g| size_kib(g.size.as_deref())).collect();
+        let biggest = sizes.iter().flatten().max().copied();
+        if sizes.iter().flatten().min().copied() != biggest
+            && let Some(i) = sizes.iter().position(|s| *s == biggest)
+        {
+            let g = &self.l3[i];
+            return Ok((
+                Preset { label: format!("L3 group {i}"), cpus: g.cpus.clone() },
+                format!(
+                    "group {i} has the larger cache ({}), the one built for games",
+                    g.size.as_deref().unwrap_or("?")
+                ),
+            ));
+        }
+        // Each group's physical cores, best first, compared best first.
+        let ranks = |g: &L3| -> Vec<u32> {
+            let mut r: Vec<u32> = self
+                .cpus
+                .iter()
+                .filter(|c| c.id == c.core && g.cpus.contains(&c.id))
+                .map(|c| c.rank.unwrap_or(0))
+                .collect();
+            r.sort_unstable_by(|a, b| b.cmp(a));
+            r
+        };
+        let (i, g) = self
+            .l3
+            .iter()
+            .enumerate()
+            .max_by(|(ia, a), (ib, b)| ranks(a).cmp(&ranks(b)).then(ib.cmp(ia)))
+            .expect("two or more groups");
+        let shown = |g: &L3| ranks(g).iter().take(3).map(u32::to_string).collect::<Vec<_>>().join(", ");
+        let others: Vec<String> =
+            self.l3.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, o)| shown(o)).collect();
+        let why = if ranks(g).iter().all(|r| *r == 0) {
+            format!("one group keeps the game's threads on one cache; group {i} is as good as any here")
+        } else {
+            format!(
+                "one group keeps the game's threads on one cache, and group {i}'s best cores rank highest \
+                 ({} against {}), where the busiest threads will run",
+                shown(g),
+                others.join("; ")
+            )
+        };
+        Ok((Preset { label: format!("L3 group {i}"), cpus: g.cpus.clone() }, why))
+    }
+}
+
 /// `32768K` or `96M` as KiB, for comparing L3 sizes.
 fn size_kib(size: Option<&str>) -> Option<u64> {
     let s = size?.trim();
@@ -332,6 +405,25 @@ mod tests {
         assert_eq!(t.best(2, &t.all(), true), [0, 2, 4, 6]);
         assert_eq!(t.best(1, &t.l3[1].cpus, true), [2, 6], "within a group, the group's best");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_suggestion_follows_the_cache_then_the_best_cores() {
+        // Ranks 216/171 in group 0 and 206/186 in group 1: group 0's best
+        // core wins, though its average is lower.
+        let root = two_ccds("suggest", false);
+        let (pick, why) = read_topology(&root).suggestion().unwrap();
+        assert_eq!(pick.cpus, [0, 1, 4, 5]);
+        assert!(why.contains("216, 171 against 206, 186"), "{why}");
+        let _ = std::fs::remove_dir_all(&root);
+
+        let root = two_ccds("suggest-x3d", true);
+        let (pick, why) = read_topology(&root).suggestion().unwrap();
+        assert_eq!(pick.cpus, [0, 1, 4, 5]);
+        assert!(why.contains("larger cache"), "{why}");
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert!(Topology::default().suggestion().is_err(), "nothing to choose between");
     }
 
     #[test]

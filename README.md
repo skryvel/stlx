@@ -435,6 +435,26 @@ offers it. The overlay section says whether MangoHud's Vulkan layer is installed
 and, if it is, will set `MANGOHUD=1` for you — the offer appears only when it
 would actually work.
 
+### Performance: what the machine is set to, and which CPUs the game gets
+
+The **Performance** section, right after Settings, opens with a line read live from
+the kernel: CPU governor, energy preference, boost, the GPU's performance level and
+power profile, and the CPU scheduler. These are the settings that get changed by
+hand and forgotten. The Power section further down has what they were when the
+launch began.
+
+Below it, **CPUs** keeps the game on some of them. stlx pins itself just before the
+launch starts, so everything below inherits it, and sets `PROTON_CPU_TOPOLOGY` so
+Wine tells the game how many it has. The choices come from this machine: each L3
+group (a CCD on a two-CCD Ryzen), one thread per core, the best N cores by the
+firmware's ranking, a typed list, or single CPUs. **How to choose** opens a short
+guide and a first try worked out for this machine, with its reasons and a button.
+
+```toml
+[games.1066890]
+cpus = "0-5,12-17"
+```
+
 ### Two switches at the top
 
 **Proton log** and **gamescope** sit above the list of variables, because they

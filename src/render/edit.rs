@@ -542,8 +542,6 @@ impl Editor {
             ui.add_space(4.0);
             changed |= self.quick(ui, config);
             ui.add_space(4.0);
-            changed |= self.cpus(ui, config);
-            ui.add_space(4.0);
 
             // **A block of their own, with a heading.** The variables sat
             // between the switches and the arguments with nothing to mark
@@ -967,6 +965,31 @@ impl Editor {
         changed
     }
 
+    /// The Performance section: what the machine is set to now, and — with
+    /// settings to edit — which CPUs the game is kept on.
+    pub fn performance(
+        &mut self,
+        ui: &mut egui::Ui,
+        config: Option<&mut Config>,
+        filter: &str,
+        board: &crate::render::gui::Board,
+    ) -> bool {
+        const WORDS: &[&str] =
+            &["performance", "cpus", "cores", "governor", "energy", "boost", "gpu", "scheduler", "power"];
+        if !filter.is_empty() && !WORDS.iter().any(|w| matches(filter, &[w])) {
+            return false;
+        }
+        let mut changed = false;
+        section(ui, "Performance", board, |ui| {
+            crate::render::gui::power_now(ui);
+            if let Some(config) = config {
+                ui.add_space(4.0);
+                changed = self.cpus(ui, config);
+            }
+        });
+        changed
+    }
+
     /// Which CPUs the game is kept on: what it gets now, one-click choices
     /// built from this machine's caches and cores, the best N cores, a list
     /// to type, and every CPU as a button grouped by the L3 it shares.
@@ -987,6 +1010,17 @@ impl Editor {
         ui.horizontal_wrapped(|ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             ui.label("CPUs");
+            let open = self.expanded.contains(CPU_HELP);
+            if ui
+                .small_button(if open { iconic(icon::CARET_DOWN, "less") } else { iconic(icon::QUESTION, "how to choose") })
+                .clicked()
+            {
+                if open {
+                    self.expanded.remove(CPU_HELP);
+                } else {
+                    self.expanded.insert(CPU_HELP.to_string());
+                }
+            }
             match (&resolved, &current) {
                 (None, _) => {
                     ui.weak(if all.is_empty() {
@@ -1012,6 +1046,12 @@ impl Editor {
                         set = Some(None);
                     }
                 }
+            }
+        });
+
+        reveal(ui, CPU_HELP, self.expanded.contains(CPU_HELP), |ui| {
+            if let Some(cpus) = cpu_help(ui, &topo) {
+                set = Some(Some(cpus));
             }
         });
 
@@ -1525,6 +1565,87 @@ pub fn paste_tokens(text: &str, vocabulary: &[&str]) -> Vec<String> {
         }
     }
     out
+}
+
+/// The key the CPU line's "?" is remembered under, beside the variables'.
+const CPU_HELP: &str = "<cpus help>";
+
+/// How to choose CPUs, said once, under the line that does it — with this
+/// machine's own first try and a button for it. Returns the CPUs when that
+/// button is pressed.
+///
+/// **Advice with its reason, not a rule:** the right choice depends on the
+/// game, so each point says what it trades, and the suggestion names the
+/// numbers it came from.
+fn cpu_help(ui: &mut egui::Ui, topo: &crate::engine::cpu_topology::Topology) -> Option<Vec<usize>> {
+    let mut chosen = None;
+    egui::Frame::new()
+        .fill(ui.visuals().faint_bg_color)
+        .corner_radius(4.0)
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            match topo.suggestion() {
+                Ok((pick, why)) => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong("A first try on this machine:");
+                        ui.monospace(format!(
+                            "{} ({} CPUs)",
+                            crate::engine::cpu_topology::format_list(&pick.cpus),
+                            pick.cpus.len()
+                        ));
+                        if ui.small_button("use it").clicked() {
+                            chosen = Some(pick.cpus.clone());
+                        }
+                    });
+                    ui.label(format!("Why: {why}."));
+                }
+                Err(why) => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong("On this machine:");
+                        ui.label(format!("{why}."));
+                    });
+                }
+            }
+            ui.add_space(6.0);
+            for (head, body) in [
+                (
+                    "Start with nothing set.",
+                    "The kernel spreads threads well. Pin to test a stutter, or to keep a game together.",
+                ),
+                (
+                    "One L3 group is the big win",
+                    "on chips with more than one (two-CCD Ryzens). Threads that work together then share a \
+                     cache, and none pay the trip between groups. A group is enough when the game's busy \
+                     threads fit in it, and most games have 4 to 8.",
+                ),
+                (
+                    "Keep SMT on",
+                    "unless the game has more busy threads than the group has cores. Then \
+                     \"one thread per core\" gives each busy thread a core of its own.",
+                ),
+                (
+                    "Leave room for Wine.",
+                    "DXVK's shader and submit threads, wineserver and audio run with the game. Give it at \
+                     least two CPUs more than its own busy threads.",
+                ),
+                (
+                    "Pinning keeps the game in, not the rest out.",
+                    "Steam, a VR streamer or OBS can still use the game's CPUs; they just tend to settle \
+                     on the others.",
+                ),
+                (
+                    "Try it live first.",
+                    "The watch window's cpus field moves a running game. Compare frame times, then save \
+                     what worked here.",
+                ),
+            ] {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(head);
+                    ui.label(body);
+                });
+            }
+        });
+    chosen
 }
 
 fn value_widget(ui: &mut egui::Ui, id: &str, kind: Option<&Kind>, value: &mut String) -> bool {

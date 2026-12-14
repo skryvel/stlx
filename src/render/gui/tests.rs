@@ -1001,6 +1001,43 @@ mod rendered {
     }
 
     #[test]
+    fn the_cpu_help_opens_and_its_first_try_is_one_press() {
+        use egui_kittest::kittest::Queryable;
+        // Whatever machine runs this: two or more L3 groups give a first try
+        // with a button, one group gives the reason not to pin. Either way
+        // the help opens from the CPU line, in the Performance section.
+        let dir = std::env::temp_dir().join(format!("stlx-cpuhelp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut editing = mid_experiment();
+        editing.path = dir.join("config.toml");
+        let mut h = harness_editing(crate::uistate::UiState::default(), Some(editing));
+
+        h.get_by_label(&iconic(icon::QUESTION, "how to choose")).click();
+        h.run_steps(8);
+        let topo = crate::engine::cpu_topology::read_topology(std::path::Path::new("/"));
+        match topo.suggestion() {
+            Ok((pick, _)) => {
+                h.get_by_label_contains("A first try on this machine");
+                h.get_by_label("use it").click();
+                h.run_steps(3);
+                let config = &h.state().editing.as_ref().unwrap().config;
+                assert_eq!(
+                    config.games["1145360"].cpus.as_deref(),
+                    Some(crate::engine::cpu_topology::format_list(&pick.cpus).as_str())
+                );
+            }
+            Err(_) => {
+                h.get_by_label_contains("On this machine");
+            }
+        }
+        if let Some(out) = std::env::var_os("STLX_SCREENSHOTS") {
+            let path = std::path::PathBuf::from(out).join("performance.png");
+            h.render().expect("a GPU").save(&path).expect("to write");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_proton_log_switch_shows_what_this_game_gets_and_flips_it() {
         use egui_kittest::kittest::Queryable;
         // The experiment has every game's PROTON_LOG set aside, so the box

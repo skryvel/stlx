@@ -1015,34 +1015,6 @@ impl Inspector {
                 }
             }
         });
-        // **What the machine is set to right now**, on every report, because
-        // these get changed by hand and then forgotten — said exactly that
-        // way. Read live, at most every two seconds and only on frames that
-        // are drawn anyway, so it costs no repaints of its own.
-        let now = ui.input(|i| i.time);
-        let id = egui::Id::new("stlx-power-now");
-        let cached: Option<(f64, Vec<(String, String)>)> = ui.data(|d| d.get_temp(id));
-        let power = match cached {
-            Some((at, v)) if now - at < 2.0 => v,
-            _ => {
-                let v = crate::engine::power::live(std::path::Path::new("/"));
-                ui.data_mut(|d| d.insert_temp(id, (now, v.clone())));
-                v
-            }
-        };
-        if !power.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.weak(iconic(icon::GAUGE, "now"));
-                for (what, value) in &power {
-                    ui.weak(what);
-                    ui.label(egui::RichText::new(value).monospace());
-                    ui.add_space(6.0);
-                }
-            })
-            .response
-            .on_hover_text("read from the kernel while this window is open; the Power section has what they were when the launch began");
-        }
-
         // Its own row.
         //
         // These shared the title's row, taking whatever was left after the
@@ -1752,6 +1724,25 @@ impl Inspector {
         }
     }
 
+    /// The live power line and the CPUs the game is kept on. Without
+    /// settings to edit (a report opened read-only), the power line alone.
+    fn performance(&mut self, ui: &mut egui::Ui) {
+        self.checkpoint();
+        let mut editing = self.editing.take();
+        let changed = self.editor.performance(
+            ui,
+            editing.as_mut().map(|e| &mut e.config),
+            &self.filter,
+            &self.board,
+        );
+        self.editing = editing;
+        if changed {
+            self.save();
+        } else {
+            self.undo.pop();
+        }
+    }
+
     fn runtime(&self, ui: &mut egui::Ui) {
         let rt = &self.view().runtime;
         let mut rows = vec![Row::text(
@@ -2456,6 +2447,39 @@ impl Inspector {
     }
 }
 
+/// What the machine is set to right now: governor, energy preference, boost,
+/// GPU level and profile, the kernel's scheduler.
+///
+/// **Because these get changed by hand and then forgotten** — said exactly
+/// that way. Read live, at most every two seconds and only on frames that are
+/// drawn anyway, so it costs no repaints of its own.
+pub(crate) fn power_now(ui: &mut egui::Ui) {
+    let now = ui.input(|i| i.time);
+    let id = egui::Id::new("stlx-power-now");
+    let cached: Option<(f64, Vec<(String, String)>)> = ui.data(|d| d.get_temp(id));
+    let power = match cached {
+        Some((at, v)) if now - at < 2.0 => v,
+        _ => {
+            let v = crate::engine::power::live(std::path::Path::new("/"));
+            ui.data_mut(|d| d.insert_temp(id, (now, v.clone())));
+            v
+        }
+    };
+    if power.is_empty() {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label(iconic(icon::GAUGE, "now"));
+        for (what, value) in &power {
+            ui.weak(what);
+            ui.label(egui::RichText::new(value).monospace());
+            ui.add_space(6.0);
+        }
+    })
+    .response
+    .on_hover_text("read from the kernel while this window is open; the Power section has what they were when the launch began");
+}
+
 /// The report, in the order it is read.
 ///
 /// **The order is data, because four other things already treat it that way.**
@@ -2483,6 +2507,12 @@ pub(crate) const SECTIONS: &[(&str, fn(&mut Inspector, &mut egui::Ui) -> Option<
     }),
     ("Settings", |s, ui| {
         s.settings(ui);
+        None
+    }),
+    // Right after the settings, because half of it IS settings (the CPUs)
+    // and the other half is what the machine is set to while you choose.
+    ("Performance", |s, ui| {
+        s.performance(ui);
         None
     }),
     // With the other things that DO something, rather than after every fact in
