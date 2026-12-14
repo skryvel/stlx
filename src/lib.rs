@@ -7,4 +7,5 @@ pub mod render;
 pub mod signals;
 pub mod snapshot;
 pub mod store;
+pub mod trace;
 pub mod uistate;

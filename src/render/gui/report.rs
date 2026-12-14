@@ -106,6 +106,10 @@ pub(crate) struct Inspector {
     /// The result of the last edit, good or bad. Shown where the edit was
     /// made, because a silent save is indistinguishable from a broken button.
     pub(crate) notice: Option<(bool, String)>,
+    /// When the notice was last SAID, as egui time, for the highlight that
+    /// marks it new. `None` between being said and the next frame drawn,
+    /// which is when the time is first known. See `tell`.
+    pub(crate) notice_said: Option<f64>,
     pub(crate) filter: String,
     /// Mirrors what is on screen, so it can be written out on close.
     pub(crate) state: std::rc::Rc<std::cell::RefCell<crate::uistate::UiState>>,
@@ -178,6 +182,7 @@ impl Inspector {
             editing,
             editor,
             notice: None,
+            notice_said: None,
             // Silent if there is no controller or no permission to read one: a
             // window that will not open is worse than one needing a mouse.
             pad: crate::engine::gamepad::Reader::open(&probe),
@@ -225,6 +230,7 @@ impl Inspector {
             self.reresolve();
         }
 
+
         // Steam asked to stop. Treated exactly like Cancel: an instruction,
         // not a failure, so the game does not start.
         //
@@ -271,7 +277,7 @@ impl Inspector {
                         // to be closed with the game means the game is
                         // watched, whichever of these was pressed.
                         let owed = self.owes_a_closing();
-                        if ui.button("  Cancel  ").clicked() {
+                        if ui.button(iconic_wide(icon::X, "Cancel")).clicked() {
                             self.decision.set(Outcome::Cancel);
                             ui.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
@@ -291,7 +297,7 @@ impl Inspector {
                         // is offered in the report, which is where somebody
                         // finds out they want it.
                         if ui
-                            .button("  Run and watch  ")
+                            .button(iconic_wide(icon::EYE, "Run and watch"))
                             .on_hover_text(
                                 "start the game and stay open beside it: what it is doing, \
                                  what it is saying, and a way back here",
@@ -301,7 +307,7 @@ impl Inspector {
                             self.decision.set(Outcome::Watch);
                             ui.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
-                        let run = ui.button("  Run  ");
+                        let run = ui.button(iconic_wide(icon::PLAY, "Run"));
                         let run = if owed {
                             // Said rather than hidden: this launch has
                             // something queued to close with the game, and
@@ -323,13 +329,17 @@ impl Inspector {
                         // game", which is otherwise an evening of commenting
                         // lines out of a config file — and the one comparison
                         // a tool that changes launches owes anybody.
+                        //
+                        // "Run original", not "Run as Steam would": it is the
+                        // command the Commands section calls `original`, and
+                        // the shorter name was asked for.
                         if self.editing.is_some()
                             && ui
-                                .button("  Run as Steam would  ")
+                                .button(iconic_wide(icon::STEAM_LOGO, "Run original"))
                                 .on_hover_text(
-                                    "the original command and environment, with nothing \
-                                     stlx does applied — no variables, no wrappers, no \
-                                     swapped Proton",
+                                    "bypass stlx: the original command and environment, \
+                                     with nothing stlx does applied — no variables, no \
+                                     wrappers, no swapped Proton",
                                 )
                                 .clicked()
                         {
@@ -382,7 +392,7 @@ impl Inspector {
         if let Some(act) = act {
             if let Act::Copy(text) = &act {
                 ui.ctx().copy_text(text.clone());
-                self.notice = Some((true, "copied".to_string()));
+                self.tell((true, "copied".to_string()));
             }
             self.perform(act);
             if self.closing {
@@ -407,6 +417,17 @@ impl Inspector {
 
     /// Text on its way to the screen, scrubbed if the view is.
     ///
+    /// Say something in the notice row, and mark it NEW.
+    ///
+    /// Every notice goes through here so it can be timed. A notice stays until
+    /// the next one replaces it, so pressing `copy` twice put the same "copied"
+    /// in the same place — and the second press looked exactly like nothing
+    /// happening. The row now flashes each notice in; see where it is drawn.
+    pub(crate) fn tell(&mut self, notice: (bool, String)) {
+        self.notice = Some(notice);
+        self.notice_said = None;
+    }
+
     /// For the things that are NOT rows: notices, labels built from truthful
     /// values. The rows themselves come from the anonymised snapshot already.
     fn view_text(&self, text: &str) -> String {
@@ -814,11 +835,28 @@ impl Inspector {
                         .clicked();
                 }
                 if let Some((ok, message)) = &self.notice {
-                    let colour = if *ok {
+                    let settled = if *ok {
                         ui.visuals().weak_text_color()
                     } else {
                         ui.visuals().error_fg_color
                     };
+                    // **Said in the strong colour, then settling.** Over most
+                    // of a second, so it is seen: a change that only lasts a
+                    // frame or two is one somebody looking at the button they
+                    // just pressed will miss. Stamped on the first frame after
+                    // `tell`, since that is when the time is first known.
+                    let now = ui.input(|i| i.time);
+                    let said = *self.notice_said.get_or_insert(now);
+                    let t = ((now - said) / 0.8).clamp(0.0, 1.0) as f32;
+                    let colour = ui
+                        .visuals()
+                        .strong_text_color()
+                        .lerp_to_gamma(settled, egui::emath::easing::cubic_in(t));
+                    if t < 1.0 {
+                        // The report already repaints every frame; this is so
+                        // the fade does not depend on that staying true.
+                        ui.ctx().request_repaint();
+                    }
                     ui.colored_label(colour, message);
                 }
             });
@@ -977,6 +1015,34 @@ impl Inspector {
                 }
             }
         });
+        // **What the machine is set to right now**, on every report, because
+        // these get changed by hand and then forgotten — said exactly that
+        // way. Read live, at most every two seconds and only on frames that
+        // are drawn anyway, so it costs no repaints of its own.
+        let now = ui.input(|i| i.time);
+        let id = egui::Id::new("stlx-power-now");
+        let cached: Option<(f64, Vec<(String, String)>)> = ui.data(|d| d.get_temp(id));
+        let power = match cached {
+            Some((at, v)) if now - at < 2.0 => v,
+            _ => {
+                let v = crate::engine::power::live(std::path::Path::new("/"));
+                ui.data_mut(|d| d.insert_temp(id, (now, v.clone())));
+                v
+            }
+        };
+        if !power.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.weak(iconic(icon::GAUGE, "now"));
+                for (what, value) in &power {
+                    ui.weak(what);
+                    ui.label(egui::RichText::new(value).monospace());
+                    ui.add_space(6.0);
+                }
+            })
+            .response
+            .on_hover_text("read from the kernel while this window is open; the Power section has what they were when the launch began");
+        }
+
         // Its own row.
         //
         // These shared the title's row, taking whatever was left after the
@@ -1013,7 +1079,7 @@ impl Inspector {
                     ui.weak(text);
                 }
                 if ui
-                    .button("copy report")
+                    .button(iconic(icon::COPY, "copy report"))
                     .on_hover_text("the whole report, formatted; obeys the anonymous toggle")
                     .clicked()
                 {
@@ -1248,14 +1314,16 @@ impl Inspector {
         let Some(editing) = self.editing.as_ref() else { return };
         let result = crate::config::save(&editing.path, &editing.config);
 
-        self.notice = Some(match (&result, self.mode) {
+        let notice = match (&result, self.mode) {
             (Ok(()), Mode::Inspect) => (true, "saved, and applied to this launch".to_string()),
             (Ok(()), Mode::Review) => (true, "saved".to_string()),
             (Err(e), _) => (false, format!("could not write {}: {e}", editing.path.display())),
-        });
+        };
+        let saved = result.is_ok().then(|| editing.config.clone());
+        self.tell(notice);
 
-        if result.is_ok() {
-            *self.edited.borrow_mut() = Some(editing.config.clone());
+        if let Some(config) = saved {
+            *self.edited.borrow_mut() = Some(config);
             self.resolve_owed = true;
         }
     }
@@ -1433,7 +1501,7 @@ impl Inspector {
             // something, in the same class as which sections you left open.
             Act::Button(section, label) => {
                 self.board.toggle_button(&section, &label);
-                self.notice = Some((
+                self.tell((
                     true,
                     if self.board.is_button(&section, &label) {
                         format!("{label} is now a button")
@@ -1454,7 +1522,7 @@ impl Inspector {
                         crate::engine::prefix_details::graphics(std::path::Path::new(&p.pfx_path))
                     })
                     .unwrap_or_default();
-                self.notice = Some((
+                self.tell((
                     true,
                     match found.len() {
                         0 => "no graphics DLLs in this prefix".to_string(),
@@ -1472,7 +1540,7 @@ impl Inspector {
                         scope,
                         &key,
                     );
-                    self.notice = Some((
+                    self.tell((
                         true,
                         match now {
                             crate::render::edit::Swapped::Now(Some(v)) => {
@@ -1531,7 +1599,7 @@ impl Inspector {
                 // The direction, not the button: pressing something called
                 // "run this through gamemoderun" and reading "saved" leaves
                 // you checking whether it went on or off.
-                self.notice = Some((
+                self.tell((
                     true,
                     if now_on {
                         format!("this launch now runs through {program} — from the NEXT launch")
@@ -1545,11 +1613,11 @@ impl Inspector {
                 // xdg-open: `<home>/…` is not a path anything can open, and a
                 // real one on screen is the anonymising not working.
                 let (ok, message) = open_externally(&target);
-                self.notice = Some((ok, self.view_text(&message)));
+                self.tell((ok, self.view_text(&message)));
             }
             Act::Create(path, example) => {
                 let (ok, message) = create_and_open(&path, example.as_deref());
-                self.notice = Some((ok, self.view_text(&message)));
+                self.tell((ok, self.view_text(&message)));
             }
             // Deliberately not offered while a game is waiting: `%command%` is
             // already about to start this title, and a second copy launched
@@ -1624,7 +1692,7 @@ impl Inspector {
                     }
                 };
 
-                self.notice = Some((ok, message));
+                self.tell((ok, message));
                 if !ok {
                     // Nothing is cancelled by something that did not happen.
                     self.decision.set(Outcome::Continue);
@@ -1634,8 +1702,28 @@ impl Inspector {
             }
             Act::Run(command) => {
                 if self.mode == Mode::Review {
-                    self.notice = Some(run_detached(&command));
+                    self.tell(run_detached(&command));
                 }
+            }
+            // Config, like a wrapper: undoable, scoped, and recomputed into
+            // the pending launch. Taken off where it was put; put on for this
+            // game, which is what the row says.
+            Act::Hide(id, from) => {
+                self.checkpoint();
+                let scope = from.unwrap_or(edit::Scope::Game);
+                let mut now_on = false;
+                if let Some(editing) = self.editing.as_mut() {
+                    now_on = edit::toggle_hidden(&mut editing.config, &self.key, scope, &id);
+                }
+                self.save();
+                self.tell((
+                    true,
+                    match (now_on, scope) {
+                        (true, _) => format!("{id} is hidden from this game"),
+                        (false, edit::Scope::Game) => format!("this game sees {id} again"),
+                        (false, edit::Scope::Default) => format!("games see {id} again"),
+                    },
+                ));
             }
         }
     }
@@ -2076,7 +2164,7 @@ impl Inspector {
             .collect()
     }
 
-    fn input_devices(&self, ui: &mut egui::Ui) {
+    fn input_devices(&self, ui: &mut egui::Ui) -> Option<Act> {
         // The driver beside the name: `hid-generic` on a wheel is the answer
         // to "why has this no force feedback", and it is invisible anywhere
         // else without digging through sysfs.
@@ -2084,14 +2172,48 @@ impl Inspector {
             .view()
             .input_devices
             .iter()
-            .map(|d| {
+            .enumerate()
+            .map(|(i, d)| {
                 let driver = d.driver.as_deref().unwrap_or("driver unknown");
-                Row::text(&d.kind, format!("{}  [{driver}]", d.name))
+                let shown = format!("{}  [{driver}]", d.name);
+                // The view's names for the display, the truth's for the
+                // value: an anonymised report still writes the real name.
+                // By position, because the view is the same list scrubbed —
+                // two sticks on one driver are otherwise indistinguishable.
+                let truth = self.truth.input_devices.get(i);
+                // Offered only where pressing it can do something: an id to
+                // write, and settings to write it into.
+                match (truth.and_then(|t| t.usb_id.as_ref()), self.editing.as_ref()) {
+                    (Some(id), Some(editing)) => {
+                        let holds = |scope| {
+                            edit::get(&editing.config, &self.key, scope).is_some_and(|s| {
+                                s.hide_devices.iter().any(|h| h.eq_ignore_ascii_case(id))
+                            })
+                        };
+                        let hidden = [edit::Scope::Game, edit::Scope::Default]
+                            .into_iter()
+                            .find(|scope| holds(*scope));
+                        let shown = match hidden {
+                            None => shown,
+                            Some(edit::Scope::Game) => format!("{shown}  — hidden from this game"),
+                            Some(edit::Scope::Default) => format!("{shown}  — hidden from every game"),
+                        };
+                        let env = |k: &str| {
+                            self.truth.env.iter().find(|v| v.key == k).map(|v| v.value.as_str())
+                        };
+                        let concern = hidden.and(crate::engine::hide_devices::dropped_by_proton(env));
+                        Row::new(&d.kind, shown, Value::Device { id: id.clone(), hidden })
+                            .worrying(concern)
+                    }
+                    _ => Row::text(&d.kind, shown),
+                }
             })
             .collect();
         // Which pads are plugged in is background until you are looking for
         // it, and the filter finds it instantly.
-        rows_section(ui, "Input devices", &self.filter, &rows, false, false, &self.board);
+        // As values, like every other section with commands: a plain label
+        // takes no click, which is how this row once offered nothing.
+        rows_section(ui, "Input devices", &self.filter, &rows, true, false, &self.board)
     }
 
     fn logs(&self, ui: &mut egui::Ui) -> Option<Act> {
@@ -2154,6 +2276,10 @@ impl Inspector {
                 "outside steam"
             };
             rows.push((label.to_string(), sp.clone()));
+            // The same, ready to paste: see `commands::with_env` for which
+            // variables come along.
+            let (with_env, _) = crate::engine::commands::with_env(&self.view().env, sp);
+            rows.push(("with its variables".to_string(), with_env));
         }
         if let Some(sh) = &self.view().commands.shell_into_prefix {
             rows.push(("into the prefix".to_string(), sh.clone()));
@@ -2388,10 +2514,7 @@ pub(crate) const SECTIONS: &[(&str, fn(&mut Inspector, &mut egui::Ui) -> Option<
     }),
     ("DXVK", |s, ui| s.facts(ui, "DXVK", |x| &x.dxvk, crate::engine::dxvk::OVERRIDES)),
     ("Power", |s, ui| s.facts(ui, "Power", |x| &x.power, crate::engine::power::OVERRIDES)),
-    ("Input devices", |s, ui| {
-        s.input_devices(ui);
-        None
-    }),
+    ("Input devices", |s, ui| s.input_devices(ui)),
     ("Logs", |s, ui| s.logs(ui)),
     ("Commands", |s, ui| s.commands(ui)),
     ("Environment", |s, ui| s.environment(ui)),

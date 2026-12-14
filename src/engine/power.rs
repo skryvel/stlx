@@ -366,17 +366,62 @@ pub fn live(root: &std::path::Path) -> Vec<(String, String)> {
         for card in cards {
             let path = format!("/sys/class/drm/{card}/device/power_dpm_force_performance_level");
             if let Some(v) = read_at(root, &path) {
-                out.push((card, format!("dpm {v}")));
+                // The workload profile beside the level: amdgpu marks the
+                // live one with `*` in a table of all of them.
+                let profile = read_at(root, &format!("/sys/class/drm/{card}/device/pp_power_profile_mode"))
+                    .and_then(|t| current_profile(&t));
+                let shown = match profile {
+                    Some(p) => format!("dpm {v}, {p}"),
+                    None => format!("dpm {v}"),
+                };
+                out.push((card, shown));
             }
         }
     }
+    // Shown, not offered: which scheduler the kernel runs is a diagnosis
+    // ("is scx_lavd loaded right now?"), and sched_ext can change under a
+    // running game, which is why it is read live.
+    if let Some(s) = kernel_scheduler(root) {
+        out.push(("scheduler".to_string(), s));
+    }
     out
+}
+
+/// The row amdgpu marks with `*` in `pp_power_profile_mode`, by name:
+/// `1 3D_FULL_SCREEN*:` and `  1 3D_FULL_SCREEN *` both give `3D_FULL_SCREEN`.
+fn current_profile(table: &str) -> Option<String> {
+    table.lines().find(|l| l.contains('*')).and_then(|l| {
+        l.split(|c: char| c.is_whitespace() || c == '*' || c == ':')
+            .find(|w| !w.is_empty() && w.chars().any(|c| c.is_ascii_alphabetic()))
+            .map(str::to_string)
+    })
+}
+
+/// The CPU scheduler: a sched_ext one by name when loaded, else the
+/// built-in one, named BORE when the kernel was patched for it.
+fn kernel_scheduler(root: &std::path::Path) -> Option<String> {
+    match read_at(root, "/sys/kernel/sched_ext/state").as_deref() {
+        Some("enabled") => {
+            Some(read_at(root, "/sys/kernel/sched_ext/root/ops").unwrap_or_else(|| "sched_ext".to_string()))
+        }
+        Some(_) | None if root.join("proc/sys/kernel/sched_bore").exists() => Some("BORE".to_string()),
+        Some(_) => Some("EEVDF (built in)".to_string()),
+        None => None,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::snapshot::GraphicsCard;
+
+    #[test]
+    fn the_starred_gpu_profile_is_the_live_one() {
+        let table = "PROFILE_INDEX(NAME) CLOCK_TYPE(NAME) FPS MinActiveFreqType\n 0 BOOTUP_DEFAULT :\n 1 3D_FULL_SCREEN*:\n 0(GFXCLK) 0\n 4 VR :";
+        assert_eq!(current_profile(table).as_deref(), Some("3D_FULL_SCREEN"));
+        assert_eq!(current_profile("  0 BOOTUP_DEFAULT\n  5 VR *\n").as_deref(), Some("VR"));
+        assert_eq!(current_profile("no star"), None);
+    }
     use std::path::{Path, PathBuf};
 
     fn scratch(label: &str) -> PathBuf {

@@ -223,10 +223,7 @@ pub fn user(tools: &[crate::config::Tool], proton: Option<&str>, path_var: Optio
 /// tool exists to prevent. The launch already names the wine that owns this
 /// prefix, so that is the one offered.
 pub fn winecfg(proton_path: &str) -> Option<Helper> {
-    let wine = std::path::Path::new(proton_path).parent()?.join("files/bin/wine");
-    if !is_executable(&wine) {
-        return None;
-    }
+    let wine = wine_of(proton_path)?;
     Some(Helper {
         name: "winecfg".to_string(),
         args: vec!["winecfg".to_string()],
@@ -237,7 +234,14 @@ pub fn winecfg(proton_path: &str) -> Option<Helper> {
     })
 }
 
-fn is_executable(path: &std::path::Path) -> bool {
+/// The wine binary inside a Proton build, if this one has it where Proton
+/// keeps it.
+pub fn wine_of(proton_path: &str) -> Option<PathBuf> {
+    let wine = std::path::Path::new(proton_path).parent()?.join("files/bin/wine");
+    is_executable(&wine).then_some(wine)
+}
+
+pub(crate) fn is_executable(path: &std::path::Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path)
         .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)

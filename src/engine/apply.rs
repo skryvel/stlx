@@ -25,6 +25,14 @@ pub struct Applied {
     /// `input.env` only makes the *report* say they were applied — the game
     /// inherits this process's real environment, which nothing here touches.
     pub env_from_config: Vec<(String, String, &'static str)>,
+    /// Variables config added to rather than set, with the value the game
+    /// gets. Separate from `env_from_config` because the variable is still
+    /// Steam's: a row offering to remove it from settings would remove
+    /// nothing.
+    pub env_extended: Vec<(String, String)>,
+    /// The CPUs the launch is kept on, when config says so and the list
+    /// parsed. Applied by whoever starts the launch: `apply` only describes.
+    pub cpus: Option<Vec<usize>>,
     pub wrappers: Vec<String>,
     /// The same story in the form the report tells it, gates included.
     pub changes: Vec<Change>,
@@ -86,6 +94,10 @@ pub fn describe(
         });
     }
 
+    out.extend(hide_changes(settings));
+    // Where `apply` records it: right after the controllers, before wrappers.
+    out.extend(cpu_change(settings));
+
     if let Some(r) = &settings.wrappers
         && !r.value.iter().all(|w| w.is_empty())
     {
@@ -96,8 +108,103 @@ pub fn describe(
         });
     }
 
+    out.extend(gamescope_change(settings));
+    out.extend(arg_changes(settings));
     out.extend(gate_changes(settings));
     out
+}
+
+/// The arguments config puts after the game's command, one entry per scope.
+///
+/// Per scope rather than one line, because they add up from both: a single
+/// entry would have to claim one scope for arguments that came from two.
+/// Shared by `apply` and `describe` for the reason `gate_changes` is.
+fn arg_changes(settings: &ResolvedSettings) -> Vec<Change> {
+    [Origin::Default, Origin::Game]
+        .into_iter()
+        .filter_map(|origin| {
+            let mine: Vec<String> = settings
+                .args
+                .iter()
+                .filter(|a| a.origin == origin)
+                .map(|a| crate::engine::commands::quote(&a.value))
+                .collect();
+            (!mine.is_empty()).then(|| Change {
+                what: "args".to_string(),
+                detail: format!("after the game's command: {}", mine.join(" ")),
+                scope: scope(origin).to_string(),
+            })
+        })
+        .collect()
+}
+
+/// The CPU list config keeps the launch on, parsed, with its change line.
+/// `Err` carries the list that did not parse.
+fn cpus(settings: &ResolvedSettings) -> Option<Result<(Vec<usize>, Change), String>> {
+    let r = settings.cpus.as_ref()?;
+    Some(match crate::engine::cpu_topology::parse_list(&r.value) {
+        Some(list) => {
+            let detail = format!(
+                "kept on CPUs {} ({} of them)",
+                crate::engine::cpu_topology::format_list(&list),
+                list.len()
+            );
+            Ok((list, Change { what: "cpus".to_string(), detail, scope: scope(r.origin).to_string() }))
+        }
+        None => Err(r.value.clone()),
+    })
+}
+
+fn cpu_change(settings: &ResolvedSettings) -> Option<Change> {
+    cpus(settings).and_then(Result::ok).map(|(_, c)| c)
+}
+
+/// What gamescope runs as: its flags, then the `--` that ends them.
+///
+/// The `--` is added unless the flags already end with one. Without it a
+/// command whose first word looks like a flag would be read as gamescope's.
+pub fn gamescope_prefix(flags: &[String]) -> Vec<String> {
+    let mut out = vec!["gamescope".to_string()];
+    out.extend(flags.iter().cloned());
+    if flags.last().map(String::as_str) != Some("--") {
+        out.push("--".to_string());
+    }
+    out
+}
+
+fn gamescope_change(settings: &ResolvedSettings) -> Option<Change> {
+    let r = settings.gamescope.as_ref()?;
+    let shown: Vec<String> =
+        gamescope_prefix(&r.value).iter().map(|a| crate::engine::commands::quote(a)).collect();
+    Some(Change {
+        what: "gamescope".to_string(),
+        detail: format!("run inside {}", shown.join(" ")),
+        scope: scope(r.origin).to_string(),
+    })
+}
+
+/// The controllers config hides, one entry per scope. See `arg_changes`.
+fn hide_changes(settings: &ResolvedSettings) -> Vec<Change> {
+    [Origin::Default, Origin::Game]
+        .into_iter()
+        .filter_map(|origin| {
+            let mine: Vec<&str> = settings
+                .hide_devices
+                .iter()
+                .filter(|d| d.origin == origin)
+                .map(|d| d.value.as_str())
+                .collect();
+            (!mine.is_empty()).then(|| Change {
+                what: "hidden controllers".to_string(),
+                detail: format!(
+                    "{} added to {}",
+                    mine.join(","),
+                    crate::engine::hide_devices::VAR
+                ),
+                scope: scope(origin).to_string(),
+            })
+        })
+        .collect()
 }
 
 /// Gates are acted on by the caller, not by `apply`, but they are still
@@ -267,6 +374,43 @@ pub fn apply(
         });
     }
 
+    // After config's own variables, so a list typed into settings by hand is
+    // extended rather than replaced as well.
+    if !settings.hide_devices.is_empty() {
+        let key = crate::engine::hide_devices::VAR;
+        let value = crate::engine::hide_devices::merged(
+            input.env.get(key).map(String::as_str),
+            settings.hide_devices.iter().map(|d| d.value.as_str()),
+        );
+        input.env.insert(key.to_string(), value.clone());
+        applied.env_from_config.retain(|(k, ..)| k != key);
+        applied.env_extended.push((key.to_string(), value));
+        applied.changes.extend(hide_changes(settings));
+    }
+
+    // The affinity is the launcher's to set; the count Wine reports is a
+    // variable, set here unless somebody already chose one by hand — theirs
+    // is a decision, ours a default.
+    match cpus(settings) {
+        Some(Ok((list, change))) => {
+            let value = crate::engine::cpu_topology::wine_topology(&list);
+            let chosen = crate::engine::cpu_topology::VARS.iter().any(|v| input.env.contains_key(*v));
+            if !chosen {
+                for var in crate::engine::cpu_topology::VARS {
+                    input.env.insert(var.to_string(), value.clone());
+                    applied.env_extended.push((var.to_string(), value.clone()));
+                }
+            }
+            applied.cpus = Some(list);
+            applied.changes.push(change);
+        }
+        Some(Err(bad)) => applied.errors.push(EngineError::new(
+            "apply",
+            format!("cpus = {bad:?} is not a CPU list like 0-5,12-17; the launch runs on every CPU"),
+        )),
+        None => {}
+    }
+
     if let Some(wrappers) = &settings.wrappers {
         // Outermost first: ["gamemoderun", "mangohud"] runs
         // `gamemoderun mangohud <command>`.
@@ -293,6 +437,40 @@ pub fn apply(
             input.command =
                 input.command_os.iter().map(|a| a.to_string_lossy().into_owned()).collect();
         }
+    }
+
+    // Last of the prefixes, so outermost: gamescope is a compositor, and the
+    // wrappers inside it — mangohud above all — have to hook the game rather
+    // than gamescope. One already in the launch is not nested in a second.
+    if let Some(r) = &settings.gamescope {
+        let present = input
+            .full_command()
+            .iter()
+            .any(|a| std::path::Path::new(a).file_name().is_some_and(|n| n == "gamescope"));
+        if present {
+            applied.errors.push(EngineError::new(
+                "apply",
+                "gamescope is already in this launch, so a second one was not started inside it",
+            ));
+        } else {
+            let mut prefixed: Vec<OsString> =
+                gamescope_prefix(&r.value).into_iter().map(OsString::from).collect();
+            prefixed.extend(input.command_os.iter().cloned());
+            input.command_os = prefixed;
+            input.command =
+                input.command_os.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+            applied.changes.extend(gamescope_change(settings));
+        }
+    }
+
+    // At the very end, after anything Steam's own launch options put there —
+    // the same place `%command% -dx11` lands. Wrappers above went in front,
+    // so the order between the two does not matter.
+    if !settings.args.is_empty() {
+        input.command_os.extend(settings.args.iter().map(|a| OsString::from(&a.value)));
+        input.command =
+            input.command_os.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        applied.changes.extend(arg_changes(settings));
     }
 
     applied.changes.extend(gate_changes(settings));
@@ -336,6 +514,48 @@ mod tests {
         assert_eq!(i.command[0], "gamemoderun");
         assert_eq!(i.command[1], "mangohud");
         assert_eq!(i.command_os.len(), original_len + 2);
+    }
+
+    #[test]
+    fn arguments_go_after_the_whole_command_defaults_first() {
+        let mut cfg = Config::new();
+        cfg.defaults.args = vec!["-skipintro".into()];
+        cfg.games.insert(
+            "1145360".into(),
+            Settings { args: vec!["-dx11".into(), "my file.ini".into()], ..Default::default() },
+        );
+        let mut i = input();
+        let before = i.command_os.clone();
+        let applied = apply(&mut i, &cfg.resolve("1145360"), &[]);
+
+        // Untouched in front, ours on the end — after whatever Steam's own
+        // launch options already put there.
+        assert_eq!(&i.command_os[..before.len()], &before[..]);
+        assert_eq!(&i.command[before.len()..], ["-skipintro", "-dx11", "my file.ini"]);
+
+        let args: Vec<(&str, &str)> = applied
+            .changes
+            .iter()
+            .filter(|c| c.what == "args")
+            .map(|c| (c.scope.as_str(), c.detail.as_str()))
+            .collect();
+        assert_eq!(
+            args,
+            [
+                ("config-default", "after the game's command: -skipintro"),
+                ("config-game", "after the game's command: -dx11 'my file.ini'"),
+            ],
+            "one entry per scope, quoted the way the report quotes commands"
+        );
+    }
+
+    #[test]
+    fn no_arguments_leaves_the_command_alone() {
+        let mut i = input();
+        let before = i.command_os.clone();
+        let applied = apply(&mut i, &Config::new().resolve("1145360"), &[]);
+        assert_eq!(i.command_os, before);
+        assert!(!applied.changes.iter().any(|c| c.what == "args"));
     }
 
     #[test]
@@ -497,6 +717,36 @@ mod tests {
     }
 
     #[test]
+    fn a_cpu_list_pins_the_launch_and_tells_wine_unless_someone_already_did() {
+        let mut cfg = Config::new();
+        cfg.games.insert(
+            "1145360".into(),
+            Settings { cpus: Some("0-5,12-17".into()), ..Default::default() },
+        );
+        let settings = cfg.resolve("1145360");
+        let mut i = input();
+        let applied = apply(&mut i, &settings, &[]);
+        assert_eq!(applied.cpus.as_ref().map(Vec::len), Some(12));
+        let want = "12:0,1,2,3,4,5,12,13,14,15,16,17";
+        assert_eq!(i.env["PROTON_CPU_TOPOLOGY"], want);
+        assert_eq!(i.env["WINE_CPU_TOPOLOGY"], want);
+        assert!(applied.changes.iter().any(|c| c.what == "cpus" && c.detail.contains("0-5,12-17")));
+
+        // A count somebody chose by hand stays theirs; the pin still applies.
+        let mut i = input();
+        i.env.insert("PROTON_CPU_TOPOLOGY".into(), "4:0,1,2,3".into());
+        let applied = apply(&mut i, &settings, &[]);
+        assert_eq!(i.env["PROTON_CPU_TOPOLOGY"], "4:0,1,2,3");
+        assert!(applied.cpus.is_some());
+
+        // A list that does not parse runs on everything, and says so.
+        cfg.games.get_mut("1145360").unwrap().cpus = Some("all of them".into());
+        let applied = apply(&mut input(), &cfg.resolve("1145360"), &[]);
+        assert!(applied.cpus.is_none());
+        assert!(applied.errors.iter().any(|e| e.message.contains("not a CPU list")));
+    }
+
+    #[test]
     fn describe_matches_apply_when_everything_succeeds() {
         // Two lists of the same thing WILL drift unless something forbids it.
         // `apply` reports what happened and `describe` what was wanted, so
@@ -512,10 +762,16 @@ mod tests {
             Settings {
                 compat_tool: Some("proton-other".into()),
                 env: [("PROTON_LOG".to_string(), "1".to_string())].into_iter().collect(),
+                args: vec!["-dx11".into(), "C:\\a b.ini".into()],
                 wait_for_vr: Some(true),
                 ..Default::default()
             },
         );
+        cfg.defaults.args = vec!["-skipintro".into()];
+        cfg.defaults.hide_devices = vec!["0x044f/0xb687".into()];
+        cfg.defaults.cpus = Some("0-5,12-17".into());
+        cfg.defaults.gamescope = Some(true);
+        cfg.defaults.gamescope_args = vec!["-f".into()];
 
         let settings = cfg.resolve("1145360");
         let mut i = input_running(&current);
@@ -526,6 +782,64 @@ mod tests {
             cs.iter().map(|c| format!("{}|{}|{}", c.what, c.scope, c.detail)).collect()
         };
         assert_eq!(flatten(&applied.changes), flatten(&described));
+    }
+
+    #[test]
+    fn gamescope_goes_outside_the_wrappers_and_keeps_its_flags_when_off() {
+        let mut cfg = Config::new();
+        cfg.defaults.wrappers = vec!["mangohud".into()];
+        cfg.defaults.gamescope_args = vec!["-W".into(), "2560".into(), "-f".into()];
+        cfg.games.insert("1145360".into(), Settings { gamescope: Some(true), ..Default::default() });
+
+        let mut i = input();
+        let before = i.command.clone();
+        apply(&mut i, &cfg.resolve("1145360"), &[]);
+        assert_eq!(i.command[..6], ["gamescope", "-W", "2560", "-f", "--", "mangohud"]);
+        assert_eq!(i.command[6..], before[..], "and the launch itself follows untouched");
+
+        // Off for this game: every game's flags stay where they were.
+        cfg.games.get_mut("1145360").unwrap().gamescope = Some(false);
+        let mut i = input();
+        apply(&mut i, &cfg.resolve("1145360"), &[]);
+        assert!(!i.command.iter().any(|a| a == "gamescope"));
+        assert_eq!(cfg.defaults.gamescope_args.len(), 3);
+    }
+
+    #[test]
+    fn gamescope_already_in_the_launch_is_not_nested() {
+        let mut cfg = Config::new();
+        cfg.defaults.gamescope = Some(true);
+        let mut i = input();
+        i.command_os.insert(0, "/usr/bin/gamescope".into());
+        i.command.insert(0, "/usr/bin/gamescope".into());
+        let applied = apply(&mut i, &cfg.resolve("1145360"), &[]);
+        assert_eq!(i.command.iter().filter(|a| a.ends_with("gamescope")).count(), 1);
+        assert!(applied.errors.iter().any(|e| e.message.contains("already in this launch")));
+        assert_eq!(gamescope_prefix(&["-f".into(), "--".into()]), ["gamescope", "-f", "--"]);
+    }
+
+    #[test]
+    fn a_hidden_controller_is_added_to_steams_list_not_written_over_it() {
+        let mut cfg = Config::new();
+        cfg.games.insert(
+            "1145360".into(),
+            Settings { hide_devices: vec!["0x044f/0xb687".into()], ..Default::default() },
+        );
+        let mut i = input();
+        i.env.insert(crate::engine::hide_devices::VAR.into(), "0x28de/0x1002".into());
+
+        let applied = apply(&mut i, &cfg.resolve("1145360"), &[]);
+
+        let want = "0x28de/0x1002,0x044f/0xb687";
+        assert_eq!(i.env[crate::engine::hide_devices::VAR], want);
+        assert_eq!(
+            applied.env_extended,
+            [(crate::engine::hide_devices::VAR.to_string(), want.to_string())],
+            "and it is what the game is started with"
+        );
+        assert!(applied.env_from_config.is_empty(), "the variable is still Steam's");
+        let change = applied.changes.iter().find(|c| c.what == "hidden controllers").unwrap();
+        assert_eq!(change.scope, "config-game");
     }
 
     #[test]

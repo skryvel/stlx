@@ -62,6 +62,20 @@ impl Tail {
         lines.push_back(line);
     }
 
+    /// Put one of stlx's own lines in, without counting it as the game's.
+    ///
+    /// `seen` answers "how much has the game said", and the window shows it
+    /// beside the log — so a line stlx wrote itself must not move that number,
+    /// or a silent game looks like a talkative one. Filed on stderr, which is
+    /// where it goes in Steam's log too.
+    pub fn note(&self, text: String) {
+        let Ok(mut lines) = self.lines.lock() else { return };
+        if lines.len() == self.kept {
+            lines.pop_front();
+        }
+        lines.push_back(Line { err: true, text });
+    }
+
     /// Oldest first, which is the order somebody reads them in.
     pub fn lines(&self) -> Vec<Line> {
         self.lines.lock().map(|l| l.iter().cloned().collect()).unwrap_or_default()

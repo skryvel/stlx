@@ -9,9 +9,9 @@
 //! globally?" is the first question in spec §1 and the reason the project
 //! exists. A UI that quietly picks one recreates the problem it was built for.
 
-use crate::config::{Config, Settings};
+use crate::config::{Config, Origin, Settings};
 use crate::hints::{Hint, Kind};
-use crate::render::gui::{grid, matches, section};
+use crate::render::gui::{GAP, LABEL_WIDTH, SCROLLBAR, icon, iconic, matches, reveal, section};
 use eframe::egui;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -94,6 +94,25 @@ pub fn toggle_wrapper(config: &mut Config, game: &str, scope: Scope, program: &s
         }
         None => {
             settings.wrappers.push(program.to_string());
+            true
+        }
+    }
+}
+
+/// Hide a controller from the game, or stop. Returns whether it is hidden now.
+///
+/// Compared without case: Proton matches the list that way, so `0x044F` and
+/// `0x044f` are one device and must not be one entry each.
+pub fn toggle_hidden(config: &mut Config, game: &str, scope: Scope, id: &str) -> bool {
+    let settings = scoped(config, game, scope);
+    match settings.hide_devices.iter().position(|h| h.eq_ignore_ascii_case(id)) {
+        Some(at) => {
+            settings.hide_devices.remove(at);
+            prune(config, game);
+            false
+        }
+        None => {
+            settings.hide_devices.push(id.to_string());
             true
         }
     }
@@ -226,6 +245,121 @@ pub fn toggle_with_game(config: &mut Config, game: &str, scope: Scope, program: 
     }
 }
 
+/// Put arguments after the game's command, behind any already there.
+pub fn add_args(config: &mut Config, game: &str, scope: Scope, args: &[String]) {
+    scoped(config, game, scope).args.extend(args.iter().cloned());
+    prune(config, game);
+}
+
+/// Put words in front of the game's command, inside any wrappers already there.
+///
+/// A leading `~/` becomes the home directory here, once, because nothing
+/// later would: these words are handed to exec as they are, and exec has no
+/// idea what `~` means. What is stored is then exactly what runs.
+pub fn add_wrappers(config: &mut Config, game: &str, scope: Scope, words: &[String]) {
+    let home = std::env::var("HOME").ok().filter(|h| !h.is_empty());
+    let expanded = words.iter().map(|w| match (w.strip_prefix("~/"), &home) {
+        (Some(rest), Some(h)) => format!("{}/{rest}", h.trim_end_matches('/')),
+        _ => w.clone(),
+    });
+    scoped(config, game, scope).wrappers.extend(expanded);
+    prune(config, game);
+}
+
+/// Take one wrapper word back out, by position, for the reason `remove_arg`
+/// gives.
+pub fn remove_wrapper(config: &mut Config, game: &str, scope: Scope, at: usize) {
+    let settings = scoped(config, game, scope);
+    if at < settings.wrappers.len() {
+        settings.wrappers.remove(at);
+    }
+    prune(config, game);
+}
+
+/// Take one argument back out, by position.
+///
+/// Not by value: `-param a -param b` holds the same word twice, and removing
+/// by value would take the wrong one, or both.
+pub fn remove_arg(config: &mut Config, game: &str, scope: Scope, at: usize) {
+    let settings = scoped(config, game, scope);
+    if at < settings.args.len() {
+        settings.args.remove(at);
+    }
+    prune(config, game);
+}
+
+/// Where a quick switch is written: the scope picked above, unless writing
+/// there would change nothing for THIS game.
+///
+/// That happens only with every game picked: "on for every game" while this
+/// game turns it off itself, or "off for every game" while this game is the
+/// one turning it on. Writing it anyway would leave the box exactly as it was
+/// after the click, so it goes on the game instead.
+fn switch_scope(picked: Scope, on: bool, game_says_off: bool, decided_by: Option<Origin>) -> Scope {
+    match (on, picked) {
+        (_, Scope::Game) => Scope::Game,
+        (true, Scope::Default) if game_says_off => Scope::Game,
+        (false, Scope::Default) if decided_by == Some(Origin::Game) => Scope::Game,
+        (_, Scope::Default) => Scope::Default,
+    }
+}
+
+/// Turn gamescope on or off for this game. Returns where it was written.
+///
+/// Off leaves no `gamescope = false` behind unless one is needed to override
+/// every game's `true`, and never touches the flags.
+pub fn set_gamescope(config: &mut Config, game: &str, picked: Scope, on: bool) -> Scope {
+    let decided_by = config.resolve(game).gamescope.map(|r| r.origin);
+    let game_says_off = get(config, game, Scope::Game).and_then(|s| s.gamescope) == Some(false);
+    let at = switch_scope(picked, on, game_says_off, decided_by);
+    let every_game_on = config.defaults.gamescope == Some(true);
+    scoped(config, game, at).gamescope = match (on, at) {
+        (true, _) => Some(true),
+        (false, Scope::Game) if every_game_on => Some(false),
+        (false, _) => None,
+    };
+    prune(config, game);
+    at
+}
+
+/// gamescope's flags, at the scope whose flags are in use, or the picked one
+/// when none are.
+/// Keep this game on `cpus`, or on every CPU again (`None`), at `scope`.
+pub fn set_cpus(config: &mut Config, game: &str, scope: Scope, cpus: Option<&[usize]>) {
+    scoped(config, game, scope).cpus = cpus.map(crate::engine::cpu_topology::format_list);
+    prune(config, game);
+}
+
+pub fn set_gamescope_flags(config: &mut Config, game: &str, picked: Scope, flags: Vec<String>) {
+    let at = if get(config, game, Scope::Game).is_some_and(|s| !s.gamescope_args.is_empty()) {
+        Scope::Game
+    } else if !config.defaults.gamescope_args.is_empty() {
+        Scope::Default
+    } else {
+        picked
+    };
+    scoped(config, game, at).gamescope_args = flags;
+    prune(config, game);
+}
+
+/// `PROTON_LOG`, as a switch. Returns where it was written.
+pub fn set_proton_log(config: &mut Config, game: &str, picked: Scope, on: bool) -> Scope {
+    const KEY: &str = "PROTON_LOG";
+    let resolved = config.resolve(game).env.get(KEY).cloned();
+    let decided_by = resolved.as_ref().filter(|r| is_on(&r.value)).map(|r| r.origin);
+    let game_says_off = get(config, game, Scope::Game)
+        .and_then(|s| s.env.get(KEY))
+        .is_some_and(|v| !is_on(v));
+    let at = switch_scope(picked, on, game_says_off, decided_by);
+    let every_game_on = config.defaults.env.get(KEY).is_some_and(|v| is_on(v));
+    match (on, at) {
+        (true, _) => set_env(config, game, at, KEY, "1"),
+        (false, Scope::Game) if every_game_on => set_env(config, game, at, KEY, "0"),
+        (false, _) => unset_env(config, game, at, KEY),
+    }
+    at
+}
+
 /// Drop a game's section once it holds nothing.
 ///
 /// An empty `[games.440]` is harmless but it is also a lie: it says somebody
@@ -265,10 +399,28 @@ pub struct Editor {
     /// The variable the add row is composing, and its value so far.
     pub adding: Option<String>,
     pub add_value: String,
+    /// The argument the arguments line is composing.
+    pub adding_arg: String,
+    /// The command the wrappers line is composing.
+    pub adding_wrapper: String,
     /// Details expanded, by variable name.
     pub expanded: std::collections::BTreeSet<String>,
     /// Why the last scope change did nothing.
     pub refused: Option<String>,
+    /// gamescope's flags while they are being typed, committed on Enter or
+    /// when the field lets go. Committed per keystroke, `-W 25` would be a
+    /// setting for as long as it took to type the `60`.
+    pub flags: Option<String>,
+    /// Whether gamescope is on `PATH`, asked once: the window repaints twice
+    /// a second and the answer does not change while it is open.
+    pub gamescope_found: Option<bool>,
+    /// This machine's CPUs, read the first time the CPU line is drawn.
+    pub topology: std::cell::OnceCell<crate::engine::cpu_topology::Topology>,
+    /// A CPU list being typed, committed on Enter like gamescope's flags.
+    pub cpus_typed: Option<String>,
+    /// "The best N cores": how many, and whether their SMT siblings come too.
+    pub best_n: usize,
+    pub best_smt: bool,
 }
 
 /// What to store for a field somebody may still be typing into.
@@ -299,8 +451,16 @@ impl Editor {
             scope: Scope::Game,
             adding: None,
             add_value: String::new(),
+            adding_arg: String::new(),
+            adding_wrapper: String::new(),
             expanded: Default::default(),
             refused: None,
+            flags: None,
+            gamescope_found: None,
+            topology: std::cell::OnceCell::new(),
+            cpus_typed: None,
+            best_n: 6,
+            best_smt: true,
         }
     }
 
@@ -380,13 +540,48 @@ impl Editor {
                 }
             });
             ui.add_space(4.0);
+            changed |= self.quick(ui, config);
+            ui.add_space(4.0);
+            changed |= self.cpus(ui, config);
+            ui.add_space(4.0);
 
-            changed |= self.rows(ui, config, &rows, scrub);
-            if let Some(why) = &self.refused {
-                ui.colored_label(ui.visuals().warn_fg_color, why);
-            }
+            // **A block of their own, with a heading.** The variables sat
+            // between the switches and the arguments with nothing to mark
+            // where they began, and were hard to find in a long Settings
+            // section — reported exactly that way. Framed in the colour that
+            // marks settable values everywhere else, so the eye that has
+            // learnt "teal is mine to change" lands here too.
+            let edge = crate::render::gui::settable_color(ui.visuals());
+            egui::Frame::new()
+                .fill(ui.visuals().faint_bg_color)
+                .stroke(egui::Stroke::new(1.0, edge.gamma_multiply(0.7)))
+                .corner_radius(4.0)
+                .inner_margin(egui::Margin::symmetric(8, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(iconic(icon::TERMINAL_WINDOW, "Environment variables"))
+                                .strong()
+                                .color(edge),
+                        );
+                        ui.weak(match rows.len() {
+                            0 => "none set".to_string(),
+                            1 => "1 set".to_string(),
+                            n => format!("{n} set"),
+                        });
+                    });
+                    ui.add_space(2.0);
+                    changed |= self.rows(ui, config, &rows, scrub);
+                    if let Some(why) = &self.refused {
+                        ui.colored_label(ui.visuals().warn_fg_color, why);
+                    }
+                    ui.add_space(6.0);
+                    changed |= self.add_row(ui, config);
+                });
             ui.add_space(6.0);
-            changed |= self.add_row(ui, config);
+            changed |= self.wrappers(ui, config);
+            ui.add_space(6.0);
+            changed |= self.args(ui, config);
             ui.add_space(6.0);
             changed |= self.gates(ui, config);
         });
@@ -420,16 +615,47 @@ impl Editor {
         // from under the cursor.
         let mut pending: Vec<Action> = Vec::new();
 
-        grid(ui, "settings-env", 3, |ui| {
+        // **Not `grid`, because the value is not the last column here.** That
+        // helper sizes for label-then-value, and egui hands `max_col_width`
+        // whole to every cell that is not last (grid.rs, `available_rect`) —
+        // so the value column got nearly the whole row to wrap its checkboxes
+        // and hints in, and the scope-and-buttons column after it got what was
+        // left. Reported as "the right side gets slim": `set aside` one letter
+        // to a line down the window's edge, and `remove` past it.
+        //
+        // So the value is capped at what the other two columns leave, and they
+        // are measured, not guessed: their widths on the last frame, which is
+        // how egui's own Grid knows a column before drawing it. The first frame
+        // guesses; the next one corrects.
+        let widths = egui::Id::new("settings-env-widths");
+        let (key_w, actions_w): (f32, f32) =
+            ui.data(|d| d.get_temp(widths)).unwrap_or((LABEL_WIDTH, 360.0));
+        let value_w =
+            (ui.available_width() - key_w - actions_w - 2.0 * GAP - SCROLLBAR).max(160.0);
+        let (mut key_seen, mut actions_seen) = (LABEL_WIDTH, 0.0f32);
+
+        egui::Grid::new(("section", "settings-env"))
+            .num_columns(3)
+            .spacing([GAP, 4.0])
+            .min_col_width(LABEL_WIDTH)
+            .max_col_width(value_w)
+            .show(ui, |ui| {
             for Setting { scope, key, value } in rows {
                 let hint = crate::hints::lookup(key);
-                ui.horizontal(|ui| {
+                let named = ui.horizontal(|ui| {
                     ui.monospace(key);
                     if hint.is_some_and(|h| h.details.is_some()) {
                         let open = self.expanded.contains(key);
-                        // Plain words, not arrows: egui's default font ships a
-                        // narrow glyph set and "▾" came out as an empty box.
-                        if ui.small_button(if open { "less" } else { "why?" }).clicked() {
+                        // The caret it always wanted. egui's own font has no
+                        // `▾` — it came out as an empty box, so this was words
+                        // alone — and the icon font now supplies one. The
+                        // words stay: they are what the button is for.
+                        let label = if open {
+                            iconic(icon::CARET_DOWN, "less")
+                        } else {
+                            iconic(icon::CARET_RIGHT, "why?")
+                        };
+                        if ui.small_button(label).clicked() {
                             if open {
                                 self.expanded.remove(key);
                             } else {
@@ -438,6 +664,7 @@ impl Editor {
                         }
                     }
                 });
+                key_seen = key_seen.max(named.response.rect.width());
 
                 // Editing a scrubbed value would write the placeholder into
                 // config, so an anonymised view shows the value read-only and
@@ -450,10 +677,15 @@ impl Editor {
                     let other = get(config, self.key.as_str(), *scope)
                         .and_then(|s| s.alt.get(key))
                         .cloned();
-                    ui.horizontal(|ui| {
+                    let actions = ui.horizontal(|ui| {
+                        // Never wrapped: this is the width being measured, and
+                        // a button squeezed onto three lines measures narrow,
+                        // which would keep it squeezed.
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         ui.weak(scope.label());
                         side_buttons(ui, other, *scope, key, &mut pending, &shown);
                     });
+                    actions_seen = actions_seen.max(actions.response.rect.width());
                     ui.end_row();
                     continue;
                 };
@@ -478,18 +710,22 @@ impl Editor {
                     }
                 }
 
-                ui.horizontal(|ui| {
+                let actions = ui.horizontal(|ui| {
+                    // Never wrapped, as above.
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                     // The scope this row is IN, as plain text, and beside it a
                     // button naming where it would GO. The button used to be
                     // labelled with the current scope, so it read as a state
                     // and did something the label never mentioned.
                     ui.weak(scope.label());
                     if ui
-                        // Words, not an arrow. egui's default font ships a
-                        // narrow glyph set and `→` came out as an empty box —
-                        // the same way `▾` did, which should have been the
-                        // lesson the first time.
-                        .small_button(format!("to {}", scope.other().label()))
+                        // The arrow that came out as an empty box once — `→`
+                        // is not in egui's own font — drawn from the icon font
+                        // instead, and still beside the words.
+                        .small_button(iconic(
+                            icon::ARROW_RIGHT,
+                            &format!("to {}", scope.other().label()),
+                        ))
                         .on_hover_text("move this setting to the other scope")
                         .clicked()
                     {
@@ -500,16 +736,17 @@ impl Editor {
                         .cloned();
                     side_buttons(ui, other, *scope, key, &mut pending, &shown);
                 });
+                actions_seen = actions_seen.max(actions.response.rect.width());
                 ui.end_row();
 
                 if let Some(h) = hint {
                     ui.label("");
                     ui.vertical(|ui| {
                         ui.weak(h.hint);
-                        if self.expanded.contains(key)
-                            && let Some(d) = h.details
-                        {
-                            ui.add(egui::Label::new(egui::RichText::new(d).weak()).wrap());
+                        if let Some(d) = h.details {
+                            reveal(ui, ("why", key), self.expanded.contains(key), |ui| {
+                                ui.add(egui::Label::new(egui::RichText::new(d).weak()).wrap());
+                            });
                         }
                     });
                     ui.label("");
@@ -517,6 +754,13 @@ impl Editor {
                 }
             }
         });
+        // One more frame when they moved, so the cap catches up before anybody
+        // sees a frame laid out with the old one.
+        let seen = (key_seen, actions_seen);
+        if (seen.0 - key_w).abs() > 0.5 || (seen.1 - actions_w).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(widths, seen));
+            ui.ctx().request_repaint();
+        }
 
         for action in pending {
             changed = true;
@@ -611,6 +855,435 @@ impl Editor {
             scope.label()
         ));
 
+        changed
+    }
+
+    /// Arguments after the game's command: the other half of a launch-options
+    /// line, beside the variables that are its front half.
+    ///
+    /// **One argument per entry, and spaces are asked about, never guessed.**
+    /// Splitting on spaces breaks `C:\My Games\a.ini`; not splitting turns
+    /// `-dx11 -novid` into one argument the game does not recognise, silently.
+    /// Quoting rules would be a third thing to learn. So text with a space in
+    /// it gets both buttons, each saying what it will do.
+    /// The two switches reached for most when a game misbehaves: Proton's
+    /// log, and gamescope. Each is a setting like any other — the log is
+    /// `PROTON_LOG` and shows in the list below — so this is a shortcut, not
+    /// a second place where settings live.
+    ///
+    /// Ticked by what THIS game gets, whichever scope says so, with that
+    /// scope named beside it: a box ticked by every game's setting and shown
+    /// empty here would be a box that lies.
+    fn quick(&mut self, ui: &mut egui::Ui, config: &mut Config) -> bool {
+        let key = self.key.clone();
+        let resolved = config.resolve(&key);
+        let log = resolved.env.get("PROTON_LOG").filter(|r| is_on(&r.value)).map(|r| r.origin);
+        let scope_of = |o: Origin| match o {
+            Origin::Game => Scope::Game.label(),
+            Origin::Default => Scope::Default.label(),
+        };
+        let found = *self.gamescope_found.get_or_insert_with(|| {
+            std::env::var_os("PATH").is_some_and(|path| {
+                std::env::split_paths(&path)
+                    .any(|d| crate::engine::helpers::is_executable(&d.join("gamescope")))
+            })
+        });
+        let flags_now = resolved
+            .gamescope
+            .as_ref()
+            .map(|r| r.value.clone())
+            .or_else(|| {
+                [Scope::Game, Scope::Default].into_iter().find_map(|at| {
+                    get(config, &key, at).map(|s| s.gamescope_args.clone()).filter(|a| !a.is_empty())
+                })
+            })
+            .unwrap_or_default();
+
+        let mut flip_log = None;
+        let mut flip_gamescope = None;
+        let mut commit: Option<Vec<String>> = None;
+
+        ui.horizontal_wrapped(|ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            let mut on = log.is_some();
+            if ui
+                .checkbox(&mut on, "Proton log")
+                .on_hover_text("PROTON_LOG=1: Proton writes $HOME/steam-<appid>.log, listed under Logs")
+                .changed()
+            {
+                flip_log = Some(on);
+            }
+            if let Some(o) = log {
+                ui.weak(scope_of(o));
+            }
+            ui.add_space(12.0);
+
+            let mut on = resolved.gamescope.is_some();
+            let gamescope = ui.add_enabled(found || on, egui::Checkbox::new(&mut on, "gamescope"));
+            let gamescope = if found || on {
+                gamescope.on_hover_text("run the game inside gamescope, outside every other wrapper")
+            } else {
+                gamescope.on_disabled_hover_text("gamescope is not on PATH")
+            };
+            if gamescope.changed() {
+                flip_gamescope = Some(on);
+            }
+            if let Some(r) = &resolved.gamescope {
+                ui.weak(scope_of(r.origin));
+            }
+            if found || resolved.gamescope.is_some() || !flags_now.is_empty() {
+                let text = self.flags.get_or_insert_with(|| flags_now.join(" "));
+                let field = ui.add(
+                    egui::TextEdit::singleline(text)
+                        .hint_text("-W 2560 -H 1440 -f")
+                        .desired_width(200.0),
+                );
+                if field.lost_focus() {
+                    commit = Some(text.split_whitespace().map(str::to_string).collect());
+                }
+                if !field.has_focus() && commit.is_none() {
+                    // Not being typed in, so it shows what the file says —
+                    // an undo or a scope change must not leave it stale.
+                    *text = flags_now.join(" ");
+                }
+            }
+        });
+
+        let mut changed = false;
+        if let Some(on) = flip_log {
+            set_proton_log(config, &key, self.scope, on);
+            changed = true;
+        }
+        if let Some(on) = flip_gamescope {
+            set_gamescope(config, &key, self.scope, on);
+            changed = true;
+        }
+        if let Some(flags) = commit
+            && flags != flags_now
+        {
+            set_gamescope_flags(config, &key, self.scope, flags);
+            changed = true;
+        }
+        changed
+    }
+
+    /// Which CPUs the game is kept on: what it gets now, one-click choices
+    /// built from this machine's caches and cores, the best N cores, a list
+    /// to type, and every CPU as a button grouped by the L3 it shares.
+    ///
+    /// The buttons edit what THIS game gets: with nothing set they start
+    /// from every CPU, so clicking one takes it away rather than leaving a
+    /// game on one CPU — the surprise a toggle that started empty would be.
+    fn cpus(&mut self, ui: &mut egui::Ui, config: &mut Config) -> bool {
+        use crate::engine::cpu_topology::{format_list, parse_list};
+        let key = self.key.clone();
+        let scope = self.scope;
+        let topo = self.topology.get_or_init(|| crate::engine::cpu_topology::read_topology(std::path::Path::new("/"))).clone();
+        let all = topo.all();
+        let resolved = config.resolve(&key).cpus;
+        let current: Option<Vec<usize>> = resolved.as_ref().and_then(|r| parse_list(&r.value));
+        let mut set: Option<Option<Vec<usize>>> = None;
+
+        ui.horizontal_wrapped(|ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            ui.label("CPUs");
+            match (&resolved, &current) {
+                (None, _) => {
+                    ui.weak(if all.is_empty() {
+                        "all".to_string()
+                    } else {
+                        format!("all {}", all.len())
+                    });
+                }
+                (Some(r), Some(list)) => {
+                    let decided = match r.origin {
+                        Origin::Game => Scope::Game.label(),
+                        Origin::Default => Scope::Default.label(),
+                    };
+                    ui.monospace(format_list(list));
+                    ui.weak(format!("{} of {} · {decided}", list.len(), all.len().max(list.len())));
+                    if ui.small_button(iconic(icon::X, "all of them")).on_hover_text("stop keeping it on some").clicked() {
+                        set = Some(None);
+                    }
+                }
+                (Some(r), None) => {
+                    ui.colored_label(ui.visuals().warn_fg_color, format!("{:?} is not a CPU list", r.value));
+                    if ui.small_button("clear").clicked() {
+                        set = Some(None);
+                    }
+                }
+            }
+        });
+
+        ui.horizontal_wrapped(|ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            for p in topo.presets() {
+                let on = current.as_deref() == Some(p.cpus.as_slice());
+                if ui.selectable_label(on, &p.label).on_hover_text(format_list(&p.cpus)).clicked() {
+                    set = Some(Some(p.cpus.clone()));
+                }
+            }
+            if !all.is_empty() {
+                ui.label("best");
+                ui.add(egui::DragValue::new(&mut self.best_n).range(1..=all.len()));
+                ui.label("cores");
+                if topo.has_smt() {
+                    ui.checkbox(&mut self.best_smt, "with SMT");
+                }
+                let best = topo.best(self.best_n, &all, self.best_smt);
+                if ui.button("use").on_hover_text(format_list(&best)).clicked() {
+                    set = Some(Some(best));
+                }
+            }
+            let text = self.cpus_typed.get_or_insert_with(|| current.as_deref().map(format_list).unwrap_or_default());
+            let field = ui.add(egui::TextEdit::singleline(text).hint_text("0-5,12-17").desired_width(110.0));
+            if field.lost_focus() {
+                let typed = self.cpus_typed.take().unwrap_or_default();
+                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    if typed.trim().is_empty() {
+                        set = Some(None);
+                    } else if let Some(list) = parse_list(&typed) {
+                        set = Some(Some(list));
+                    } else {
+                        self.refused = Some(format!("{typed:?} is not a CPU list like 0-5,12-17"));
+                    }
+                }
+            } else if !field.has_focus() {
+                // Follow the setting while nobody is typing in it.
+                self.cpus_typed = None;
+            }
+        });
+
+        // Every CPU, one row per L3 group, SMT siblings beside each other.
+        if !topo.l3.is_empty() && topo.cpus.len() <= 256 {
+            let base = current.clone().unwrap_or_else(|| all.clone());
+            for (gi, group) in topo.l3.iter().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    let whole = group.cpus.iter().all(|c| base.contains(c));
+                    if ui
+                        .selectable_label(whole, format!("L3 {gi}"))
+                        .on_hover_text("this group alone; again for every CPU")
+                        .clicked()
+                    {
+                        set = Some(if current.as_deref() == Some(group.cpus.as_slice()) { None } else { Some(group.cpus.clone()) });
+                    }
+                    let mut cores: Vec<&crate::engine::cpu_topology::Cpu> =
+                        topo.cpus.iter().filter(|c| group.cpus.contains(&c.id)).collect();
+                    cores.sort_by_key(|c| (c.core, c.id));
+                    for c in cores {
+                        let on = base.contains(&c.id);
+                        let hover = match c.rank {
+                            Some(r) => format!("CPU {}, core {} (rank {r})", c.id, c.core),
+                            None => format!("CPU {}, core {}", c.id, c.core),
+                        };
+                        if ui
+                            .selectable_label(on, egui::RichText::new(format!("{:>2}", c.id)).monospace())
+                            .on_hover_text(hover)
+                            .clicked()
+                        {
+                            let mut next = base.clone();
+                            if on {
+                                next.retain(|x| *x != c.id);
+                            } else {
+                                next.push(c.id);
+                            }
+                            next.sort_unstable();
+                            set = Some(if next.is_empty() || next == all { None } else { Some(next) });
+                        }
+                    }
+                });
+            }
+        }
+
+        match set {
+            Some(choice) => {
+                let target = if resolved.as_ref().is_some_and(|r| r.origin == Origin::Default) && choice.is_none() {
+                    // "All of them" undoes the scope that decided it.
+                    Scope::Default
+                } else {
+                    scope
+                };
+                set_cpus(config, &key, target, choice.as_deref());
+                self.cpus_typed = None;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The words in front of the game's command: the other half of
+    /// `args`, and what `stlx logi-launch %command%` does in Steam's launch
+    /// options, kept per game instead.
+    ///
+    /// **Not additive, unlike `args`:** a game's list replaces every game's
+    /// (see `Settings::wrappers`), so when both exist the replaced one says
+    /// so rather than looking as if it ran.
+    fn wrappers(&mut self, ui: &mut egui::Ui, config: &mut Config) -> bool {
+        let key = self.key.clone();
+        let scope = self.scope;
+        let mut remove: Option<(Scope, usize)> = None;
+        let mut add: Option<Vec<String>> = None;
+        let lists: Vec<(Scope, Vec<String>)> = [Scope::Default, Scope::Game]
+            .into_iter()
+            .map(|at| (at, get(config, &key, at).map(|s| s.wrappers.clone()).unwrap_or_default()))
+            .filter(|(_, w)| !w.is_empty())
+            .collect();
+        let game_has_own = lists.iter().any(|(at, _)| *at == Scope::Game);
+
+        ui.horizontal_wrapped(|ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            ui.label("before the game's command");
+            for (at, words) in &lists {
+                ui.weak(at.label());
+                for (i, word) in words.iter().enumerate() {
+                    let shown = crate::engine::commands::quote(word);
+                    if ui
+                        .small_button(iconic(icon::X, &shown))
+                        .on_hover_text(format!("take it back out, for {}", at.label()))
+                        .clicked()
+                    {
+                        remove = Some((*at, i));
+                    }
+                }
+                if *at == Scope::Default && game_has_own {
+                    ui.weak("(not used: this game's list replaces it)");
+                }
+            }
+            if lists.is_empty() {
+                ui.weak("nothing — what `mangohud %command%` puts in Steam's launch options");
+            }
+        });
+
+        ui.horizontal_wrapped(|ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            ui.label("add");
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut self.adding_wrapper)
+                    .hint_text("gamemoderun")
+                    .desired_width(220.0),
+            );
+            let text = self.adding_wrapper.trim().to_string();
+            let words: Vec<String> = text.split_whitespace().map(str::to_string).collect();
+            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+
+            // The same question `args` asks, for the same reason: a path with
+            // a space in it and a program with a flag look identical here.
+            if words.len() > 1 {
+                if ui
+                    .button(format!("as {} words", words.len()))
+                    .on_hover_text(words.join("   "))
+                    .clicked()
+                {
+                    add = Some(words.clone());
+                }
+                if ui.button("as one word").on_hover_text(&text).clicked() {
+                    add = Some(vec![text.clone()]);
+                }
+                ui.weak(format!("for {}", scope.label()));
+            } else {
+                let set = ui.add_enabled(
+                    !text.is_empty(),
+                    egui::Button::new(format!("add for {}", scope.label())),
+                );
+                if set.clicked() || (entered && !text.is_empty()) {
+                    add = Some(vec![text.clone()]);
+                }
+            }
+        });
+
+        let mut changed = false;
+        if let Some((at, i)) = remove {
+            remove_wrapper(config, &key, at, i);
+            changed = true;
+        }
+        if let Some(words) = add {
+            add_wrappers(config, &key, scope, &words);
+            self.adding_wrapper.clear();
+            changed = true;
+        }
+        changed
+    }
+
+    fn args(&mut self, ui: &mut egui::Ui, config: &mut Config) -> bool {
+        let key = self.key.clone();
+        let scope = self.scope;
+        let mut remove: Option<(Scope, usize)> = None;
+        let mut add: Option<Vec<String>> = None;
+
+        ui.horizontal_wrapped(|ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            ui.label("after the game's command");
+            let mut any = false;
+            // In the order they are applied: every game's, then this game's.
+            for at in [Scope::Default, Scope::Game] {
+                let args = get(config, &key, at).map(|s| s.args.clone()).unwrap_or_default();
+                if args.is_empty() {
+                    continue;
+                }
+                any = true;
+                ui.weak(at.label());
+                for (i, arg) in args.iter().enumerate() {
+                    let shown = crate::engine::commands::quote(arg);
+                    if ui
+                        .small_button(iconic(icon::X, &shown))
+                        .on_hover_text(format!("take it back out, for {}", at.label()))
+                        .clicked()
+                    {
+                        remove = Some((at, i));
+                    }
+                }
+            }
+            if !any {
+                ui.weak("nothing — what `%command% -dx11` adds in Steam's launch options");
+            }
+        });
+
+        ui.horizontal_wrapped(|ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            ui.label("add");
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut self.adding_arg)
+                    .hint_text("-dx11")
+                    .desired_width(220.0),
+            );
+            let text = self.adding_arg.trim().to_string();
+            let words: Vec<String> = text.split_whitespace().map(str::to_string).collect();
+            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+
+            if words.len() > 1 {
+                if ui.button("as one argument").on_hover_text(&text).clicked() {
+                    add = Some(vec![text.clone()]);
+                }
+                if ui
+                    .button(format!("as {} arguments", words.len()))
+                    .on_hover_text(words.join("   "))
+                    .clicked()
+                {
+                    add = Some(words.clone());
+                }
+                ui.weak(format!("for {}", scope.label()));
+            } else {
+                let set = ui.add_enabled(
+                    !text.is_empty(),
+                    egui::Button::new(format!("add for {}", scope.label())),
+                );
+                // Enter only where there is nothing to decide.
+                if set.clicked() || (entered && !text.is_empty()) {
+                    add = Some(vec![text.clone()]);
+                }
+            }
+        });
+
+        let mut changed = false;
+        if let Some((at, i)) = remove {
+            remove_arg(config, &key, at, i);
+            changed = true;
+        }
+        if let Some(args) = add {
+            add_args(config, &key, scope, &args);
+            self.adding_arg.clear();
+            changed = true;
+        }
         changed
     }
 
@@ -712,22 +1385,39 @@ fn side_buttons(
     // are one button because they are one operation — off is the other value
     // being nothing.
     let label = match &other {
-        Some(v) => format!("use {}", shown(v)),
-        None => "set aside".to_string(),
+        Some(v) => iconic(icon::ARROW_U_UP_LEFT, &format!("use {}", button_sized(&shown(v)))),
+        None => iconic(icon::PAUSE_CIRCLE, "set aside"),
     };
     let hover = match &other {
-        Some(_) => "swap this with the value set aside",
-        None => "keep the value but stop applying it",
+        Some(v) => format!("swap this with the value set aside: {}", shown(v)),
+        None => "keep the value but stop applying it".to_string(),
     };
     if ui.small_button(label).on_hover_text(hover).clicked() {
         pending.push(Action::Swap(scope, key.to_string()));
     }
     if ui
-        .small_button("remove")
+        .small_button(iconic(icon::TRASH, "remove"))
         .on_hover_text("delete it, both values")
         .clicked()
     {
         pending.push(Action::Unset(scope, key.to_string()));
+    }
+}
+
+/// A value short enough to name a button, keeping its END.
+///
+/// That button's width is part of the width the whole actions column is sized
+/// to (see `rows`), so one long set-aside path would push every value on the
+/// list aside. The end, because the end of a path is the part that names it —
+/// `…\logi-tf-relay.exe`, not `c:\users\me\...`. The whole value is in the
+/// button's hover text.
+fn button_sized(v: &str) -> String {
+    const KEEP: usize = 28;
+    let n = v.chars().count();
+    if n <= KEEP {
+        v.to_string()
+    } else {
+        std::iter::once('…').chain(v.chars().skip(n - (KEEP - 1))).collect()
     }
 }
 
@@ -760,7 +1450,12 @@ fn details_toggle(
     let open = expanded.contains(h.name);
     ui.horizontal(|ui| {
         ui.label("     ");
-        if ui.small_button(if open { "less" } else { "more" }).clicked() {
+        let label = if open {
+            iconic(icon::CARET_DOWN, "less")
+        } else {
+            iconic(icon::CARET_RIGHT, "more")
+        };
+        if ui.small_button(label).clicked() {
             if open {
                 expanded.remove(h.name);
             } else {
@@ -768,12 +1463,12 @@ fn details_toggle(
             }
         }
     });
-    if open {
+    reveal(ui, ("more", h.name), open, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label("     ");
             ui.add(egui::Label::new(egui::RichText::new(details).weak()).wrap());
         });
-    }
+    });
 }
 
 /// What an empty value should start as, so the widget opens in a usable state
@@ -791,6 +1486,47 @@ fn default_value(kind: &Kind) -> String {
 ///
 /// Free text is reachable for every kind, because the vocabularies here are
 /// other people's and ours can only ever be a snapshot of them.
+/// The tokens in pasted text, for a comma-separated variable like `DXVK_HUD`.
+///
+/// Takes the forms people actually copy: a value (`fps,gpuload`), an
+/// assignment (`DXVK_HUD=fps,gpuload`), a list with spaces, and the option
+/// list from DXVK's README (`` - `fps`: Shows the current frame rate. ``),
+/// whose words are in backticks. The paste arrives on one line — a one-line
+/// field turns newlines into spaces — so backticks are the only structure
+/// left to read, and when there are any, only what they quote counts.
+///
+/// Kept: anything in `vocabulary`, a lowercase word of two letters or more,
+/// and `word=number`. That drops the README's prose, its placeholders
+/// (`scale=x`, `x`) and the variable's own name, and keeps a new HUD item
+/// this list has not heard of yet.
+pub fn paste_tokens(text: &str, vocabulary: &[&str]) -> Vec<String> {
+    let quoted: Vec<&str> = text.split('`').skip(1).step_by(2).collect();
+    let pieces: Vec<&str> = if quoted.is_empty() {
+        text.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).collect()
+    } else {
+        quoted
+    };
+    let word = |w: &str| w.len() >= 2 && w.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') && w.starts_with(|c: char| c.is_ascii_lowercase());
+    let mut out: Vec<String> = Vec::new();
+    for piece in pieces {
+        let piece = piece.trim().trim_matches(|c| c == '"' || c == '\'' || c == ':' || c == '.');
+        // `DXVK_HUD=fps,gpuload`: the name goes, the value splits further.
+        let value = match piece.split_once('=') {
+            Some((name, rest)) if !name.is_empty() && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') => rest,
+            _ => piece,
+        };
+        for t in value.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+            let keep = vocabulary.contains(&t)
+                || word(t)
+                || t.split_once('=').is_some_and(|(k, v)| word(k) && v.parse::<f32>().is_ok());
+            if keep && !out.iter().any(|o| o == t) {
+                out.push(t.to_string());
+            }
+        }
+    }
+    out
+}
+
 fn value_widget(ui: &mut egui::Ui, id: &str, kind: Option<&Kind>, value: &mut String) -> bool {
     match kind {
         Some(Kind::Toggle) => {
@@ -819,7 +1555,8 @@ fn value_widget(ui: &mut egui::Ui, id: &str, kind: Option<&Kind>, value: &mut St
         }
         Some(Kind::TokenList(vocabulary)) => {
             let mut selected: Vec<String> = tokens(value).iter().map(|t| t.to_string()).collect();
-            let mut changed = false;
+            let mut ticked = false;
+            let mut typed = false;
             ui.vertical(|ui| {
                 ui.horizontal_wrapped(|ui| {
                     for token in *vocabulary {
@@ -829,20 +1566,50 @@ fn value_widget(ui: &mut egui::Ui, id: &str, kind: Option<&Kind>, value: &mut St
                             if on {
                                 selected.push(token.to_string());
                             }
-                            changed = true;
+                            ticked = true;
                         }
                     }
                 });
                 // The vocabulary is a shortcut, never a fence: DXVK gains HUD
                 // items faster than this list will.
+                //
+                // **The text wins on the frame it changes.** The boxes were
+                // rebuilt into the value on ANY change, the field's included,
+                // so with one box ticked every keystroke and every paste was
+                // replaced by the old ticks a frame later: the field looked
+                // editable and was not.
+                let before = value.clone();
+                let pasted: Option<String> = ui.input(|i| {
+                    i.events.iter().find_map(|e| match e {
+                        egui::Event::Paste(t) => Some(t.clone()),
+                        _ => None,
+                    })
+                });
                 if ui.text_edit_singleline(value).changed() {
-                    changed = true;
+                    typed = true;
+                    // Only a paste is cleaned up. Typing is left alone, or
+                    // the comma just typed would vanish before the next word.
+                    if let Some(paste) = pasted {
+                        let mut got = paste_tokens(&paste, vocabulary);
+                        if !got.is_empty() {
+                            // Added to what was there, unless the paste
+                            // replaced it (select all, then paste).
+                            if value.contains(before.as_str()) {
+                                let mut kept: Vec<String> =
+                                    tokens(&before).iter().map(|t| t.to_string()).collect();
+                                got.retain(|t| !kept.contains(t));
+                                kept.extend(got);
+                                got = kept;
+                            }
+                            *value = got.join(",");
+                        }
+                    }
                 }
             });
-            if changed && !selected.is_empty() {
+            if ticked && !typed {
                 *value = selected.join(",");
             }
-            changed
+            ticked || typed
         }
         Some(Kind::OpenTokenList(presets)) => {
             let mut changed = false;
@@ -872,6 +1639,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_pasted_hud_list_becomes_its_tokens() {
+        let vocab = crate::hints::lookup("DXVK_HUD")
+            .and_then(|h| match h.kind {
+                Kind::TokenList(v) => Some(v),
+                _ => None,
+            })
+            .unwrap();
+        // The forms people copy: a value, an assignment, a list with spaces.
+        assert_eq!(paste_tokens("fps,gpuload", vocab), ["fps", "gpuload"]);
+        assert_eq!(paste_tokens("DXVK_HUD=fps,frametimes,scale=1.5", vocab), ["fps", "frametimes", "scale=1.5"]);
+        assert_eq!(paste_tokens(" fps, memory  gpuload\n", vocab), ["fps", "memory", "gpuload"]);
+        // DXVK's README, flattened onto one line as a one-line field does:
+        // the backticked words count, the prose and the placeholders do not.
+        let readme = "The `DXVK_HUD` environment variable controls a HUD. It accepts a comma-separated \
+            list of the following options: - `devinfo`: Displays the name of the GPU. - `fps`: Shows \
+            the current frame rate. - `allocations`: Shows detailed memory chunk suballocation info. \
+            - `scale=x`: Scales the HUD by a factor of `x` (e.g. `1.5`)";
+        assert_eq!(paste_tokens(readme, vocab), ["devinfo", "fps", "allocations"]);
+        // Nothing recognisable: nothing, so the field keeps what was pasted.
+        assert!(paste_tokens("Hello World", vocab).is_empty());
+    }
+
+    #[test]
     fn a_name_being_typed_keeps_the_space_that_was_just_pressed() {
         // Reported as "the controller input box does not seem to be accepting
         // spaces". It was accepting them: the field wrote the TRIMMED value
@@ -890,6 +1680,104 @@ mod tests {
         // backspace would leave a gate waiting for a device called "".
         assert_eq!(still_typing("   ", true), None);
         assert_eq!(still_typing("", false), None);
+    }
+
+    #[test]
+    fn wrapper_words_go_on_in_order_come_off_by_position_and_lose_the_tilde() {
+        let home = std::env::var("HOME").unwrap();
+        let mut c = Config::new();
+        add_wrappers(&mut c, "440", Scope::Game, &["~/bin/wrap".into(), "--arg1".into(), "val1".into()]);
+        add_wrappers(&mut c, "440", Scope::Game, &["mangohud".into()]);
+        assert_eq!(
+            c.games["440"].wrappers,
+            [format!("{}/bin/wrap", home.trim_end_matches('/')), "--arg1".into(), "val1".into(), "mangohud".to_string()],
+            "a `~` stored as typed would reach exec as a literal directory name"
+        );
+        // And the launch gets them in front, in that order.
+        let r = c.resolve("440").wrappers.unwrap();
+        assert_eq!(r.value.len(), 4);
+
+        remove_wrapper(&mut c, "440", Scope::Game, 1);
+        assert_eq!(c.games["440"].wrappers[1], "val1");
+        for _ in 0..3 {
+            remove_wrapper(&mut c, "440", Scope::Game, 0);
+        }
+        assert!(!c.games.contains_key("440"), "the last one out takes the game's table with it");
+    }
+
+    #[test]
+    fn a_cpu_list_is_stored_the_way_the_kernel_writes_it_and_cleared_without_trace() {
+        let mut c = Config::new();
+        set_cpus(&mut c, "440", Scope::Game, Some(&[0, 1, 2, 3, 4, 5, 12, 13, 14, 15, 16, 17]));
+        assert_eq!(c.games["440"].cpus.as_deref(), Some("0-5,12-17"));
+        set_cpus(&mut c, "440", Scope::Game, None);
+        assert!(!c.games.contains_key("440"));
+    }
+
+    #[test]
+    fn arguments_come_off_by_position_and_take_the_empty_table_with_them() {
+        let mut c = Config::new();
+        add_args(&mut c, "440", Scope::Game, &["-param".into(), "a".into()]);
+        add_args(&mut c, "440", Scope::Game, &["-param".into(), "b".into()]);
+        assert_eq!(c.games["440"].args, ["-param", "a", "-param", "b"]);
+
+        // The SECOND `-param`, which removing by value could not have named.
+        remove_arg(&mut c, "440", Scope::Game, 2);
+        assert_eq!(c.games["440"].args, ["-param", "a", "b"]);
+
+        for _ in 0..3 {
+            remove_arg(&mut c, "440", Scope::Game, 0);
+        }
+        assert!(!c.games.contains_key("440"), "no `[games.440]` left saying it was configured");
+        // Out of range is nothing, not a panic.
+        remove_arg(&mut c, "440", Scope::Game, 7);
+        assert!(!c.games.contains_key("440"));
+    }
+
+    #[test]
+    fn a_quick_switch_lands_on_the_picked_scope_unless_that_changes_nothing() {
+        let mut c = Config::new();
+        assert_eq!(set_gamescope(&mut c, "440", Scope::Default, true), Scope::Default);
+        c.defaults.gamescope_args = vec!["-f".into()];
+
+        // Off for this game, under every game's on: a `false` is needed.
+        assert_eq!(set_gamescope(&mut c, "440", Scope::Game, false), Scope::Game);
+        assert_eq!(c.games["440"].gamescope, Some(false));
+        assert_eq!(c.defaults.gamescope, Some(true), "every game is left alone");
+        assert!(c.resolve("440").gamescope.is_none());
+
+        // On for every game would change nothing here, so it lands on the game.
+        assert_eq!(set_gamescope(&mut c, "440", Scope::Default, true), Scope::Game);
+        assert_eq!(c.resolve("440").gamescope.unwrap().value, ["-f"], "every game's flags");
+
+        // Off for every game, where every game turned it on: no `false` left.
+        c.games.remove("440");
+        assert_eq!(set_gamescope(&mut c, "440", Scope::Default, false), Scope::Default);
+        assert_eq!(c.defaults.gamescope, None);
+        assert_eq!(c.defaults.gamescope_args, ["-f"], "flags survive the switch");
+    }
+
+    #[test]
+    fn the_proton_log_switch_is_the_variable() {
+        let mut c = Config::new();
+        set_proton_log(&mut c, "440", Scope::Game, true);
+        assert_eq!(c.games["440"].env["PROTON_LOG"], "1");
+        set_proton_log(&mut c, "440", Scope::Game, false);
+        assert!(!c.games.contains_key("440"), "off is gone, not PROTON_LOG=0");
+
+        c.defaults.env.insert("PROTON_LOG".into(), "1".into());
+        set_proton_log(&mut c, "440", Scope::Game, false);
+        assert_eq!(c.games["440"].env["PROTON_LOG"], "0", "off for this game only");
+        assert_eq!(c.defaults.env["PROTON_LOG"], "1");
+    }
+
+    #[test]
+    fn a_controller_is_hidden_and_shown_with_the_same_press() {
+        let mut c = Config::new();
+        assert!(toggle_hidden(&mut c, "440", Scope::Game, "0x044f/0xb687"));
+        assert_eq!(c.games["440"].hide_devices, ["0x044f/0xb687"]);
+        assert!(!toggle_hidden(&mut c, "440", Scope::Game, "0x044F/0xB687"), "same device, other case");
+        assert!(!c.games.contains_key("440"));
     }
 
     #[test]
@@ -1093,24 +1981,29 @@ mod tests {
     }
 
     #[test]
-    fn no_widget_label_needs_a_glyph_the_font_may_not_have() {
-        // Twice now a label has rendered as an empty box: `▾` and then `→`.
-        // egui's default font is a narrow set, and there is no way to find
-        // this out except by looking at a screenshot — so the rule is ASCII
-        // in anything a widget draws.
+    fn no_widget_label_needs_a_glyph_the_fonts_do_not_have() {
+        // Twice a label rendered as an empty box: `▾` and then `→`. The rule
+        // that followed was ASCII only. With an icon font loaded the rule is
+        // what it always meant — every character has a glyph somewhere — and
+        // now it is asked of the fonts rather than assumed from the alphabet.
         for label in [
-            Scope::Game.label(),
-            Scope::Default.label(),
-            &format!("to {}", Scope::Game.other().label()),
-            "remove",
-            "why?",
-            "less",
+            Scope::Game.label().to_string(),
+            Scope::Default.label().to_string(),
+            iconic(icon::ARROW_RIGHT, &format!("to {}", Scope::Game.other().label())),
+            iconic(icon::PAUSE_CIRCLE, "set aside"),
+            iconic(icon::ARROW_U_UP_LEFT, "use 1"),
+            iconic(icon::TRASH, "remove"),
+            iconic(icon::CARET_RIGHT, "why?"),
+            iconic(icon::CARET_DOWN, "less"),
+            iconic(icon::CARET_RIGHT, "more"),
         ] {
             assert!(
-                label.is_ascii(),
-                "{label:?} uses a character the default font may not have"
+                crate::render::gui::drawable(&label),
+                "{label:?} has a character no loaded font can draw"
             );
         }
+        // And the check can fail: the very glyph that came out as a box.
+        assert!(!crate::render::gui::drawable("▾"), "`▾` should be missing, or this proves nothing");
     }
 
     #[test]

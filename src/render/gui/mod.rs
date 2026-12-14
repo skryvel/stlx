@@ -155,6 +155,9 @@ pub(crate) enum Act {
     Wrap(String),
     /// Run a reconstructed command. `Review` only — see `perform`.
     Run(String),
+    /// Hide a controller (`None`: for this game), or stop hiding it from the
+    /// scope that does. See `engine::hide_devices`.
+    Hide(String, Option<crate::render::edit::Scope>),
 }
 
 /// What came back out of the window.

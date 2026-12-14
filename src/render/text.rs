@@ -175,6 +175,10 @@ pub fn render(snap: &Snapshot) -> String {
     if let Some(sp) = &snap.commands.straight_proton {
         let _ = writeln!(o, "  outside steam{}", if snap.commands.approximate { " (unverified)" } else { "" });
         let _ = writeln!(o, "    {sp}");
+        let _ = writeln!(o, "  with its variables");
+        for line in crate::engine::commands::with_env(&snap.env, sp).0.lines() {
+            let _ = writeln!(o, "    {line}");
+        }
     }
     if let Some(sh) = &snap.commands.shell_into_prefix {
         let _ = writeln!(o, "  into the prefix");

@@ -258,11 +258,11 @@ impl eframe::App for Gate {
 
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if ui.button("  Continue anyway  ").clicked() {
+                    if ui.button(iconic_wide(icon::PLAY, "Continue anyway")).clicked() {
                         self.outcome.set(WaitOutcome::ContinueAnyway);
                         ui.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
-                    if ui.button("  Cancel  ").clicked() {
+                    if ui.button(iconic_wide(icon::X, "Cancel")).clicked() {
                         self.outcome.set(WaitOutcome::Cancel);
                         ui.send_viewport_cmd(egui::ViewportCommand::Close);
                     }

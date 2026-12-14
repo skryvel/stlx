@@ -138,6 +138,46 @@ rather than an appid, since `0` is not an identity:
 stlx games             # everything recorded, and the key to pass to last/diff
 ```
 
+### Or put something in front of the game
+
+stlx does not have to be the last thing before the game. Anything between it and
+`%command%` is passed through untouched, arguments and all:
+
+```
+stlx ~/bin/wrapper --arg1 val1 %command%
+stlx --wait-vr ~/bin/wrapper --arg1 val1 %command%
+```
+
+Flag scanning stops at the first argument that is not one of ours, so a wrapper's
+own `--arg1` is never mistaken for a flag stlx should have eaten — and neither are
+the game's. The wrapper may be an absolute path, a relative one, `~/…`, or a bare
+name on your `PATH`. Steam does not put launch options through a shell, so the
+tilde arrives here intact and stlx expands it rather than failing on it.
+
+Two things to know. A **mode name wins over a program of the same name** — `stlx
+diff` is stlx's diff, so spell the program as a path if you mean `/usr/bin/diff`.
+And a **gate flag takes the bare word after it as its own**: in `stlx --wait-input
+mangohud %command%`, `mangohud` reads as a device name, because nothing in the
+argument says otherwise. Write the wrapper as a path and the ambiguity goes away.
+
+**A wrapper runs before the window does.** stlx moves itself in behind Steam's
+reaper so that Steam's Stop can reach the inspector, and everything ahead of the
+reaper — including your wrapper — starts first. So a wrapper with side effects
+has already had them by the time you are looking at the report, and Cancel does
+not undo them.
+
+That is deliberate. The alternative, running the wrapper after the window, was
+tried and reverted: below the reaper, anything a wrapper leaves running in the
+background is adopted by it and waited for, which keeps Steam's library entry
+green after the game has exited and out of reach of Stop. Measured with a 1s
+game and a wrapper leaking one 5s background job: below the reaper the launch
+took 5.00s to let go, above it 1.00s. A wrapper that starts early is visible;
+a game Steam will not let go of is not. If your wrapper should only act on a
+real launch, give it its own check rather than relying on stlx's ordering.
+
+The report shows the command it ended up with, so you can check the chain is what
+you meant before anything runs.
+
 ### In the window
 
 Every value has a menu, on left click or right: copy it, copy the whole line,
@@ -156,6 +196,16 @@ works on the prefix first, and a downgrade means it builds a new one. On request
 it will also read the graphics DLLs and say which are DXVK, VKD3D-Proton or
 wine's own — the substitution is invisible from the path, since they all live
 where wine's would.
+
+**Commands** lists the launch three ways: as Steam ran it, outside Steam, and
+outside Steam *with its variables*, ready to paste into a terminal. That last one
+carries what the launch has and a terminal does not: everything config, the launch
+options and Steam set, plus the variables Steam's client hands every game in
+namespaces stlx knows change how a game runs — `SDL_`, `PROTON_`, `DXVK_`, `MESA_`
+and the rest, so `SDL_GAMECONTROLLER_IGNORE_DEVICES` comes along. Your desktop
+session's own (`PATH`, `DISPLAY`) stays out, since the terminal has those already.
+Secrets are left out rather than pasted as placeholders, and a comment above the
+command says how many.
 
 ### Handing off to another tool
 
@@ -345,14 +395,20 @@ The window's own buttons are three answers to one question, and they stay three:
 
 - **Run** — the game starts and stlx gets out of the way.
 - **Run and watch** — the game starts and stlx stays open beside it.
-- **Run as Steam would** — the original command and environment, with nothing
-  stlx does applied. The one-press answer to "is it my settings or the game".
+- **Run original** — bypasses stlx: the original command and environment, with
+  nothing stlx does applied. The one-press answer to "is it my settings or the game".
 
-The watching window closes itself a minute after the game ends, and says so
-while it counts — **Steam counts the game as running for as long as stlx is**,
-so a window left open is a library entry that reads "Playing". Anything you do
-in the window stops the countdown, and it asks for the foreground when the game
-ends so it is not forgotten in the first place.
+The watching window stays open after the game ends, and asks for the foreground
+so it is not forgotten: **Steam counts the game as running for as long as stlx
+is**, so the library reads "Playing" until you close it.
+
+Once the game has ended, the window also lists anything the launch left running,
+in warning colour: every process that carries the game's Steam id
+(`SteamGameId`) or runs in its wine prefix (`WINEPREFIX`). A process like that
+is the usual reason Steam still says "Playing" after every window is closed. A
+wine process attached to the prefix keeps the prefix's wine server up, and Steam
+waits for that server. **Stop them** asks each one to close, as Steam's own Stop
+does. The list is read again every two seconds, so it empties as things exit.
 
 ![Two settings, one applying and one set aside](docs/img/settings.png)
 
@@ -378,6 +434,69 @@ Where a fact has a variable that would change it, the row that reports the fact
 offers it. The overlay section says whether MangoHud's Vulkan layer is installed
 and, if it is, will set `MANGOHUD=1` for you — the offer appears only when it
 would actually work.
+
+### Two switches at the top
+
+**Proton log** and **gamescope** sit above the list of variables, because they
+are what you reach for first when a game misbehaves. The log is `PROTON_LOG=1`,
+a variable like any other, and shows in the list once set. gamescope runs the game
+inside itself, outside every other wrapper so that MangoHud and the like still
+hook the game, and its flags go in the box beside it (`-W 2560 -H 1440 -f`).
+Turning it off keeps the flags. It is offered only when gamescope is on `PATH`,
+and a launch that already has gamescope in its launch options does not get a
+second one inside it.
+
+Each box shows what this game gets and names the scope deciding it. A click
+writes to the scope picked above, unless that would change nothing for this game,
+such as turning something on for every game while this game turns it off. Then it
+writes to this game instead.
+
+### Commands in front of the game's
+
+**before the game's command** in Settings is what `mangohud %command%` or
+`~/bin/wrapper --flag %command%` does in Steam's launch options, kept per game. Each
+word is its own entry, and text with a space asks whether it is several words or
+one, as arguments do. A leading `~/` becomes your home directory when it is added,
+since nothing later would expand it. Unlike arguments, a game's list replaces every
+game's rather than adding to it; the line says so when both exist.
+
+```toml
+[games.1066890]
+wrappers = ["/home/you/.local/bin/logi-launch"]
+```
+
+### Arguments after the game's command
+
+The other half of a Steam launch-options line. Variables go in front of
+`%command%`; arguments like `-dx11` go after it, and Settings has a line for them:
+
+```toml
+[games.813780]
+args = ["-dx11", "C:\\My Games\\custom.ini"]
+```
+
+One entry per argument, so a path with spaces needs no quoting. Type text with a
+space in it and the window asks whether it is one argument or several, rather than
+guessing. Arguments add up: every game's come first, then this game's. They land
+at the very end of the command, after anything Steam's own launch options put there.
+
+### Hiding a controller from a game
+
+A game that binds the wrong device — the throttle as steering, a pad that steals
+input from the wheel — can be told the device is not there. Click the device in
+**Input devices** and pick *hide it from this game*. The same entry shows it again.
+
+It is a setting, like a wrapper: kept per game, undoable, and applied to the launch
+the window is holding. stlx adds the device's USB id (`0x044f/0xb687`) to
+`SDL_GAMECONTROLLER_IGNORE_DEVICES`, after whatever Steam already put there. Despite
+the name, Proton's Wine checks that list on every path a controller takes in — SDL,
+hidraw and evdev — so the game sees the device through no API at all: not
+DirectInput, not XInput, not raw HID.
+
+Two Proton modes empty the list before Wine reads it: SDL input
+(`PROTON_USE_SDL`), and Wayland when Steam Input is off for the game. A hidden
+device's row warns when the launch is in either. Two identical sticks share an id,
+so they hide together.
 
 ### Sending the sound somewhere else
 
@@ -502,3 +621,9 @@ Published as-is, for people comfortable reading a bug report. The engine is test
 against launches recorded from real games — the whole correctness surface is
 `(argv, environ, filesystem) -> snapshot`, so the tests need no Steam, no GPU and
 no game. There is no support promise, and the interface may change.
+
+**Versions.** The minor version rises with every change you could notice — a new
+setting, a changed button, a fixed launch — and the patch version with fixes too
+small to name. `stlx --version` says which build a launch option points at, which
+matters when it points at a build directory. CI builds both artifacts and runs
+every test and clippy on each push (`.github/workflows/ci.yml`, Linux).

@@ -15,6 +15,8 @@ pub mod gpu;
 pub mod helpers;
 pub mod identity;
 pub mod input;
+pub mod cpu_topology;
+pub mod hide_devices;
 pub mod input_devices;
 pub mod kernel;
 pub mod launchopts;

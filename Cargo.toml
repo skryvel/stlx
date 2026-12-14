@@ -1,6 +1,6 @@
 [package]
 name = "stlx"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 
 [dependencies]
@@ -11,6 +11,11 @@ eframe = { version = "0.36.1", optional = true }
 # proper does not have — a `Grid` cannot align columns it has not measured, and
 # measuring every row means painting every row.
 egui_extras = { version = "0.36.1", default-features = false, optional = true }
+# An icon font, and nothing else: its only dependency is egui itself, and the
+# default feature is the one weight used here. egui's own font ships a narrow
+# glyph set — `▾` and `→` both came out as empty boxes — so until this every
+# arrow in the window had to be spelled out as a word.
+egui-phosphor = { version = "0.14.0", optional = true }
 keyvalues-parser = "0.2.4"
 # Only for signal handling: Steam's Stop button has nothing to reach while the
 # inspector window is open (see src/signals.rs), and std exposes no way to
@@ -27,7 +32,7 @@ toml = "1.1.4"
 # static musl binary cannot dlopen, so a static build WITH the gui feature
 # compiles and then fails at runtime. Better to exclude it deliberately.
 default = ["gui"]
-gui = ["dep:eframe", "dep:egui_extras"]
+gui = ["dep:eframe", "dep:egui_extras", "dep:egui-phosphor"]
 
 [profile.release]
 strip = true

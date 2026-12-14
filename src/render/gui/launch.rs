@@ -122,6 +122,12 @@ fn starter(path: &std::path::Path) -> Vec<u8> {
 /// systemd, no user bus — it falls back to the old way, which still opens the
 /// program and only leaves the bookkeeping wrong.
 pub(crate) fn start_outside(program: &str, args: &[&str], envs: &[(&str, String)]) -> (bool, String) {
+    // The program as asked for, not the `systemd-run` scaffolding below it:
+    // the scaffolding is ours and changes with what is installed, while this
+    // is the thing somebody clicked.
+    let whole: Vec<&str> = std::iter::once(program).chain(args.iter().copied()).collect();
+    crate::trace::command("starting outside Steam's tree", &whole);
+
     if let Some(runner) = which("systemd-run") {
         let mut command = std::process::Command::new(runner);
         command.args(["--user", "--collect", "--quiet", "--"]);
@@ -186,6 +192,7 @@ pub(crate) fn detach(command: &mut std::process::Command) {
 }
 
 pub(crate) fn run_detached(command: &str) -> (bool, String) {
+    crate::trace::command("running", &["sh", "-c", command]);
     let mut sh = std::process::Command::new("sh");
     sh.arg("-c").arg(command);
     detach(&mut sh);

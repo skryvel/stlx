@@ -77,9 +77,27 @@ pub(crate) enum Value {
     /// Not a `Var`: a wrapper is not set to a value, it is in the list or it
     /// is not, so there is one command and it goes both ways.
     Wrap { program: String, applied: bool },
+    /// A game controller by its `0xVVVV/0xPPPP`, and the settings scope that
+    /// hides it, if one does. See `engine::hide_devices`.
+    Device { id: String, hidden: Option<crate::render::edit::Scope> },
 }
 
 impl Row {
+    /// Whether a command on this row writes stlx's settings: a variable that
+    /// can be promoted, swapped or removed, a wrapper, a controller to hide.
+    ///
+    /// What earns the coloured underline (`widgets::settable_mark`). Every
+    /// value has a menu, so the menu cannot be what marks these; the mark
+    /// says "this one you can change", which a read-only report otherwise
+    /// gives no sign of.
+    pub(crate) fn configurable(&self) -> bool {
+        match &self.value {
+            Value::Var { settable, .. } => *settable != Settable::No,
+            Value::Wrap { .. } | Value::Device { .. } => true,
+            _ => false,
+        }
+    }
+
     /// The path this row denotes, if it denotes one.
     ///
     /// `Path` says so outright. A `Var` is a string and its type cannot say —
@@ -97,7 +115,7 @@ impl Row {
                 let p = std::path::Path::new(value);
                 (p.is_absolute() && p.exists()).then_some(p)
             }
-            Value::Text | Value::Note | Value::Wrap { .. } => None,
+            Value::Text | Value::Note | Value::Wrap { .. } | Value::Device { .. } => None,
         }
     }
 
@@ -342,6 +360,25 @@ pub(crate) const COMMANDS: &[Command] = &[
             _ => None,
         },
     },
+    // A setting, like a wrapper: the same press takes it back off, from the
+    // scope that put it there.
+    Command {
+        key: egui::Key::H,
+        label: |r| match &r.value {
+            Value::Device { hidden: None, .. } => Some("hide it from this game".to_string()),
+            Value::Device { hidden: Some(crate::render::edit::Scope::Game), .. } => {
+                Some("let this game see it again".to_string())
+            }
+            Value::Device { hidden: Some(_), .. } => {
+                Some("let games see it again (hidden for every game)".to_string())
+            }
+            _ => None,
+        },
+        act: |r| match &r.value {
+            Value::Device { id, hidden } => Some(Act::Hide(id.clone(), *hidden)),
+            _ => None,
+        },
+    },
     Command {
         key: egui::Key::R,
         label: |r| match &r.value {
@@ -400,6 +437,7 @@ pub(crate) const BUTTON_ORDER: &[egui::Key] = &[
     // setting gets kept as a button at all — one press to try the other value.
     egui::Key::S,
     egui::Key::R,
+    egui::Key::H,
     egui::Key::O,
     egui::Key::F,
     egui::Key::D,
@@ -471,6 +509,9 @@ pub(crate) fn value_menu(
     // Nothing is lost to truncation: the whole value is a hover away, and the
     // menu below can copy it.
     let response = if cut { response.on_hover_text(&row.display) } else { response };
+    if row.configurable() {
+        super::widgets::settable_mark(ui, response.rect);
+    }
 
     // Follow the focus. Tabbing past the bottom of the viewport left the
     // cursor somewhere invisible, which is merely annoying with a keyboard and
@@ -593,6 +634,7 @@ pub(crate) fn generic_label(cmd: &Command) -> String {
         egui::Key::S => "swap it with the value set aside".to_string(),
         egui::Key::K => "keep this variable in settings".to_string(),
         egui::Key::R => "remove this variable from settings".to_string(),
+        egui::Key::H => "hide this controller from the game".to_string(),
         _ => "—".to_string(),
     }
 }

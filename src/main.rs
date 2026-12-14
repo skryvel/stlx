@@ -42,6 +42,10 @@ fn main() {
             usage_to(&mut std::io::stdout());
             std::process::exit(0);
         }
+        "version" => {
+            println!("stlx {}", env!("CARGO_PKG_VERSION"));
+            std::process::exit(0);
+        }
         other => {
             eprintln!("stlx: unknown mode '{other}'");
             usage();
@@ -82,8 +86,12 @@ fn resolve_launch(
 
     // The environment the game will actually inherit. `apply` only writes into
     // the engine's view; handing these to exec is what makes them real.
-    let env_for_exec: Vec<(String, String)> =
-        applied.env_from_config.iter().map(|(k, v, _)| (k.clone(), v.clone())).collect();
+    let env_for_exec: Vec<(String, String)> = applied
+        .env_from_config
+        .iter()
+        .map(|(k, v, _)| (k.clone(), v.clone()))
+        .chain(applied.env_extended.iter().cloned())
+        .collect();
 
     let mut snap = stlx::engine::build_snapshot(&input);
 
@@ -140,7 +148,28 @@ fn relocate(command: &[OsString]) -> Option<Vec<OsString>> {
 
     let me = std::env::current_exe().ok()?;
 
+    // EVERYTHING before the split goes in front, including anything the launch
+    // options put there — `stlx ~/bin/logi-launch %command%`.
+    //
+    // **That means such a wrapper runs before the window opens, and stays run
+    // after a Cancel.** A worse arrangement was tried and reverted: moving the
+    // wrapper behind us, next to the game it wraps, which is what
+    // `stlx A B %command%` reads like. It cost more than it bought.
+    //
+    // Valve's reaper is a CHILD SUBREAPER. Below it, every process a wrapper
+    // leaves behind is adopted by the reaper and waited for, so one stray
+    // background job keeps Steam's library entry green after the game exits
+    // and outside anything Stop can reach. Above it, those same strays
+    // reparent past the reaper and Steam's bookkeeping stays correct.
+    // Measured with a real `PR_SET_CHILD_SUBREAPER` stand-in, a 1s game and a
+    // wrapper leaking one 5s grandchild: below, the reaper exited after 5.00s;
+    // above, after 1.00s.
+    //
+    // So the order here is not a preference, it is what keeps "is the game
+    // running, and can it be stopped" answerable. A wrapper that runs early is
+    // visible and diagnosable; a launch Steam cannot let go of is neither.
     let (head, tail) = command.split_at(split);
+
     // SAFETY-adjacent: this is the one place stlx writes its own environment,
     // and it is read back by `LaunchInput::from_process`, which removes it so
     // it never reaches the report.
@@ -183,6 +212,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     {
         // If this exec fails we simply carry on where we are — a launch that
         // works with a stubborn window beats no launch at all.
+        stlx::trace::command("moving behind the reaper", &moved);
         let err = std::process::Command::new(&moved[0]).args(&moved[1..]).exec();
         eprintln!("stlx: could not relocate behind the reaper ({err}); continuing here");
     }
@@ -212,6 +242,8 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     // closure or the snapshot describes a launch that never happened.
     let mut final_command: Option<Vec<OsString>> = None;
     let mut final_env: Vec<(String, String)> = Vec::new();
+    // The CPUs the launch is kept on, from the same resolve as `final_env`.
+    let mut final_cpus: Option<Vec<usize>> = None;
 
     // Everything before the exec is best-effort and cannot abort it.
     #[allow(unused_assignments)]
@@ -280,6 +312,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
         );
         final_command = Some(input.command_os.clone());
         final_env = env_for_exec.clone();
+        final_cpus = settings.cpus.as_ref().and_then(|r| stlx::engine::cpu_topology::parse_list(&r.value));
 
         // Precondition gate (spec §11.3), before the window: if the game
         // cannot usefully start yet, holding it is the whole point, and the
@@ -370,6 +403,10 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
                         );
                         final_command = Some(input.command_os.clone());
                         final_env = env_for_exec;
+                        final_cpus = settings
+                            .cpus
+                            .as_ref()
+                            .and_then(|r| stlx::engine::cpu_topology::parse_list(&r.value));
                     }
                 }
                 Err(e) => eprintln!("stlx: could not open the inspector, continuing: {e}"),
@@ -608,7 +645,21 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     // would have happened had stlx not been in the launch options at all.
     if original {
         eprintln!("stlx: running the launch as Steam asked for it, with nothing applied");
-        exec(&parsed.command, &[]);
+        exec("running as Steam asked, nothing applied", &parsed.command, &[]);
+    }
+
+    // **Pinned here, after "run original" has gone its own way** and before
+    // either way the launch starts, so both inherit it: this thread's mask is
+    // what `exec` and `spawn` hand down. A failure is reported and ignored —
+    // a game on every CPU is a game that started (spec §9).
+    if let Some(cpus) = &final_cpus {
+        match stlx::engine::cpu_topology::pin_this_thread(cpus) {
+            Ok(()) => eprintln!(
+                "stlx: keeping the game on CPUs {}",
+                stlx::engine::cpu_topology::format_list(cpus)
+            ),
+            Err(e) => eprintln!("stlx: could not keep the game on its CPUs ({e}); it runs on all of them"),
+        }
     }
 
     let command = final_command.as_deref().unwrap_or(&parsed.command);
@@ -626,7 +677,7 @@ fn snap(parsed: stlx::cli::Parsed, show_window: bool) -> ! {
     // The wrapped command when config supplied wrappers, the original
     // otherwise — and the original if anything above panicked, since the
     // cardinal rule outranks applying settings.
-    exec(command, &final_env)
+    exec("launching", command, &final_env)
 }
 
 /// Hold the launch until every requested condition is met. Never fatal.
@@ -1099,7 +1150,13 @@ fn read_roots() -> Vec<PathBuf> {
 /// `env` ADDS to the inherited environment rather than replacing it: Steam's
 /// hundreds of variables are most of what makes a launch work, and `env_clear`
 /// here would be the most spectacular possible violation of spec §9.
-fn exec(command: &[OsString], env: &[(String, String)]) -> ! {
+/// Replace this process with the game.
+///
+/// Takes the step name because it is the only place a launch ends, and a log
+/// that says WHICH ending this was is the difference between "the wrapper ran"
+/// and "the wrapper was skipped". Nothing else may `exec` the launch.
+fn exec(step: &str, command: &[OsString], env: &[(String, String)]) -> ! {
+    stlx::trace::command(step, command);
     let err = std::process::Command::new(&command[0])
         .args(&command[1..])
         .envs(env.iter().map(|(k, v)| (k, v)))
@@ -1165,6 +1222,7 @@ fn supervise(
     let mut ours: Vec<std::process::Child> = Vec::new();
     for command in with_game {
         let Some((program, args)) = command.split_first() else { continue };
+        stlx::trace::command("starting with the game", command);
         let mut helper = std::process::Command::new(program);
         helper.args(args);
         if let Some(prefix) = &watching.prefix {
@@ -1267,7 +1325,9 @@ fn relaunch() {
 
     let Ok(me) = std::env::current_exe() else { return };
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    eprintln!("stlx: starting this launch again, from the report");
+    let mut whole: Vec<OsString> = vec![me.clone().into_os_string()];
+    whole.extend(args.iter().cloned());
+    stlx::trace::command("starting this launch again, from the report", &whole);
     let error = std::process::Command::new(me).args(args).exec();
     eprintln!("stlx: could not start again ({error}); ending instead");
 }
@@ -1293,6 +1353,7 @@ fn run_once(
     // reader threads below are not optional and are not conditional on
     // anybody looking. That is also the only reason this is safe to do here
     // and nowhere else: `exec` hands Steam's own descriptors to the game.
+    let announced = stlx::trace::command("starting the game to watch it", command);
     let child = std::process::Command::new(&command[0])
         .args(&command[1..])
         .envs(env.iter().map(|(k, v)| (k, v)))
@@ -1315,6 +1376,10 @@ fn run_once(
     // reading the last one's crash under the new one's heading would be worse
     // than losing it.
     let tail = stlx::engine::output::Tail::new(200);
+    // First line in the pane, before anything the game says: somebody watching
+    // a launch is looking HERE, not at Steam's console log, and "what was
+    // actually run" is the first question a wrong-looking launch raises.
+    tail.note(announced);
     let (drained, wait_for_drain) = std::sync::mpsc::channel();
     let mut readers = 0;
     for (stream, is_err) in [
@@ -1409,7 +1474,9 @@ fn usage_to(out: &mut impl std::io::Write) {
          stlx bundle <key>                               its logs and report, scrubbed, in one folder\n  \
          stlx --watch %command%                          stay open while the game runs,\n  \
          \u{20}                                               showing what it is doing\n  \
-         stlx controller [SECONDS]                       what your controller actually sends\n\n  \
+         stlx controller [SECONDS]                       what your controller actually sends\n  \
+         stlx --version                                  which build this is\n  \
+         stlx <wrapper> [ARGS] %command%                 run the game inside a wrapper\n\n  \
          --wait-vr [SECONDS]            hold until a VR runtime is ready (default 120)\n  \
          --wait-input [SECONDS|NAME]    hold until a controller is attached\n  \
          --wait-module NAME             hold until a kernel module is loaded"

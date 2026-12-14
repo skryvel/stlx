@@ -93,6 +93,41 @@ pub struct Settings {
     /// e.g. `["gamemoderun", "mangohud"]`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wrappers: Vec<String>,
+    /// Arguments to put AFTER the game's command — what `%command% -dx11`
+    /// does in Steam's own launch options. `env` is the half of that line in
+    /// front of `%command%`; this is the half behind it.
+    ///
+    /// A list, one entry per argument, for the reason `Tool` gives: a string
+    /// would need quoting rules, and a path with a space in it is normal here.
+    ///
+    /// **These add up, like `tools`**: every game's first, then this game's.
+    /// An argument has no name to override by, so the only alternative is a
+    /// game's list silently dropping the defaults, which is the surprise
+    /// `tools` already declined.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// Controllers the game should not see, as `0xVVVV/0xPPPP` (see
+    /// `engine::hide_devices`). These add up too, for the reason `args` gives.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hide_devices: Vec<String>,
+    /// Run the game inside gamescope, outside every other wrapper.
+    ///
+    /// A switch apart from its flags, so turning it off keeps them: the flags
+    /// are the part that took finding (`-W 2560 -H 1440 -f`), and the switch
+    /// is the part you try with and without. `Some(false)` is a game turning
+    /// off what every game has on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gamescope: Option<bool>,
+    /// gamescope's own flags, one entry each, without the `--` that ends them.
+    /// A game's replace every game's, like `wrappers`: two resolutions do not
+    /// add up to anything.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gamescope_args: Vec<String>,
+    /// The CPUs to keep the game on, in the kernel's own list format
+    /// (`0-5,12-17`), so the file reads like `lscpu` does. A game's replaces
+    /// every game's. See `engine::cpu_topology`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpus: Option<String>,
     /// Programs to open WHEN the game opens, and close when it closes.
     ///
     /// Kept here rather than asked for each launch, because it is the same
@@ -222,9 +257,41 @@ impl Config {
             tools.extend(g.tools.iter().cloned());
         }
 
+        // Concatenated with provenance kept per argument: see `Settings::args`.
+        let at = |args: &[String], origin: Origin| -> Vec<Resolved<String>> {
+            args.iter().map(|a| Resolved { value: a.clone(), origin }).collect()
+        };
+        let mut args = at(&self.defaults.args, Origin::Default);
+        if let Some(g) = game {
+            args.extend(at(&g.args, Origin::Game));
+        }
+        let mut hide_devices = at(&self.defaults.hide_devices, Origin::Default);
+        if let Some(g) = game {
+            hide_devices.extend(at(&g.hide_devices, Origin::Game));
+        }
+
+        // On or off by the nearer scope; the flags by the nearer scope that
+        // has any, so a game can turn gamescope on and inherit the flags.
+        let gamescope = pick(self.defaults.gamescope, game.and_then(|g| g.gamescope))
+            .filter(|on| on.value)
+            .map(|on| Resolved {
+                value: pick(
+                    (!self.defaults.gamescope_args.is_empty())
+                        .then(|| self.defaults.gamescope_args.clone()),
+                    game.and_then(|g| (!g.gamescope_args.is_empty()).then(|| g.gamescope_args.clone())),
+                )
+                .map(|r| r.value)
+                .unwrap_or_default(),
+                origin: on.origin,
+            });
+
         ResolvedSettings {
             env,
             tools,
+            args,
+            hide_devices,
+            gamescope,
+            cpus: pick(self.defaults.cpus.clone(), game.and_then(|g| g.cpus.clone())),
             wrappers: pick(
                 (!self.defaults.wrappers.is_empty()).then(|| self.defaults.wrappers.clone()),
                 game.and_then(|g| (!g.wrappers.is_empty()).then(|| g.wrappers.clone())),
@@ -283,6 +350,15 @@ pub struct ResolvedSettings {
     /// Defaults' tools followed by this game's. No provenance, because there
     /// is no conflict to resolve: they all apply.
     pub tools: Vec<Tool>,
+    /// Every game's arguments, then this game's, each remembering its scope.
+    pub args: Vec<Resolved<String>>,
+    /// Every game's hidden controllers, then this game's.
+    pub hide_devices: Vec<Resolved<String>>,
+    /// gamescope's flags when it is on, from the scope that turned it on.
+    pub gamescope: Option<Resolved<Vec<String>>>,
+    /// The CPU list as written; parsed where it is applied, so a bad one is
+    /// reported there rather than failing the whole file.
+    pub cpus: Option<Resolved<String>>,
     pub wrappers: Option<Resolved<Vec<String>>>,
     pub with_game: Option<Resolved<Vec<String>>>,
     pub compat_tool: Option<Resolved<String>>,

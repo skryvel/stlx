@@ -170,6 +170,124 @@ pub(crate) fn copyable(ui: &mut egui::Ui, label: &str, value: &str, runnable: bo
 
 // ------------------------------------------------------------ precondition gate
 
+/// egui's own fonts, with Phosphor's icons behind them for what they lack.
+///
+/// Behind, not ahead: `add_to_fonts` puts the icon font second in the
+/// proportional family, so letters still come from egui's font and only the
+/// codepoints it has no glyph for — the icons — fall through to Phosphor.
+/// Shared with the test that proves every label's characters are drawable.
+pub(crate) fn icon_fonts() -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
+    egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    fonts
+}
+
+/// Install `icon_fonts` once per window.
+///
+/// Here because every window calls `presentable` on every frame — the report,
+/// the gate and the running window each start an eframe run of their own, and
+/// the running window has no creation hook to do it in. The flag makes that one
+/// install per context. egui swaps fonts in at the start of the next pass, so
+/// the very first frame draws without icons; the repaint asked for here makes
+/// the second one follow at once.
+fn with_icons(ctx: &egui::Context) {
+    let done = egui::Id::new("stlx-icon-font");
+    if ctx.data(|d| d.get_temp::<bool>(done)).unwrap_or(false) {
+        return;
+    }
+    ctx.set_fonts(icon_fonts());
+    ctx.data_mut(|d| d.insert_temp(done, true));
+    ctx.request_repaint();
+}
+
+/// A button's words with an icon ahead of them.
+///
+/// **The words stay.** An icon alone asks the reader to learn a symbol; beside
+/// the word it is a thing to find the button by at a glance, which is all it is
+/// for here. One place, so every button spaces its icon the same way.
+pub(crate) fn iconic(icon: &str, words: &str) -> String {
+    format!("{icon}  {words}")
+}
+
+/// The same, padded, for the buttons that end a window. They are wider on
+/// purpose — they are what somebody came to the window to press.
+pub(crate) fn iconic_wide(icon: &str, words: &str) -> String {
+    format!("  {}  ", iconic(icon, words))
+}
+
+/// Whether every character of `text` has a glyph in the fonts stlx loads.
+///
+/// The test that replaced "ASCII only". That rule existed because `▾` and `→`
+/// each rendered as an empty box, and the only way to find out was to look at
+/// a screenshot; this asks the fonts themselves, so an icon is allowed exactly
+/// when it can actually be drawn.
+#[cfg(test)]
+pub(crate) fn drawable(text: &str) -> bool {
+    let ctx = egui::Context::default();
+    ctx.set_fonts(icon_fonts());
+    // Fonts are swapped in at the start of a pass, so one has to run. Its
+    // texture upload is discarded deliberately — nothing here draws — and
+    // egui's debug build insists that be said out loud.
+    ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+    ctx.fonts_mut(|f| f.has_glyphs(&egui::FontId::proportional(14.0), text))
+}
+
+/// The colour that says "stlx can change this": the underline on settable
+/// values, and the edge of the variables block in Settings.
+///
+/// Teal, because every other colour already means something here: orange is
+/// a concern, blue is a link or a selection, red is an error. Darker on the
+/// light theme so a thin line still reads against white.
+pub(crate) fn settable_color(visuals: &egui::Visuals) -> egui::Color32 {
+    if visuals.dark_mode {
+        egui::Color32::from_rgb(0x3d, 0xc9, 0xa8)
+    } else {
+        egui::Color32::from_rgb(0x0b, 0x8a, 0x6f)
+    }
+}
+
+/// Underline a value whose menu can change settings. Painted, not a text
+/// style: egui's underline takes the text colour, and the point is a colour
+/// of its own. Dashed, so it is not mistaken for a hovered link.
+pub(crate) fn settable_mark(ui: &egui::Ui, rect: egui::Rect) {
+    let y = rect.bottom() - 0.5;
+    let stroke = egui::Stroke::new(1.5, settable_color(ui.visuals()));
+    ui.painter().extend(egui::Shape::dashed_line(
+        &[egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+        stroke,
+        4.0,
+        2.0,
+    ));
+}
+
+/// The icons, by name: `icon::PLAY`.
+pub(crate) use egui_phosphor::regular as icon;
+
+/// Show `body` while `open`, sliding open and shut rather than appearing.
+///
+/// egui's own collapsing animation — the one its section headers already use —
+/// lent to things that are not headers, like the paragraph behind a `why?`.
+/// A paragraph that appears in one frame shoves everything below it down with
+/// no sign of where it came from; one that slides says it came from the button
+/// just pressed. It asks for frames only while it moves, a twelfth of a second.
+///
+/// Opened already the first time it is seen, if `open` says so: a window that
+/// opens with a paragraph showing should not play it opening.
+pub(crate) fn reveal(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    open: bool,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
+        ui.ctx(),
+        egui::Id::new(id),
+        open,
+    );
+    state.set_open(open);
+    state.show_body_unindented(ui, body);
+}
+
 /// The small amount of styling that makes egui's defaults look deliberate.
 ///
 /// **Mostly spacing and size.** The defaults are built for a debug overlay
@@ -185,6 +303,7 @@ pub(crate) fn copyable(ui: &mut egui::Ui, label: &str, value: &str, runnable: bo
 /// the light theme is untouched, contrast only improves, and there is no
 /// palette to maintain against egui's own changes.
 pub(crate) fn presentable(ui: &mut egui::Ui) {
+    with_icons(ui.ctx());
     let style = ui.style_mut();
     let spacing = &mut style.spacing;
     spacing.item_spacing = egui::vec2(10.0, 8.0);

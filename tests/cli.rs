@@ -315,6 +315,69 @@ fn fake_reaper(dir: &std::path::Path) -> std::path::PathBuf {
     path
 }
 
+/// A stand-in wrapper that records what it was handed, then runs it.
+fn fake_wrapper(dir: &std::path::Path, record: &std::path::Path) -> std::path::PathBuf {
+    let path = dir.join("wrapper");
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(
+        &path,
+        format!("#!/bin/sh\necho \"$@\" > '{}'\nexec \"$@\"\n", record.display()),
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&path).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+    std::fs::set_permissions(&path, perms).unwrap();
+    path
+}
+
+#[test]
+fn a_wrapper_of_ones_own_stays_in_front_of_the_reaper() {
+    // Deliberate, and the opposite was tried first. Moving the wrapper behind
+    // stlx reads better — `stlx A B %command%` looks like "stlx, then A B
+    // wrapping the launch" — and it stops the wrapper running before anyone
+    // has decided to launch. It was reverted anyway.
+    //
+    // Valve's reaper is a child subreaper, so BELOW it every process a wrapper
+    // leaves behind is adopted and waited for: one stray background job keeps
+    // Steam's library entry green after the game has exited, and Stop cannot
+    // reach it. Above it those strays reparent past the reaper. Measured with
+    // a real PR_SET_CHILD_SUBREAPER stand-in, a 1s game and a wrapper leaking
+    // one 5s grandchild: below 5.00s, above 1.00s.
+    //
+    // The tell is what the wrapper is handed: in front of stlx it gets stlx's
+    // own re-invocation, behind it would get only the game.
+    let tmp = std::env::temp_dir().join(format!("stlx-prefix-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let reaper = fake_reaper(&tmp);
+    let record = tmp.join("ARGV");
+    let wrapper = fake_wrapper(&tmp, &record);
+    let marker = tmp.join("LAUNCHED");
+    let env = [("XDG_STATE_HOME", tmp.to_str().unwrap()), ("SteamAppId", "4247")];
+
+    run_stlx(
+        &[
+            "inspect",
+            wrapper.to_str().unwrap(),
+            reaper.to_str().unwrap(),
+            "SteamLaunch",
+            "AppId=4247",
+            "--",
+            "/bin/touch",
+            marker.to_str().unwrap(),
+        ],
+        &env,
+    );
+
+    assert!(marker.exists(), "the cardinal rule: the game still started");
+    let handed = std::fs::read_to_string(&record).expect("the wrapper ran at all");
+    assert!(
+        handed.contains("inspect"),
+        "the wrapper was moved behind stlx; the reaper will then adopt whatever \
+         it leaves running and Steam will not let the game go: {handed}"
+    );
+    assert!(handed.contains("touch"), "the launch is still in there: {handed}");
+}
+
 #[test]
 fn relocating_behind_the_reaper_still_launches_the_game() {
     // The whole point of the rewrite is that Steam's Stop can reach the

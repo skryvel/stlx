@@ -223,6 +223,81 @@ fn read(root: &Path, pid: u32) -> Option<Process> {
     })
 }
 
+/// A process still running after the launch it belongs to has ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Leftover {
+    pub process: Process,
+    /// It runs in this launch's wine prefix. Such a process keeps the
+    /// prefix's wine server up, and Steam counts the game as running while
+    /// the server is up: the usual reason the library still says "Playing".
+    pub wine: bool,
+}
+
+/// What this launch left running: every process whose environment says it
+/// belongs to this game, or runs in this launch's wine prefix, other than
+/// stlx itself.
+///
+/// **By environment, not by tree.** The tree is gone by the time this is
+/// asked, because the process it hung from has exited, and what outlives a
+/// launch is exactly what left it: a helper started with `setsid`, a daemon
+/// that detached, a wine process attached to the prefix from outside. They
+/// all inherited Steam's `SteamGameId`, or carry the prefix's `WINEPREFIX`,
+/// and nothing else unrelated to the game has either.
+///
+/// `key` is matched against `SteamGameId` and `SteamAppId`, so a shortcut
+/// whose key is not a Steam id still finds its wine processes by prefix.
+/// `me` is left out, and so is anything running stlx's own binary (`own`):
+/// the report opened from this window is stlx, and not a leftover.
+pub fn leftovers(
+    root: &Path,
+    key: &str,
+    prefix: Option<&str>,
+    me: u32,
+    own: Option<&Path>,
+) -> Vec<Leftover> {
+    let prefix = prefix.map(|p| p.trim_end_matches('/')).filter(|p| !p.is_empty());
+    let ids = [format!("SteamGameId={key}"), format!("SteamAppId={key}")];
+    let by_id = !key.is_empty() && key != "0";
+    let Ok(entries) = std::fs::read_dir(root.join("proc")) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.filter_map(|e| e.ok()) {
+        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        if pid == me {
+            continue;
+        }
+        let dir = entry.path();
+        // Unreadable for somebody else's processes, which are not ours to
+        // list anyway.
+        let Ok(raw) = std::fs::read(dir.join("environ")) else { continue };
+        let vars: Vec<&[u8]> = raw.split(|b| *b == 0).collect();
+        let has = |want: &str| vars.contains(&want.as_bytes());
+        let wine = prefix.is_some_and(|p| {
+            vars.iter().any(|v| {
+                v.strip_prefix(b"WINEPREFIX=")
+                    .and_then(|w| std::str::from_utf8(w).ok())
+                    .is_some_and(|w| w.trim_end_matches('/') == p)
+            })
+        });
+        if !(wine || (by_id && ids.iter().any(|i| has(i)))) {
+            continue;
+        }
+        if let Some(own) = own
+            && std::fs::read_link(dir.join("exe")).is_ok_and(|e| e == own)
+        {
+            continue;
+        }
+        if let Some(process) = read(root, pid) {
+            out.push(Leftover { process, wine });
+        }
+    }
+    out.sort_by_key(|l| l.process.pid);
+    out
+}
+
 /// What a change did, in the terms the window has to report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Changed {
@@ -401,6 +476,62 @@ mod tests {
             format!("Name:\t{comm}\nThreads:\t7\nCpus_allowed_list:\t{cpus}\n"),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_real_detached_process_is_found_in_the_real_proc() {
+        // The fixture proves the matching; this proves the kernel's own
+        // `environ` reads the way the fixture says it does.
+        let pfx = format!("/nonexistent/stlx-test-{}/pfx", std::process::id());
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .env("SteamGameId", "stlx-test-key")
+            .env("WINEPREFIX", &pfx)
+            .spawn()
+            .unwrap();
+        let found = leftovers(&real_root(), "stlx-test-key", Some(&pfx), std::process::id(), None);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].process.pid, child.id());
+        assert!(found[0].wine);
+        assert_eq!(found[0].process.name, "sleep");
+    }
+
+    #[test]
+    fn what_a_launch_leaves_behind_is_found_by_its_environment() {
+        let root = scratch("leftovers");
+        let env = |pid: u32, vars: &[&str]| {
+            let raw: Vec<u8> = vars.iter().flat_map(|v| v.bytes().chain([0])).collect();
+            std::fs::write(root.join(format!("proc/{pid}/environ")), raw).unwrap();
+        };
+        let pfx = "/steam/compatdata/1066890/pfx";
+        // A wine process attached to the prefix from outside, with no Steam
+        // ids at all: logi-launch's relay.
+        fake(&root, 10, 1, "logi-tf-relay.e", 0, "0-23");
+        env(10, &["HOME=/home/u", &format!("WINEPREFIX={pfx}/")]);
+        // A helper that detached but kept Steam's environment.
+        fake(&root, 11, 1, "logi-tf-sim", 0, "0-23");
+        env(11, &["SteamGameId=1066890", "SteamAppId=1066890"]);
+        // Somebody else's game, and a plain desktop process.
+        fake(&root, 12, 1, "other", 0, "0-23");
+        env(12, &["SteamGameId=440", "WINEPREFIX=/steam/compatdata/440/pfx"]);
+        fake(&root, 13, 1, "fish", 0, "0-23");
+        env(13, &["HOME=/home/u"]);
+        // stlx itself, which has the same environment as everything it ran.
+        fake(&root, 14, 1, "stlx", 0, "0-23");
+        env(14, &["SteamGameId=1066890"]);
+        // And one whose environment cannot be read: not ours, not listed.
+        fake(&root, 15, 1, "root-thing", 0, "0-23");
+
+        let found = leftovers(&root, "1066890", Some(pfx), 14, None);
+        let shown: Vec<(u32, bool)> = found.iter().map(|l| (l.process.pid, l.wine)).collect();
+        assert_eq!(shown, [(10, true), (11, false)]);
+
+        // A key that is no Steam id still finds the prefix's wine processes.
+        let found = leftovers(&root, "0", Some(pfx), 14, None);
+        assert_eq!(found.iter().map(|l| l.process.pid).collect::<Vec<_>>(), [10]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The argument vector, as the kernel writes it: NUL-separated, NUL-ended.

@@ -222,6 +222,82 @@ mod rendered {
         );
     }
 
+    #[test]
+    fn settings_buttons_keep_their_column_beside_a_long_checklist() {
+        // Reported with a screenshot: "the right side gets slim". A checklist
+        // variable (DXVK_HUD, MANGOHUD_CONFIG) took the width the buttons after
+        // it needed, `set aside` stood one letter to a line down the window's
+        // edge, and `remove` went past it. Measured at the reporter's size —
+        // a 1763px window at zoom 1.7 — because that is where it showed.
+        let mut config = crate::config::Config::new();
+        let game = crate::render::edit::Scope::Game;
+        for (key, value) in [("DXVK_HUD", "fps"), ("MANGOHUD_CONFIG", "fps"), ("MANGOHUD", "0")] {
+            crate::render::edit::set_env(&mut config, "1145360", game, key, value);
+        }
+        crate::render::edit::set_env(&mut config, "1145360", game, "HELPER_EXE", "c:\\logi-tf-relay.exe");
+        crate::render::edit::swap_env(&mut config, "1145360", game, "HELPER_EXE");
+        let editing = Editing {
+            path: std::path::PathBuf::from("/home/user/.config/stlx/config.toml"),
+            config,
+            tools: Vec::new(),
+            steam_choice: None,
+            resolve: None,
+        };
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1763.0 / 1.7, 606.0))
+            .build_eframe(move |cc| {
+                cc.egui_ctx.set_zoom_factor(1.7);
+                inspector_editing(crate::uistate::UiState::default(), Some(editing))
+            });
+        h.run_steps(6);
+
+        let right = h.ctx.viewport_rect().max.x;
+        let buttons: Vec<(String, egui::Rect)> = drawn(&h)
+            .into_iter()
+            .filter(|(l, _)| {
+                *l == iconic(icon::TRASH, "remove")
+                    || *l == iconic(icon::PAUSE_CIRCLE, "set aside")
+                    || l.contains("  use ")
+            })
+            .collect();
+        assert!(buttons.len() >= 4, "the settings rows are not on screen: {buttons:?}");
+        for (label, r) in &buttons {
+            assert!(r.max.x <= right, "`{label}` runs past the window's edge: {r:?} against {right}");
+            // One line of text, not a column of letters.
+            assert!(r.height() < 40.0, "`{label}` has been squeezed into {:.0}pt of height", r.height());
+        }
+    }
+
+    #[test]
+    fn a_notice_said_twice_is_new_twice() {
+        // The reason notices are timed at all: `copy`, then `copy` again, left
+        // the same "copied" in the same place, and the second press looked
+        // like nothing happening. Each saying has to restart the highlight.
+        let mut app = inspector(crate::uistate::UiState::default());
+        app.tell((true, "copied".to_string()));
+        app.notice_said = Some(12.0); // drawn, and settling
+        app.tell((true, "copied".to_string()));
+        assert_eq!(app.notice_said, None, "the repeat should be marked new, not left settled");
+    }
+
+    #[test]
+    fn every_icon_on_a_window_button_can_be_drawn() {
+        for label in [
+            iconic_wide(icon::PLAY, "Run"),
+            iconic_wide(icon::EYE, "Run and watch"),
+            iconic_wide(icon::STEAM_LOGO, "Run original"),
+            iconic_wide(icon::X, "Cancel"),
+            iconic(icon::COPY, "copy report"),
+            iconic_wide(icon::STOP_CIRCLE, "Stop the game"),
+            iconic_wide(icon::ARROW_CLOCKWISE, "Start it again"),
+            iconic_wide(icon::SLIDERS_HORIZONTAL, "Adjust and start again"),
+            iconic_wide(icon::FILE_TEXT, "Look at the report"),
+            iconic_wide(icon::PLAY, "Continue anyway"),
+        ] {
+            assert!(drawable(&label), "{label:?} has a character no loaded font can draw");
+        }
+    }
+
     /// The images in the README, made from a recording.
     ///
     /// **Not a test — a generator**, which is why it is inert unless asked.
@@ -668,9 +744,14 @@ mod rendered {
 
         let h = harness_editing(crate::uistate::UiState::default(), Some(editing));
         let labels: Vec<String> = drawn(&h).into_iter().map(|(l, _)| l).collect();
-        for expected in ["  Run  ", "  Run and watch  ", "  Run as Steam would  ", "  Cancel  "] {
+        for expected in [
+            iconic_wide(icon::PLAY, "Run"),
+            iconic_wide(icon::EYE, "Run and watch"),
+            iconic_wide(icon::STEAM_LOGO, "Run original"),
+            iconic_wide(icon::X, "Cancel"),
+        ] {
             assert!(
-                labels.iter().any(|l| l == expected),
+                labels.contains(&expected),
                 "missing `{expected}` with a tool queued:\n{}",
                 labels.join("\n")
             );
@@ -764,15 +845,15 @@ mod rendered {
         // cannot be a flag nobody has read about.
         let labels: Vec<String> = drawn(&h).into_iter().map(|(l, _)| l).collect();
         for expected in [
-            "open winetricks",
-            "open oversteer",
+            "open winetricks".to_string(),
+            "open oversteer".to_string(),
             // A toggle now, showing its state rather than its next action.
-            "with the game",
-            "instead of the game",
-            "  Run and watch  ",
+            "with the game".to_string(),
+            "instead of the game".to_string(),
+            iconic_wide(icon::EYE, "Run and watch"),
         ] {
             assert!(
-                labels.iter().any(|l| l == expected),
+                labels.contains(&expected),
                 "missing `{expected}`:\n{}",
                 labels.join("\n")
             );
@@ -917,6 +998,85 @@ mod rendered {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].name, "d3d11");
         assert_eq!(found[0].provider.as_deref(), Some("DXVK"));
+    }
+
+    #[test]
+    fn the_proton_log_switch_shows_what_this_game_gets_and_flips_it() {
+        use egui_kittest::kittest::Queryable;
+        // The experiment has every game's PROTON_LOG set aside, so the box
+        // starts empty; a tick turns the log on for this game, the scope
+        // picked by default, and the next takes it off again without leaving
+        // a PROTON_LOG=0 behind. The "on for every game" case is the edit
+        // test's, where it is one line rather than a window.
+        let dir = std::env::temp_dir().join(format!("stlx-quick-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut editing = mid_experiment();
+        editing.path = dir.join("config.toml");
+        let mut h = harness_editing(crate::uistate::UiState::default(), Some(editing));
+
+        h.get_by_label("Proton log").click();
+        h.run_steps(3);
+        let config = &h.state().editing.as_ref().unwrap().config;
+        assert_eq!(config.games["1145360"].env["PROTON_LOG"], "1");
+
+        h.get_by_label("Proton log").click();
+        h.run_steps(3);
+        let config = &h.state().editing.as_ref().unwrap().config;
+        assert!(!config.games["1145360"].env.contains_key("PROTON_LOG"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_controller_row_takes_a_click_and_hides_the_controller() {
+        use egui_kittest::kittest::Queryable;
+        // The report from the field: clicks on a device, left or right, did
+        // nothing. The section drew its rows as plain labels, which take no
+        // click, and dropped whatever a row asked for besides. Both clicks go
+        // through the same menu, so the left one stands for both.
+        let dir = std::env::temp_dir().join(format!("stlx-hide-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut editing = mid_experiment();
+        editing.path = dir.join("config.toml");
+
+        let mut snap = recorded();
+        snap.input_devices = vec![crate::engine::input_devices::InputDevice {
+            name: "Thrustmaster TWCS Throttle".to_string(),
+            kind: "joystick".to_string(),
+            driver: Some("hid-generic".to_string()),
+            usb_id: Some("0x044f/0xb687".to_string()),
+        }];
+        // Filtering opens a section, which is the short way past it being
+        // shut by default.
+        let state = crate::uistate::UiState { filter: "TWCS".to_string(), ..Default::default() };
+        let mut app = Inspector::new(
+            snap,
+            Mode::Inspect,
+            Some(editing),
+            true,
+            crate::engine::input::LaunchInput::from_process(Vec::new(), true),
+            &state,
+        );
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1100.0, 900.0))
+            .build_eframe(move |_cc| std::mem::replace(&mut app, inspector(Default::default())));
+        h.run_steps(4);
+
+        h.get_by_label("Thrustmaster TWCS Throttle  [hid-generic]").click();
+        h.run_steps(3);
+        h.get_by_label("hide it from this game   H").click();
+        h.run_steps(3);
+
+        let config = &h.state().editing.as_ref().unwrap().config;
+        assert_eq!(config.games["1145360"].hide_devices, ["0x044f/0xb687"]);
+
+        // And the row says so, with the press that undoes it.
+        h.get_by_label("Thrustmaster TWCS Throttle  [hid-generic]  — hidden from this game").click();
+        h.run_steps(3);
+        h.get_by_label("let this game see it again   H").click();
+        h.run_steps(3);
+        let config = &h.state().editing.as_ref().unwrap().config;
+        assert!(config.games.get("1145360").is_none_or(|g| g.hide_devices.is_empty()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1154,6 +1314,51 @@ mod pieces {
 
         // Still going: the number is the point, so it moves.
         assert!(ran_for(started, None) < std::time::Duration::from_secs(90));
+    }
+
+    #[test]
+    fn the_output_pane_grows_with_what_arrives_then_stops_at_the_edge() {
+        // Measured against a roomy window: 400px left below the header, rows
+        // 20px apart, a 520px window.
+        let (pitch, room, window) = (20.0, 400.0, 520.0);
+        let rows = |n: usize| log_height(n, room, pitch, window) / pitch;
+
+        // One line — the command — and room for exactly that, not twenty.
+        assert_eq!(rows(1), 1.5);
+        // A row per line while there is room.
+        assert_eq!(rows(2), 2.5);
+        assert_eq!(rows(12), 12.5);
+        // Then it stops at the edge and scrolls, which is what takes the
+        // command off the top.
+        let full = log_height(10_000, room, pitch, window);
+        assert!(full <= room, "the pane ran past the window: {full} in {room}");
+        assert!(room - full < pitch, "and stopped more than a row short: {full} in {room}");
+        assert_eq!(log_height(500, room, pitch, window), full, "full is full");
+        // Nothing arrived yet still leaves a line's room, not a zero-height pane.
+        assert_eq!(rows(0), 1.5);
+    }
+
+    #[test]
+    fn the_output_pane_never_sits_on_a_whole_number_of_rows() {
+        // The boundary that made the last line blink in and out. Whatever the
+        // room, the height is whole rows plus a half.
+        for room in (0..900).map(|r| r as f32 * 0.7) {
+            for n in [1, 5, 40, 400] {
+                let r = log_height(n, room, 19.0, 520.0) / 19.0;
+                assert!((r.fract() - 0.5).abs() < 1e-4, "{r} rows for {n} lines in {room}px");
+            }
+        }
+    }
+
+    #[test]
+    fn a_crowded_window_still_gets_a_log_rather_than_a_sliver() {
+        // The process and DLL lists above have taken the window: almost no
+        // room left. The old fixed share is the floor, and the body scrolls.
+        let (pitch, window) = (20.0, 520.0);
+        let h = log_height(1_000, 15.0, pitch, window);
+        assert!(h / pitch >= 8.0, "a log squeezed to {} rows", h / pitch);
+        // But a short log stays short, crowded or not.
+        assert_eq!(log_height(3, 15.0, pitch, window) / pitch, 3.5);
     }
 
     #[test]

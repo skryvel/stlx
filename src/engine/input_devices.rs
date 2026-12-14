@@ -25,6 +25,15 @@ pub struct InputDevice {
     /// force feedback".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub driver: Option<String>,
+    /// The vendor and product, `0x044f/0xb687`: what Proton's list of
+    /// controllers to leave out matches, so what "hide it from the game"
+    /// writes (see `engine::hide_devices`).
+    ///
+    /// The kernel's own `id/` pair, the one winebus reads too, so a Bluetooth
+    /// pad has one as well as a USB stick. Not the name: `Thrustmaster
+    /// T.16000M 1` carries a serial Wine never sees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usb_id: Option<String>,
 }
 
 pub fn detect(input: &LaunchInput) -> Vec<InputDevice> {
@@ -54,7 +63,8 @@ pub fn detect(input: &LaunchInput) -> Vec<InputDevice> {
         let name = pretty_name(&raw, &kind);
         if !out.iter().any(|d| d.name == name && d.kind == kind) {
             let driver = driver_of(input, &entry.path());
-            out.push(InputDevice { name, kind, driver });
+            let usb_id = input_dir(input, &entry.path()).and_then(|d| usb_id(&d));
+            out.push(InputDevice { name, kind, driver, usb_id });
         }
     }
 
@@ -90,6 +100,25 @@ fn driver_of(input: &LaunchInput, by_id: &std::path::Path) -> Option<String> {
     None
 }
 
+/// The input device's own directory in sysfs, `/sys/devices/…/inputN`.
+fn input_dir(input: &LaunchInput, by_id: &std::path::Path) -> Option<std::path::PathBuf> {
+    let node = std::fs::canonicalize(by_id).ok()?;
+    let node = node.file_name()?.to_string_lossy().into_owned();
+    std::fs::canonicalize(input.resolve(format!("/sys/class/input/{node}/device"))).ok()
+}
+
+/// `0x044f/0xb687`, from the input device's `id/vendor` and `id/product`.
+///
+/// Lower case and zero-padded, the way Steam writes the same list, so a value
+/// stlx appends reads like the ones already there.
+pub(crate) fn usb_id(input_dir: &std::path::Path) -> Option<String> {
+    let read = |f: &str| {
+        let v = std::fs::read_to_string(input_dir.join("id").join(f)).ok()?;
+        u16::from_str_radix(v.trim(), 16).ok()
+    };
+    Some(format!("0x{:04x}/0x{:04x}", read("vendor")?, read("product")?))
+}
+
 /// `usb-Logitech_PRO_Racing_Wheel_for_PlayStation_PC_2243WD02A938-joystick`
 /// becomes `Logitech PRO Racing Wheel for PlayStation PC 2243WD02A938`.
 fn pretty_name(raw: &str, kind: &str) -> String {
@@ -105,6 +134,28 @@ fn pretty_name(raw: &str, kind: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sysfs branch as a plain tree: no links, since the walk is upward
+    /// from a directory that has already been resolved.
+    fn branch(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("stlx-sysfs-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (path, body) in files {
+            let p = root.join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn the_id_is_the_kernels_vendor_and_product() {
+        // The TWCS throttle, as the kernel lists it.
+        let root = branch("id", &[("input7/id/vendor", "044f\n"), ("input7/id/product", "B687\n")]);
+        assert_eq!(usb_id(&root.join("input7")).as_deref(), Some("0x044f/0xb687"));
+        assert_eq!(usb_id(&root.join("nothing-here")), None, "no id, no offer");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn names_are_recovered_from_the_symlink() {

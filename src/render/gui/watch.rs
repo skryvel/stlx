@@ -159,16 +159,26 @@ pub fn watch(
     // every frame. See `Tail::version`.
     let mut lines: Vec<crate::engine::output::Line> = Vec::new();
     let mut lines_at = usize::MAX;
-    // When the game ended, for the countdown that follows it.
+    // When the game ended, so the clock beside it stops there.
     let mut ended_at: Option<std::time::Instant> = None;
-    // Cancelled by anything the reader does. See where it is set.
-    let mut closing_by_itself = true;
+    // What the launch left running once it ended, read every two seconds
+    // from then on. See `running::leftovers`.
+    let prefix = watching.prefix.clone();
+    let own = std::env::current_exe().ok();
+    let mut left: Option<Vec<crate::engine::running::Leftover>> = None;
+    let mut left_at: Option<std::time::Instant> = None;
 
     let collected = std::rc::Rc::clone(&ended);
     let opened = std::time::Instant::now();
     let _ = eframe::run_ui_native(&title, options, move |ui, _frame| {
         // Half a second is a clock's worth of impatience, and it is also how
         // often the game is asked whether it is still there.
+        //
+        // **And no faster, by rule.** Anything that animates for as long as the
+        // game runs costs the game a steady stream of repaints from a window
+        // it is not using. A background that drifted while the game ran was
+        // tried here and removed for exactly that. Motion that plays once and
+        // stops (egui's `animate_*`) asks for its own frames and is fine.
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
 
         // **Nothing is clickable for the first moment.**
@@ -196,6 +206,16 @@ pub fn watch(
             egui::ThemePreference::Dark
         });
         presentable(ui);
+
+        // **The page, which nothing painted until now.** eframe hands this
+        // `ui` over bare — "no margin or background color", in `App::ui`'s own
+        // documentation — and the report and the gate each get theirs from a
+        // CentralPanel this window never had. So what showed through was
+        // eframe's clear colour, a near-black that ignores the theme: the one
+        // detail this window was meant to share with the report, it did not.
+        //
+        // Painted first, on the root `ui`, so everything after draws on top.
+        ui.painter().rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
 
         // Asked here rather than waited on: a window that only notices the
         // game ended when somebody closes it is a window that says something
@@ -247,45 +267,26 @@ pub fn watch(
                 // watching two launches has two of these windows, and the
                 // taskbar entry is the only thing telling them apart — which
                 // is also why the name is in the title bar.
-                // **It closes itself, and says so.**
+                // **It stays open.** It used to close itself a minute after the
+                // game ended, because Steam counts the game as running while
+                // stlx is. Taken out on request: a window that leaves on its
+                // own is annoying, and closing it is one click. What really
+                // keeps the library saying "Playing" after you close it is
+                // something the launch left running, and that is now listed
+                // below rather than guessed at.
                 //
-                // Steam counts the game as running for as long as this process
-                // is — so a window left open after a game ends is a library
-                // entry that says "Playing" until somebody notices. Reported
-                // exactly that way. A minute is long enough to read an exit
-                // code and short enough that forgetting costs nothing.
-                //
-                // Anything the reader does stops it: this is a window with a
-                // log to read and buttons to press, and one that closed under
-                // somebody mid-scroll would be worse than the problem.
-                if let Some(at) = ended_at
-                    && closing_by_itself
-                {
-                    // Something the reader DID, not merely something that
-                    // happened. `events.is_empty()` was the first version and
-                    // it is far too broad — a focus change or a repaint is an
-                    // event, and asking for the foreground a moment ago makes
-                    // one, so the countdown would have cancelled itself before
-                    // it began every single time.
-                    let touched = ui.ctx().input(|i| {
-                        i.events.iter().any(|e| {
-                            matches!(
-                                e,
-                                egui::Event::Key { .. }
-                                    | egui::Event::Text(_)
-                                    | egui::Event::PointerButton { .. }
-                                    | egui::Event::MouseWheel { .. }
-                            )
-                        })
-                    });
-                    if touched {
-                        closing_by_itself = false;
-                    } else {
-                        let left = 60u64.saturating_sub(at.elapsed().as_secs());
-                        if left == 0 {
-                            ui.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                    }
+                // Read again every two seconds, so the list empties as things
+                // exit, and only after the end: while the game runs, the game
+                // itself would be the whole list.
+                if done && left_at.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(2)) {
+                    left = Some(crate::engine::running::leftovers(
+                        &crate::engine::running::real_root(),
+                        &key,
+                        prefix.as_deref(),
+                        std::process::id(),
+                        own.as_deref(),
+                    ));
+                    left_at = Some(std::time::Instant::now());
                 }
 
                 let who = if name.is_empty() { "The game" } else { &name };
@@ -317,7 +318,7 @@ pub fn watch(
                         // The loop this window exists for. Steam is the only
                         // other way back in, and it is four clicks away.
                         if ui
-                            .button("  Start it again  ")
+                            .button(iconic_wide(icon::ARROW_CLOCKWISE, "Start it again"))
                             .on_hover_text("the same command, the same settings, from the top")
                             .clicked()
                         {
@@ -334,7 +335,7 @@ pub fn watch(
                         // the top, inspector and all, so the edit applies to
                         // the run it was made for.
                         if ui
-                            .button("  Adjust and start again  ")
+                            .button(iconic_wide(icon::SLIDERS_HORIZONTAL, "Adjust and start again"))
                             .on_hover_text(
                                 "back to the report, with Continue on it — this launch \
                                  over again, so what you change applies to it",
@@ -346,31 +347,16 @@ pub fn watch(
                         }
                         // A read-only look, for when the answer is elsewhere
                         // and the game is not going to be run again now.
-                        if ui.button("  Look at the report  ").clicked() {
+                        if ui.button(iconic_wide(icon::FILE_TEXT, "Look at the report")).clicked() {
                             let me = std::env::current_exe()
                                 .map(|p| p.display().to_string())
                                 .unwrap_or_else(|_| "stlx".to_string());
                             let _ = start_outside(&me, &["last", &key, "--gui"], &[]);
                         }
-                        if ui.button("  Close  ").clicked() {
+                        if ui.button(iconic_wide(icon::X, "Close")).clicked() {
                             ui.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
-                        if let Some(at) = ended_at
-                            && closing_by_itself
-                        {
-                            let left = 60u64.saturating_sub(at.elapsed().as_secs());
-                            ui.weak(format!(
-                                "closing in {left}s — Steam counts the game as running \
-                                 until it does"
-                            ));
-                            if ui
-                                .button("stay open")
-                                .on_hover_text("anything you do here stops it anyway")
-                                .clicked()
-                            {
-                                closing_by_itself = false;
-                            }
-                        }
+                        ui.weak("Steam counts the game as running until this window closes");
                     } else {
                         // **Stops the game and stays.**
                         //
@@ -381,7 +367,7 @@ pub fn watch(
                         // button was ever for; the window already notices the
                         // game ending by itself and has somewhere to land.
                         if ui
-                            .button("  Stop the game  ")
+                            .button(iconic_wide(icon::STOP_CIRCLE, "Stop the game"))
                             .on_hover_text(
                                 "asks it to close, so it can save — this window stays, with \
                                  the log and a way to start again",
@@ -394,6 +380,66 @@ pub fn watch(
                         ui.weak("closing this window leaves the game running");
                     }
                 });
+
+                // What outlived the launch, in warning colour: a helper still
+                // attached to the prefix is a game Steam calls "Playing" after
+                // every window is shut, which is how this was reported.
+                if done && let Some(found) = &left {
+                    ui.add_space(10.0);
+                    if found.is_empty() {
+                        ui.weak("Nothing else from this launch is still running.");
+                    } else {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            egui::RichText::new(format!(
+                                "{} Still running from this launch ({})",
+                                icon::WARNING,
+                                found.len()
+                            ))
+                            .strong(),
+                        );
+                        ui.weak(if found.iter().any(|l| l.wine) {
+                            "A process in the game's prefix keeps its wine server up, and Steam \
+                             counts the game as running until that server exits."
+                        } else {
+                            "Steam may count the game as running until these exit."
+                        });
+                        grid(ui, "leftovers", 3, |ui| {
+                            for l in found {
+                                ui.monospace(l.process.pid.to_string());
+                                ui.monospace(&l.process.name);
+                                ui.weak(if l.wine {
+                                    "runs in this game's prefix"
+                                } else {
+                                    "carries this game's Steam id"
+                                });
+                                ui.end_row();
+                            }
+                        });
+                        if ui
+                            .button(iconic_wide(icon::STOP_CIRCLE, "Stop them"))
+                            .on_hover_text("asks each to close (SIGTERM), as Steam's Stop does")
+                            .clicked()
+                        {
+                            // Read again at the moment of the press, so a pid
+                            // reused in the two seconds since the list was
+                            // drawn is not the one signalled.
+                            let now = crate::engine::running::leftovers(
+                                &crate::engine::running::real_root(),
+                                &key,
+                                prefix.as_deref(),
+                                std::process::id(),
+                                own.as_deref(),
+                            );
+                            for l in &now {
+                                // SAFETY: a plain signal to a pid just read
+                                // from /proc as belonging to this launch.
+                                unsafe { libc::kill(l.process.pid as i32, libc::SIGTERM) };
+                            }
+                            left_at = None;
+                        }
+                    }
+                }
                 // Said while the game runs, not sprung at the end: a tool
                 // vanishing off the desktop when a game exits is alarming if
                 // nothing ever mentioned it would.
@@ -687,22 +733,21 @@ pub fn watch(
                     // what is not on screen.
                     let row = ui.text_style_height(&egui::TextStyle::Monospace);
                     let pitch = row + ui.spacing().item_spacing.y;
-                    // **A share of the window, so it grows when the window
-                    // does** — reported as the log not resizing, which was
-                    // fourteen rows whatever the screen. Still a definite
-                    // height rather than "whatever is left", because three
-                    // lists each asking for the remainder is three lists
-                    // fighting over a small window and the last one loses.
-                    //
-                    // **And half a row over a whole number of them.** An exact
-                    // multiple is the boundary case: the last row either just
-                    // fits or just does not, and "the last log line keeps
-                    // popping in and out of existence" is what that looks
-                    // like. Rounded down and half added back, so resizing
-                    // cannot land on it either.
-                    let share = ui.ctx().viewport_rect().height() * 0.45;
-                    let rows = (share / pitch).floor().max(8.0);
-                    let height = pitch * (rows + 0.5);
+                    // **The room is the window, not the content.** Inside the
+                    // body's ScrollArea, egui sizes the content to the visible
+                    // area ("try to fit the content without needing to
+                    // scroll", scroll_area.rs), so what is available here is
+                    // what is left down to the bottom edge. Less a spacing, so
+                    // filling it can never tip the body into a scrollbar —
+                    // which would narrow everything above, rewrap it, and move
+                    // the room it was measured against.
+                    let room = ui.available_height() - ui.spacing().item_spacing.y;
+                    let height = log_height(
+                        lines.len(),
+                        room,
+                        pitch,
+                        ui.ctx().viewport_rect().height(),
+                    );
                     // Follow only on the frame something arrived.
                     //
                     // **A tail that re-pins every frame never settles.**
@@ -952,6 +997,46 @@ mod running_window {
     }
 
     #[test]
+    fn the_command_is_the_first_line_until_the_log_fills_the_window() {
+        // The pane opens holding the command stlx started, grows with the
+        // lines, and scrolls once it meets the bottom edge — which is what
+        // takes the command away. Sized here exactly as `watch` sizes it.
+        use crate::engine::output::Line;
+        let command = Line { err: true, text: "stlx: starting the game to watch it: ./game".into() };
+        for (arrived, command_on_screen) in [(3, true), (120, false)] {
+            let lines: Vec<Line> = std::iter::once(command.clone())
+                .chain((1..arrived).map(|i| Line { err: false, text: format!("frame {i}") }))
+                .collect();
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(600.0, 300.0))
+                .build_ui(move |ui| {
+                    let shown: Vec<&Line> = lines.iter().collect();
+                    let row = ui.text_style_height(&egui::TextStyle::Monospace);
+                    let pitch = row + ui.spacing().item_spacing.y;
+                    let room = ui.available_height() - ui.spacing().item_spacing.y;
+                    let height =
+                        log_height(shown.len(), room, pitch, ui.ctx().viewport_rect().height());
+                    log_table(ui, &shown, true, height);
+                });
+            h.run_steps(4);
+
+            let seen = labels(&h);
+            assert_eq!(
+                seen.iter().any(|l| l.starts_with("stlx: starting")),
+                command_on_screen,
+                "{arrived} lines arrived:\n{}",
+                seen.join("\n")
+            );
+            if !command_on_screen {
+                // Gone because it scrolled, not because the pane is empty:
+                // the newest line is what a tail shows.
+                let last = format!("frame {}", arrived - 1);
+                assert!(seen.contains(&last), "the tail should show {last}:\n{}", seen.join("\n"));
+            }
+        }
+    }
+
+    #[test]
     fn a_long_dll_list_only_builds_the_rows_that_are_on_screen() {
         // Why this is a table and not a striped column: a game past its
         // loading screen maps hundreds of libraries, and the old code laid out
@@ -1064,10 +1149,46 @@ pub(crate) fn launch_inside(inside: &Inside, target: &str) -> (bool, String) {
     }
     detach(&mut command);
 
+    // Read back off the builder, so the line is what is actually spawned
+    // rather than a second guess at how it was assembled.
+    let whole: Vec<&std::ffi::OsStr> =
+        std::iter::once(command.get_program()).chain(command.get_args()).collect();
+    crate::trace::command("running inside the container", &whole);
+
     match command.spawn() {
         Ok(child) => (true, format!("asked the container to run it ({})", child.id())),
         Err(e) => (false, format!("could not reach the container: {e}")),
     }
+}
+
+/// How tall the output pane is: as tall as what has arrived, then as tall as
+/// the window lets it be.
+///
+/// It opens holding one line — the command stlx started, see `trace` — in a
+/// pane with room for that and no more, grows a row per line, and once it
+/// reaches the bottom edge it stops growing and scrolls. Which is what carries
+/// that first line off the top: by then the game is saying things worth more
+/// of the room. It used to be a fixed share of the window from the first frame,
+/// and one line in a box sized for twenty reads as nineteen that failed to
+/// arrive.
+///
+/// `arrived` is every line kept, not the ones the find box lets through, so
+/// typing a filter never moves the bottom edge while somebody is reading it.
+/// `room` is what is left down to the bottom edge, `window` the whole height.
+///
+/// **Half a row over a whole number of them**, always. An exact multiple is the
+/// boundary case: the last row either just fits or just does not, and "the last
+/// log line keeps popping in and out of existence" is what that looked like.
+/// So whole rows that fit WITH the half added back.
+///
+/// When the lists above have taken the window, the old fixed share is the
+/// floor: the body scrolls instead, and the log stays a log rather than a
+/// sliver under three tables.
+pub(crate) fn log_height(arrived: usize, room: f32, pitch: f32, window: f32) -> f32 {
+    let fits = (room / pitch - 0.5).floor();
+    let crowded = (window * 0.45 / pitch).floor().max(8.0);
+    let rows = (arrived as f32).clamp(1.0, fits.max(crowded));
+    pitch * (rows + 0.5)
 }
 
 /// How long the run lasted, or has lasted so far.
