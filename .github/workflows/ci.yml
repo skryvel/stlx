@@ -1,0 +1,60 @@
+# Linux CI: both builds, every test, clippy.
+#
+# The two builds are the two artifacts: the full inspector (default, `gui`)
+# and the engine-only one (`--no-default-features`), which is the one that
+# can link statically. Both have broken separately before.
+#
+# No GPU here, and none needed: the tests that render (screenshots, demo
+# frames) only run when STLX_SCREENSHOTS / STLX_DEMO ask for them. The
+# Vulkan software driver is installed anyway, so a render test that stops
+# being gated fails on a missing feature, not on a missing GPU.
+#
+# No `cargo fmt --check`: the code is not rustfmt-formatted and is not meant
+# to be.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      # What winit and wgpu link or load on Linux.
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev \
+            libxrandr-dev libxi-dev libgl1-mesa-dev libvulkan1 mesa-vulkan-drivers
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build (full inspector)
+        run: cargo build --locked --features gui
+
+      - name: Build (engine only)
+        run: cargo build --locked --no-default-features
+
+      - name: Test (full inspector)
+        run: cargo test --locked --features gui
+
+      - name: Test (engine only)
+        run: cargo test --locked --no-default-features
+
+      - name: Clippy
+        run: cargo clippy --locked --features gui --all-targets -- -D warnings
